@@ -476,25 +476,8 @@ pub async fn handle_callback(
 
     let mut state = provider.state();
 
-    // The provider answers with `error` instead of `code` when it rejects or the
-    // user cancels (RFC 6749 §4.1.2.1).
-    if let Some(error) = params.error {
-        eprintln!(
-            "[oidc] Provider returned error `{error}`: {}",
-            params.error_description.unwrap_or_default()
-        );
-        if let Some(uri) = params.error_uri {
-            eprintln!("[oidc] Error URI: {uri}");
-        }
-        return (
-            axum::http::StatusCode::BAD_REQUEST,
-            "Sign-in was cancelled or rejected by the identity provider.",
-        )
-            .into_response();
-    }
-
-    // RFC 9207 §2.4: providers that advertise support must send `iss`, and it must
-    // exactly match the issuer we sent the request to. Legacy providers may omit it.
+    // RFC 9207 §2.4: providers that advertise support must send `iss` on all
+    // authorization responses (including errors), and it must match the expected issuer.
     match params.iss {
         Some(iss) => {
             if !issuer_matches(provider.issuer.as_str(), &iss) {
@@ -515,6 +498,23 @@ pub async fn handle_callback(
                 .into_response();
         }
         None => {}
+    }
+
+    // The provider answers with `error` instead of `code` when it rejects or the
+    // user cancels (RFC 6749 §4.1.2.1).
+    if let Some(error) = params.error {
+        eprintln!(
+            "[oidc] Provider returned error `{error}`: {}",
+            params.error_description.unwrap_or_default()
+        );
+        if let Some(uri) = params.error_uri {
+            eprintln!("[oidc] Error URI: {uri}");
+        }
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            "Sign-in was cancelled or rejected by the identity provider.",
+        )
+            .into_response();
     }
 
     let code = match params.code {
@@ -786,7 +786,109 @@ pub struct CallbackParams {
 
 #[cfg(test)]
 mod tests {
-    use super::{issuer_matches, OidcProviderMetadata};
+    use super::*;
+
+    struct TempDb {
+        storage: Storage,
+        path: std::path::PathBuf,
+    }
+
+    impl Drop for TempDb {
+        fn drop(&mut self) {
+            for suffix in ["", "-wal", "-shm"] {
+                let mut file = self.path.clone().into_os_string();
+                file.push(suffix);
+                let _ = std::fs::remove_file(file);
+            }
+        }
+    }
+
+    impl TempDb {
+        async fn new() -> Self {
+            let path =
+                std::env::temp_dir().join(format!("oxiledger-oidc-test-{}.db", Uuid::new_v4()));
+            let storage = Storage::connect(&format!("sqlite://{}", path.display()))
+                .await
+                .unwrap();
+            Self { storage, path }
+        }
+    }
+
+    fn test_metadata() -> OidcProviderMetadata {
+        serde_json::from_str(
+            r#"{
+                "issuer": "https://idp.example",
+                "authorization_endpoint": "https://idp.example/authorize",
+                "jwks_uri": "https://idp.example/jwks",
+                "response_types_supported": ["code"],
+                "subject_types_supported": ["public"],
+                "id_token_signing_alg_values_supported": ["RS256"],
+                "authorization_response_iss_parameter_supported": true
+            }"#,
+        )
+        .unwrap()
+    }
+
+    fn test_config() -> Arc<OidcConfig> {
+        let issuer = IssuerUrl::new("https://idp.example".to_string()).unwrap();
+        let client_id = ClientId::new("client-id".to_string());
+        let client_secret = ClientSecret::new("client-secret".to_string());
+        let redirect_uri =
+            RedirectUrl::new("https://app.example/auth/oidc/callback".to_string()).unwrap();
+        let state = build_state(
+            test_metadata(),
+            client_id.clone(),
+            client_secret.clone(),
+            redirect_uri.clone(),
+        );
+        Arc::new(OidcConfig {
+            providers: vec![OidcProvider {
+                id: "1".to_string(),
+                name: "Test".to_string(),
+                issuer,
+                client_id,
+                client_secret,
+                redirect_uri,
+                state: Arc::new(RwLock::new(state)),
+                allow_registration: false,
+                allowed_groups: AllowedGroups::Anyone,
+            }],
+            disable_password_login: false,
+            allow_registration: false,
+        })
+    }
+
+    async fn call_callback(
+        storage: &Storage,
+        config: Arc<OidcConfig>,
+        params: CallbackParams,
+    ) -> (axum::http::StatusCode, String) {
+        storage
+            .sessions
+            .create_oidc_state(OidcState {
+                provider_id: "1".to_string(),
+                csrf_token: params.state.clone(),
+                pkce_verifier: "verifier".to_string(),
+                nonce: "nonce".to_string(),
+                expires_at: chrono::Utc::now() + chrono::Duration::minutes(5),
+            })
+            .await
+            .unwrap();
+
+        let response = handle_callback(
+            axum::extract::Query(params),
+            axum::extract::Extension(storage.clone()),
+            axum::extract::Extension(config),
+            axum::extract::Extension(tower_cookies::Cookies::default()),
+        )
+        .await;
+
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
 
     #[test]
     fn issuer_comparison_is_exact() {
@@ -807,23 +909,51 @@ mod tests {
 
     #[test]
     fn discovery_captures_iss_parameter_support() {
-        let metadata: OidcProviderMetadata = serde_json::from_str(
-            r#"{
-                "issuer": "https://idp.example",
-                "authorization_endpoint": "https://idp.example/authorize",
-                "jwks_uri": "https://idp.example/jwks",
-                "response_types_supported": ["code"],
-                "subject_types_supported": ["public"],
-                "id_token_signing_alg_values_supported": ["RS256"],
-                "authorization_response_iss_parameter_supported": true
-            }"#,
-        )
-        .unwrap();
-
         assert!(
-            metadata
+            test_metadata()
                 .additional_metadata()
                 .authorization_response_iss_parameter_supported
+        );
+    }
+
+    #[tokio::test]
+    async fn callback_validates_iss_before_provider_errors() {
+        let db = TempDb::new().await;
+        let config = test_config();
+
+        let (status, body) = call_callback(
+            &db.storage,
+            config.clone(),
+            CallbackParams {
+                state: "state-foreign-iss".to_string(),
+                code: None,
+                error: Some("access_denied".to_string()),
+                error_description: None,
+                error_uri: None,
+                iss: Some("https://evil.example".to_string()),
+            },
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(body, "Invalid issuer in authorization response");
+
+        let (status, body) = call_callback(
+            &db.storage,
+            config,
+            CallbackParams {
+                state: "state-matching-iss".to_string(),
+                code: None,
+                error: Some("access_denied".to_string()),
+                error_description: None,
+                error_uri: None,
+                iss: Some("https://idp.example".to_string()),
+            },
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body,
+            "Sign-in was cancelled or rejected by the identity provider."
         );
     }
 }
