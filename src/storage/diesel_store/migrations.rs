@@ -1,4 +1,6 @@
 use diesel::connection::SimpleConnection;
+use diesel::prelude::*;
+use diesel::sql_types::{BigInt, Nullable, Text};
 use diesel::PgConnection;
 use diesel_migrations::{embed_migrations, EmbeddedMigrations, MigrationHarness};
 
@@ -9,6 +11,16 @@ const POSTGRES: EmbeddedMigrations = embed_migrations!("migrations/postgres");
 const SQLITE: EmbeddedMigrations = embed_migrations!("migrations/sqlite");
 
 const MIGRATION_LOCK: i64 = 0x6f78_696c_6564_6765;
+
+#[derive(QueryableByName)]
+struct ForeignKeyViolationRow {
+    #[diesel(sql_type = Text)]
+    table: String,
+    #[diesel(sql_type = Nullable<BigInt>)]
+    rowid: Option<i64>,
+    #[diesel(sql_type = Text)]
+    parent: String,
+}
 
 pub fn run(conn: &mut DbConnection) -> StorageResult<()> {
     match conn {
@@ -23,14 +35,32 @@ pub fn run(conn: &mut DbConnection) -> StorageResult<()> {
             pg.batch_execute(&format!("SELECT pg_advisory_unlock({MIGRATION_LOCK})"))?;
             migrated
         }
-        // Holds the write lock from before the pending migrations are worked out, so an
-        // instance starting at the same time waits and then finds nothing left to run.
-        DbConnection::Sqlite(sqlite) => sqlite.immediate_transaction(|sqlite| {
-            sqlite
-                .run_pending_migrations(SQLITE)
-                .map(drop)
-                .map_err(failed)
-        }),
+        // SQLite requires foreign_keys = OFF outside the transaction when migrations rebuild
+        // referenced tables; PRAGMA foreign_key_check verifies integrity before committing.
+        DbConnection::Sqlite(sqlite) => {
+            if !sqlite.has_pending_migration(SQLITE).map_err(failed)? {
+                return Ok(());
+            }
+            sqlite.batch_execute("PRAGMA foreign_keys = OFF;")?;
+            let migrated = sqlite.immediate_transaction(|sqlite| {
+                let applied = sqlite.run_pending_migrations(SQLITE).map_err(failed)?;
+                if !applied.is_empty() {
+                    let violations: Vec<ForeignKeyViolationRow> =
+                        diesel::sql_query("PRAGMA foreign_key_check").load(sqlite)?;
+                    if let Some(first) = violations.first() {
+                        return Err(StorageError::Other(format!(
+                            "Foreign key check failed after SQLite migration: table={} rowid={:?} parent={}",
+                            first.table, first.rowid, first.parent
+                        )));
+                    }
+                }
+                Ok(())
+            });
+            let restore = sqlite.batch_execute("PRAGMA foreign_keys = ON;");
+            migrated?;
+            restore?;
+            Ok(())
+        }
     }
 }
 
@@ -138,5 +168,156 @@ mod tests {
             current.preferences,
             crate::preferences::Preferences::default()
         );
+    }
+
+    #[tokio::test]
+    async fn sqlite_migration_0002_backfills_minor_units_and_bank_links_accurately() {
+        use diesel::SqliteConnection;
+
+        let path = std::env::temp_dir().join(format!("oxiledger-mig-{}.db", uuid::Uuid::new_v4()));
+        let url = format!("sqlite://{}", path.display());
+        let _cleanup = test_support::Cleanup::SqliteFile(path.clone());
+
+        let eur_user = uuid::Uuid::new_v4();
+        let jpy_user = uuid::Uuid::new_v4();
+        let eur_cash = uuid::Uuid::new_v4();
+        let eur_food = uuid::Uuid::new_v4();
+        let jpy_cash = uuid::Uuid::new_v4();
+        let jpy_food = uuid::Uuid::new_v4();
+        let eur_bank = uuid::Uuid::new_v4();
+        let jpy_bank = uuid::Uuid::new_v4();
+        let eur_txn = uuid::Uuid::new_v4();
+        let jpy_txn = uuid::Uuid::new_v4();
+        let eur_je_credit = uuid::Uuid::new_v4();
+        let eur_je_debit = uuid::Uuid::new_v4();
+        let jpy_je_credit = uuid::Uuid::new_v4();
+        let jpy_je_debit = uuid::Uuid::new_v4();
+        let eur_bank_txn = uuid::Uuid::new_v4();
+        let eur_bank_txn_dup = uuid::Uuid::new_v4();
+        let jpy_bank_txn = uuid::Uuid::new_v4();
+        let jpy_tiny_txn = uuid::Uuid::new_v4();
+        let jpy_tiny_debit = uuid::Uuid::new_v4();
+        let jpy_tiny_credit = uuid::Uuid::new_v4();
+
+        {
+            let mut conn = SqliteConnection::establish(path.to_str().unwrap()).unwrap();
+            conn.batch_execute(include_str!(
+                "../../../migrations/sqlite/0001_initial/up.sql"
+            ))
+            .unwrap();
+            conn.batch_execute(
+                "CREATE TABLE __diesel_schema_migrations (
+                    version VARCHAR(50) PRIMARY KEY NOT NULL,
+                    run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                INSERT INTO __diesel_schema_migrations (version) VALUES ('0001');",
+            )
+            .unwrap();
+
+            // v1 SQLite stored amounts scaled by 10,000 (e.g. 12.34 EUR = 123400, 1500 JPY = 15000000).
+            // Also test sub-minor-unit legacy rounding (0.40 JPY = 4000 -> clamped to 1 JPY) and
+            // duplicate legacy bank_transactions.linked_journal_entry_id cleanup.
+            let seed = format!(
+                "INSERT INTO users (id, username, email, password_hash, created_at, updated_at) VALUES
+                    ('{eur_user}', 'eur_user', 'eur@example.com', 'hash', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+                    ('{jpy_user}', 'jpy_user', 'jpy@example.com', 'hash', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                 INSERT INTO accounts (id, user_id, name, account_type, normal_balance, is_active, created_at, updated_at) VALUES
+                    ('{eur_cash}', '{eur_user}', 'Cash', 'Asset', 'Debit', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+                    ('{eur_food}', '{eur_user}', 'Food', 'Expense', 'Debit', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+                    ('{jpy_cash}', '{jpy_user}', 'Cash', 'Asset', 'Debit', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+                    ('{jpy_food}', '{jpy_user}', 'Food', 'Expense', 'Debit', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                 INSERT INTO bank_accounts (id, user_id, internal_account_id, name, currency, is_manual, balance, created_at) VALUES
+                    ('{eur_bank}', '{eur_user}', '{eur_cash}', 'Checking', 'eur', 1, 1005000, '2026-01-01T00:00:00Z'),
+                    ('{jpy_bank}', '{jpy_user}', '{jpy_cash}', 'Yen Wallet', 'JPY', 1, 25000000, '2026-01-01T00:00:00Z');
+                 INSERT INTO transactions (id, user_id, date, description, created_at, updated_at) VALUES
+                    ('{eur_txn}', '{eur_user}', '2026-03-01', 'Lunch', '2026-03-01T12:00:00Z', '2026-03-01T12:00:00Z'),
+                    ('{jpy_txn}', '{jpy_user}', '2026-03-02', 'Ramen', '2026-03-02T12:00:00Z', '2026-03-02T12:00:00Z'),
+                    ('{jpy_tiny_txn}', '{jpy_user}', '2026-03-03', 'Rounding', '2026-03-03T12:00:00Z', '2026-03-03T12:00:00Z');
+                 INSERT INTO journal_entries (id, transaction_id, account_id, entry_type, amount, created_at) VALUES
+                    ('{eur_je_debit}', '{eur_txn}', '{eur_food}', 'Debit', 123400, '2026-03-01T12:00:00Z'),
+                    ('{eur_je_credit}', '{eur_txn}', '{eur_cash}', 'Credit', 123400, '2026-03-01T12:00:00Z'),
+                    ('{jpy_je_debit}', '{jpy_txn}', '{jpy_food}', 'Debit', 15000000, '2026-03-02T12:00:00Z'),
+                    ('{jpy_je_credit}', '{jpy_txn}', '{jpy_cash}', 'Credit', 15000000, '2026-03-02T12:00:00Z'),
+                    ('{jpy_tiny_debit}', '{jpy_tiny_txn}', '{jpy_food}', 'Debit', 4000, '2026-03-03T12:00:00Z'),
+                    ('{jpy_tiny_credit}', '{jpy_tiny_txn}', '{jpy_cash}', 'Credit', 4000, '2026-03-03T12:00:00Z');
+                 INSERT INTO bank_transactions (id, bank_account_id, user_id, external_id, date, amount, currency, description, status, linked_journal_entry_id, imported_at) VALUES
+                    ('{eur_bank_txn}', '{eur_bank}', '{eur_user}', 'ext-eur-1', '2026-03-01', -123400, 'eur', 'Lunch', 'linked', '{eur_je_credit}', '2026-03-01T12:00:00Z'),
+                    ('{eur_bank_txn_dup}', '{eur_bank}', '{eur_user}', 'ext-eur-dup', '2026-03-01', -123400, 'eur', 'Lunch dup', 'linked', '{eur_je_credit}', '2026-03-01T13:00:00Z'),
+                    ('{jpy_bank_txn}', '{jpy_bank}', '{jpy_user}', 'ext-jpy-1', '2026-03-02', -15000000, 'JPY', 'Ramen', 'pending', NULL, '2026-03-02T12:00:00Z');"
+            );
+            conn.batch_execute(&seed).unwrap();
+        }
+
+        let storage = Storage::connect(&url).await.unwrap();
+        // Reconnecting when already up to date succeeds cleanly.
+        let _storage_again = Storage::connect(&url).await.unwrap();
+
+        let eur_ba = storage
+            .bank_accounts
+            .find(eur_user, eur_bank)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(eur_ba.currency, "EUR");
+        assert_eq!(eur_ba.balance, Some(10050));
+
+        let jpy_ba = storage
+            .bank_accounts
+            .find(jpy_user, jpy_bank)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(jpy_ba.currency, "JPY");
+        assert_eq!(jpy_ba.balance, Some(2500));
+
+        assert_eq!(
+            storage.accounts.balance(eur_user, eur_food).await.unwrap(),
+            1234
+        );
+        assert_eq!(
+            storage.accounts.balance(eur_user, eur_cash).await.unwrap(),
+            -1234
+        );
+        assert_eq!(
+            storage.accounts.balance(jpy_user, jpy_food).await.unwrap(),
+            1501
+        );
+        assert_eq!(
+            storage.accounts.balance(jpy_user, jpy_cash).await.unwrap(),
+            -1501
+        );
+
+        let eur_found = storage
+            .transactions
+            .find(eur_user, eur_txn)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(eur_found.currency, "EUR");
+        let linked = eur_found
+            .entries
+            .iter()
+            .find(|e| e.id == eur_je_credit)
+            .unwrap();
+        assert_eq!(linked.amount, 1234);
+        assert_eq!(linked.bank_transaction_id, Some(eur_bank_txn));
+
+        // Duplicate legacy link must have been reset to pending so status matches truth.
+        let eur_pending = storage
+            .bank_transactions
+            .list_pending(eur_user, eur_bank)
+            .await
+            .unwrap();
+        assert_eq!(eur_pending.len(), 1);
+        assert_eq!(eur_pending[0].id, eur_bank_txn_dup);
+
+        let jpy_pending = storage
+            .bank_transactions
+            .list_pending(jpy_user, jpy_bank)
+            .await
+            .unwrap();
+        assert_eq!(jpy_pending.len(), 1);
+        assert_eq!(jpy_pending[0].amount, -1500);
+        assert_eq!(jpy_pending[0].currency, "JPY");
     }
 }

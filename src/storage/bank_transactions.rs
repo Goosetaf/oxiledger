@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use chrono::NaiveDate;
-use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use super::StorageResult;
@@ -12,8 +11,10 @@ use crate::models::bank_sync::{
 pub struct NewBankTransaction {
     pub external_id: String,
     pub date: NaiveDate,
-    pub amount: Decimal,
+    pub amount: i64,
     pub currency: String,
+    pub original_amount: Option<i64>,
+    pub original_currency: Option<String>,
     pub description: String,
     pub reference: Option<String>,
 }
@@ -22,7 +23,8 @@ pub struct NewBankTransaction {
 pub struct BankTransactionLinkInfo {
     pub id: Uuid,
     pub date: NaiveDate,
-    pub amount: Decimal,
+    pub amount: i64,
+    pub currency: String,
     pub status: String,
     pub internal_account_id: Option<Uuid>,
     pub linked_transaction_id: Option<Uuid>,
@@ -54,7 +56,7 @@ pub trait BankTransactionRepository: Send + Sync {
         user_id: Uuid,
         bank_account_id: Uuid,
         transactions: Vec<NewBankTransaction>,
-        balance: Option<Decimal>,
+        balance: Option<i64>,
     ) -> StorageResult<SyncResult>;
 
     async fn dismiss(&self, user_id: Uuid, id: Uuid) -> StorageResult<bool>;

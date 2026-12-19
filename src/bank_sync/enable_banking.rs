@@ -215,6 +215,8 @@ struct EnableBankingTransaction {
     entry_reference: Option<String>,
     transaction_amount: AmountValue,
     #[serde(default)]
+    instructed_amount: Option<AmountValue>,
+    #[serde(default)]
     credit_debit_indicator: Option<String>, // "CRDT" or "DBIT"
     #[serde(default)]
     booking_date: Option<String>,
@@ -244,13 +246,24 @@ impl EnableBankingTransaction {
 
     fn signed_amount(&self) -> Option<Decimal> {
         let raw = Decimal::from_str(&self.transaction_amount.amount).ok()?;
-        // DBIT = outflow → negative; CRDT = inflow → positive; no indicator → use sign.
         let signed = match self.credit_debit_indicator.as_deref() {
             Some("DBIT") => -raw.abs(),
             Some("CRDT") => raw.abs(),
-            _ => raw, // trust the raw sign if provided
+            _ => raw,
         };
         Some(signed)
+    }
+
+    fn original_purchase(&self, booked_amount: Decimal) -> (Option<Decimal>, Option<String>) {
+        let Some(instructed) = self.instructed_amount.as_ref() else {
+            return (None, None);
+        };
+        super::provider::parse_original_purchase(
+            booked_amount,
+            &self.transaction_amount.currency,
+            &instructed.amount,
+            &instructed.currency,
+        )
     }
 
     fn description(&self) -> String {
@@ -476,11 +489,14 @@ impl BankSyncProvider for EnableBankingProvider {
                 Some(a) => a,
                 None => continue,
             };
+            let (original_amount, original_currency) = t.original_purchase(amount);
             results.push(ProviderTransaction {
                 external_id,
                 date,
                 amount,
                 currency: t.transaction_amount.currency.clone(),
+                original_amount,
+                original_currency,
                 description: t.description(),
                 reference: t.reference_number.clone(),
             });

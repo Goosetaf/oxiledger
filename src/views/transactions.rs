@@ -1,10 +1,10 @@
 use crate::components::button::Button;
 use dioxus::prelude::*;
-use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use crate::models::{
     account::Account,
+    currency::{format_minor, format_money_i128, format_original_receipt, minor_unit_for},
     transaction::{EntryType, Transaction},
 };
 
@@ -65,14 +65,26 @@ fn entry_account_label(entry: &crate::models::transaction::JournalEntry) -> Stri
     }
 }
 
-fn transaction_total(txn: &Transaction) -> Decimal {
-    txn.entries.iter().fold(Decimal::ZERO, |sum, entry| {
-        if entry.entry_type == EntryType::Debit {
-            sum + entry.amount
-        } else {
-            sum
-        }
-    })
+fn transaction_total(txn: &Transaction) -> i128 {
+    txn.entries
+        .iter()
+        .filter(|entry| entry.entry_type == EntryType::Debit)
+        .map(|entry| i128::from(entry.amount))
+        .sum()
+}
+
+fn entry_original_label(
+    entry: &crate::models::transaction::JournalEntry,
+    booked_currency: &str,
+) -> Option<String> {
+    let (orig_amt, orig_curr) = (entry.original_amount?, entry.original_currency.as_deref()?);
+    Some(format_original_receipt(
+        "Original:",
+        entry.amount,
+        booked_currency,
+        orig_amt,
+        orig_curr,
+    ))
 }
 
 #[component]
@@ -183,7 +195,7 @@ pub fn Transactions() -> Element {
                                             label {
                                                 class: "transaction-row-button",
                                                 r#for: format!("txn-{}-toggle", txn_id),
-                                                "{total}"
+                                                "{format_money_i128(total, &txn.currency)}"
                                             }
                                             input {
                                                 id: format!("txn-{}-toggle", txn.id),
@@ -223,18 +235,23 @@ pub fn Transactions() -> Element {
                                                                                 "{memo}"
                                                                             }
                                                                         }
+                                                                        if let Some(original) = entry_original_label(&entry, &txn.currency) {
+                                                                            span { class: "entry-line-meta mono",
+                                                                                "{original}"
+                                                                            }
+                                                                        }
                                                                     }
                                                                 }
                                                                 td { class: "mono label-strong text-right",
                                                                     if entry.entry_type == EntryType::Debit {
-                                                                        "{entry.amount}"
+                                                                        "{format_minor(entry.amount, minor_unit_for(&txn.currency))}"
                                                                     } else {
                                                                         ""
                                                                     }
                                                                 }
                                                                 td { class: "mono label-strong text-right",
                                                                     if entry.entry_type == EntryType::Credit {
-                                                                        "{entry.amount}"
+                                                                        "{format_minor(entry.amount, minor_unit_for(&txn.currency))}"
                                                                     } else {
                                                                         ""
                                                                     }
