@@ -4,6 +4,7 @@
 pub mod accounts;
 pub mod bank_accounts;
 pub mod bank_transactions;
+pub mod currencies;
 mod diesel_store;
 mod error;
 pub mod sessions;
@@ -18,6 +19,7 @@ pub const DEFAULT_DATABASE_URL: &str = "sqlite://data/oxiledger.db";
 
 #[derive(Clone)]
 pub struct Storage {
+    pub currencies: Arc<dyn currencies::CurrencyRepository>,
     pub users: Arc<dyn users::UserRepository>,
     pub sessions: Arc<dyn sessions::SessionRepository>,
     pub accounts: Arc<dyn accounts::AccountRepository>,

@@ -1,7 +1,6 @@
 use std::future::Future;
 
 use chrono::{Duration, NaiveDate, Utc};
-use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use super::accounts::AccountDraft;
@@ -14,6 +13,7 @@ use super::users::{NewUser, OidcIdentity};
 use super::{Storage, StorageError};
 use crate::bank_sync::provider::ProviderBankAccount;
 use crate::models::account::{AccountType, NormalBalance};
+use crate::models::currency::{parse_minor, DEFAULT_CURRENCY};
 use crate::models::transaction::{EntryType, JournalEntryInput};
 use crate::navigation::Destination;
 use crate::preferences::Preferences;
@@ -31,8 +31,8 @@ where
     }
 }
 
-fn dec(value: &str) -> Decimal {
-    value.parse().unwrap()
+fn cents(value: &str) -> i64 {
+    parse_minor(value, 2).unwrap()
 }
 
 fn day(day: u32) -> NaiveDate {
@@ -75,7 +75,9 @@ fn entry(account_id: Uuid, entry_type: EntryType, amount: &str) -> JournalEntryI
     JournalEntryInput {
         account_id,
         entry_type,
-        amount: dec(amount),
+        amount: cents(amount),
+        original_amount: None,
+        original_currency: None,
         memo: None,
         bank_transaction_id: None,
     }
@@ -115,8 +117,10 @@ fn bank_transaction(external_id: &str, date: NaiveDate, amount: &str) -> NewBank
     NewBankTransaction {
         external_id: external_id.to_string(),
         date,
-        amount: dec(amount),
+        amount: cents(amount),
         currency: "EUR".to_string(),
+        original_amount: None,
+        original_currency: None,
         description: format!("Payment {external_id}"),
         reference: None,
     }
@@ -558,7 +562,7 @@ async fn balances_are_exact_sums_of_debits_minus_credits() {
         let hidden = account(&storage, id, "Hidden", AccountType::Asset).await;
         storage.accounts.toggle_active(id, hidden).await.unwrap();
 
-        for amount in ["0.1", "0.2", "1234.5678"] {
+        for amount in ["0.10", "0.20", "1234.56", "9000000000.00"] {
             storage
                 .transactions
                 .create(
@@ -584,24 +588,18 @@ async fn balances_are_exact_sums_of_debits_minus_credits() {
                 .map(|balance| balance.balance)
         };
 
-        assert_eq!(balance_of(food), Some(dec("1234.8678")));
-        assert_eq!(balance_of(cash), Some(dec("-1234.8678")));
-        assert_eq!(balance_of(unused), Some(Decimal::ZERO));
+        assert_eq!(balance_of(food), Some(cents("9000001234.86")));
+        assert_eq!(balance_of(cash), Some(cents("-9000001234.86")));
+        assert_eq!(balance_of(unused), Some(0));
         assert_eq!(balance_of(hidden), None);
 
         assert_eq!(
             storage.accounts.balance(id, food).await.unwrap(),
-            dec("1234.8678")
+            cents("9000001234.86")
         );
-        assert_eq!(
-            storage.accounts.balance(id, unused).await.unwrap(),
-            Decimal::ZERO
-        );
+        assert_eq!(storage.accounts.balance(id, unused).await.unwrap(), 0);
         let stranger = user(&storage, "bob").await;
-        assert_eq!(
-            storage.accounts.balance(stranger, food).await.unwrap(),
-            Decimal::ZERO
-        );
+        assert_eq!(storage.accounts.balance(stranger, food).await.unwrap(), 0);
     })
     .await;
 }
@@ -668,7 +666,7 @@ async fn transactions_keep_their_entries_and_list_newest_first() {
             .unwrap();
         assert_eq!(credit.account_id, cash);
         assert_eq!(credit.account_name.as_deref(), Some("Cash"));
-        assert_eq!(credit.amount, dec("12.34"));
+        assert_eq!(credit.amount, cents("12.34"));
         assert_eq!(credit.memo.as_deref(), Some("Card"));
         assert!(transactions.find(other, lunch_id).await.unwrap().is_none());
 
@@ -748,7 +746,7 @@ async fn a_bank_transaction_is_linked_while_a_journal_entry_names_it() {
         assert_eq!(info.len(), 1);
         assert_eq!(info[0].internal_account_id, Some(checking));
         assert_eq!(info[0].linked_transaction_id, Some(transaction_id));
-        assert_eq!(info[0].amount, dec("100"));
+        assert_eq!(info[0].amount, cents("100"));
 
         let found = storage
             .transactions
@@ -1013,7 +1011,7 @@ async fn mapping_a_provider_account_twice_updates_the_same_bank_account() {
             .unwrap();
         storage
             .bank_transactions
-            .import(id, first, vec![], Some(dec("10")))
+            .import(id, first, vec![], Some(cents("10")))
             .await
             .unwrap();
 
@@ -1330,7 +1328,7 @@ async fn importing_skips_bank_transactions_seen_before() {
                     bank_transaction("a", day(1), "10.00"),
                     bank_transaction("b", day(2), "-4.25"),
                 ],
-                Some(dec("105.75")),
+                Some(cents("105.75")),
             )
             .await
             .unwrap();
@@ -1371,7 +1369,7 @@ async fn importing_skips_bank_transactions_seen_before() {
                 .collect::<Vec<_>>(),
             ["c", "b", "a"]
         );
-        assert_eq!(pending[1].amount, dec("-4.25"));
+        assert_eq!(pending[1].amount, cents("-4.25"));
         assert_eq!(pending[1].status, "pending");
         assert_eq!(pending[1].user_id, id);
 
@@ -1515,7 +1513,7 @@ async fn pending_bank_transactions_prefill_new_transactions() {
             .unwrap();
         assert_eq!(prefill.bank_transaction_id, out);
         assert_eq!(prefill.date, day(7));
-        assert_eq!(prefill.amount, dec("-250"));
+        assert_eq!(prefill.amount, cents("-250"));
         assert_eq!(prefill.internal_account_id, Some(checking));
         assert_eq!(prefill.internal_account_name.as_deref(), Some("Checking"));
         assert_eq!(prefill.currency, "EUR");
@@ -1531,10 +1529,10 @@ async fn pending_bank_transactions_prefill_new_transactions() {
         assert_eq!(
             described,
             [
-                (None, dec("250")),
-                (Some("Checking"), dec("-3")),
-                (Some("Checking"), dec("-250")),
-                (Some("Savings"), dec("250")),
+                (None, cents("250")),
+                (Some("Checking"), cents("-3")),
+                (Some("Checking"), cents("-250")),
+                (Some("Savings"), cents("250")),
             ]
         );
 
@@ -1547,7 +1545,7 @@ async fn pending_bank_transactions_prefill_new_transactions() {
             .map(|prefill| prefill.internal_account_name.as_deref())
             .collect();
         assert_eq!(matched, [None, Some("Savings")]);
-        assert!(matches.iter().all(|prefill| prefill.amount == dec("250")));
+        assert!(matches.iter().all(|prefill| prefill.amount == cents("250")));
 
         let stranger = user(&storage, "bob").await;
         assert!(bank_transactions
@@ -1606,6 +1604,422 @@ async fn deleting_a_bank_account_removes_its_bank_transactions_and_unlinks_entri
             .entries
             .iter()
             .all(|entry| entry.bank_transaction_id.is_none()));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn currencies_catalog_is_seeded_and_user_currency_is_inferred() {
+    on_each_database(|storage| async move {
+        let currencies = storage.currencies.list_active().await.unwrap();
+        assert!(currencies.len() >= 150);
+
+        let eur = storage.currencies.find("eur").await.unwrap().unwrap();
+        assert_eq!(eur.code, "EUR");
+        assert_eq!(eur.minor_unit, 2);
+
+        let jpy = storage.currencies.find("JPY").await.unwrap().unwrap();
+        assert_eq!(jpy.minor_unit, 0);
+
+        let kwd = storage.currencies.find("KWD").await.unwrap().unwrap();
+        assert_eq!(kwd.minor_unit, 3);
+
+        assert!(storage.currencies.find("ZZZ").await.unwrap().is_none());
+
+        let id = user(&storage, "ada").await;
+        assert_eq!(
+            storage.currencies.infer_for_user(id).await.unwrap(),
+            DEFAULT_CURRENCY
+        );
+
+        let mut sek = bank_details("SEK Checking", None);
+        sek.currency = "SEK".to_string();
+        storage.bank_accounts.create_manual(id, sek).await.unwrap();
+        assert_eq!(storage.currencies.infer_for_user(id).await.unwrap(), "SEK");
+
+        let mut usd_one = bank_details("USD Card 1", None);
+        usd_one.currency = "USD".to_string();
+        storage
+            .bank_accounts
+            .create_manual(id, usd_one)
+            .await
+            .unwrap();
+        // Tie between 1 SEK and 1 USD breaks to earliest created_at (SEK).
+        assert_eq!(storage.currencies.infer_for_user(id).await.unwrap(), "SEK");
+
+        let mut usd_two = bank_details("USD Card 2", None);
+        usd_two.currency = "USD".to_string();
+        storage
+            .bank_accounts
+            .create_manual(id, usd_two)
+            .await
+            .unwrap();
+        // Majority vote now selects USD (2 USD vs 1 SEK).
+        assert_eq!(storage.currencies.infer_for_user(id).await.unwrap(), "USD");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn original_receipt_metadata_persists_and_transfer_matches_require_same_currency() {
+    on_each_database(|storage| async move {
+        let id = user(&storage, "ada").await;
+        let card = account(&storage, id, "SEK Card", AccountType::Asset).await;
+        let dining = account(&storage, id, "Dining", AccountType::Expense).await;
+
+        let mut sek_bank = bank_details("SEK Card", Some(card));
+        sek_bank.currency = "SEK".to_string();
+        let sek_bank_id = storage
+            .bank_accounts
+            .create_manual(id, sek_bank)
+            .await
+            .unwrap();
+
+        let eur_bank_id = storage
+            .bank_accounts
+            .create_manual(id, bank_details("EUR Savings", None))
+            .await
+            .unwrap();
+
+        storage
+            .bank_transactions
+            .import(
+                id,
+                sek_bank_id,
+                vec![NewBankTransaction {
+                    external_id: "paris-dinner".to_string(),
+                    date: day(10),
+                    amount: -57500,
+                    currency: "SEK".to_string(),
+                    original_amount: Some(-5000),
+                    original_currency: Some("EUR".to_string()),
+                    description: "Bistro Paris".to_string(),
+                    reference: None,
+                }],
+                Some(42500),
+            )
+            .await
+            .unwrap();
+
+        // Opposite magnitude in a different currency must NOT match as an internal transfer.
+        storage
+            .bank_transactions
+            .import(
+                id,
+                eur_bank_id,
+                vec![NewBankTransaction {
+                    external_id: "eur-inflow".to_string(),
+                    date: day(10),
+                    amount: 57500,
+                    currency: "EUR".to_string(),
+                    original_amount: None,
+                    original_currency: None,
+                    description: "EUR Deposit".to_string(),
+                    reference: None,
+                }],
+                None,
+            )
+            .await
+            .unwrap();
+
+        let pending = storage
+            .bank_transactions
+            .list_pending(id, sek_bank_id)
+            .await
+            .unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].amount, -57500);
+        assert_eq!(pending[0].original_amount, Some(-5000));
+        assert_eq!(pending[0].original_currency.as_deref(), Some("EUR"));
+
+        let bank_txn_id = pending[0].id;
+        assert!(storage
+            .bank_transactions
+            .list_transfer_matches(id, bank_txn_id)
+            .await
+            .unwrap()
+            .is_empty());
+
+        let prefill = storage
+            .bank_transactions
+            .find_pending_prefill(id, bank_txn_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(prefill.original_amount, Some(-5000));
+        assert_eq!(prefill.original_currency.as_deref(), Some("EUR"));
+
+        let txn_id = storage
+            .transactions
+            .create(
+                id,
+                draft(
+                    day(10),
+                    "Bistro Paris",
+                    vec![
+                        JournalEntryInput {
+                            account_id: dining,
+                            entry_type: EntryType::Debit,
+                            amount: 57500,
+                            original_amount: Some(5000),
+                            original_currency: Some("EUR".to_string()),
+                            memo: None,
+                            bank_transaction_id: None,
+                        },
+                        JournalEntryInput {
+                            account_id: card,
+                            entry_type: EntryType::Credit,
+                            amount: 57500,
+                            original_amount: Some(5000),
+                            original_currency: Some("EUR".to_string()),
+                            memo: None,
+                            bank_transaction_id: Some(bank_txn_id),
+                        },
+                    ],
+                ),
+            )
+            .await
+            .unwrap();
+
+        let found = storage
+            .transactions
+            .find(id, txn_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.currency, "SEK");
+        for entry in &found.entries {
+            assert_eq!(entry.amount, 57500);
+            assert_eq!(entry.original_amount, Some(5000));
+            assert_eq!(entry.original_currency.as_deref(), Some("EUR"));
+        }
+
+        assert_eq!(storage.accounts.balance(id, dining).await.unwrap(), 57500);
+        assert_eq!(storage.accounts.balance(id, card).await.unwrap(), -57500);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn changing_bank_account_currency_clears_balance_and_guards_transfer_edge_cases() {
+    on_each_database(|storage| async move {
+        let id = user(&storage, "bob").await;
+        let bank_a = storage
+            .bank_accounts
+            .create_manual(id, bank_details("Main", None))
+            .await
+            .unwrap();
+        let bank_b = storage
+            .bank_accounts
+            .create_manual(id, bank_details("Savings", None))
+            .await
+            .unwrap();
+
+        storage
+            .bank_transactions
+            .import(
+                id,
+                bank_a,
+                vec![
+                    NewBankTransaction {
+                        external_id: "zero-a".to_string(),
+                        date: day(5),
+                        amount: 0,
+                        currency: "EUR".to_string(),
+                        original_amount: None,
+                        original_currency: None,
+                        description: "Zero A".to_string(),
+                        reference: None,
+                    },
+                    NewBankTransaction {
+                        external_id: "min-a".to_string(),
+                        date: day(6),
+                        amount: i64::MIN,
+                        currency: "EUR".to_string(),
+                        original_amount: None,
+                        original_currency: None,
+                        description: "Min A".to_string(),
+                        reference: None,
+                    },
+                ],
+                Some(10000),
+            )
+            .await
+            .unwrap();
+
+        storage
+            .bank_transactions
+            .create(
+                id,
+                bank_b,
+                NewBankTransaction {
+                    external_id: "zero-b".to_string(),
+                    date: day(5),
+                    amount: 0,
+                    currency: "EUR".to_string(),
+                    original_amount: None,
+                    original_currency: None,
+                    description: "Zero B".to_string(),
+                    reference: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let pending_a = storage
+            .bank_transactions
+            .list_pending(id, bank_a)
+            .await
+            .unwrap();
+        for txn in &pending_a {
+            assert!(storage
+                .bank_transactions
+                .list_transfer_matches(id, txn.id)
+                .await
+                .unwrap()
+                .is_empty());
+        }
+
+        assert_eq!(
+            storage
+                .bank_accounts
+                .find(id, bank_a)
+                .await
+                .unwrap()
+                .unwrap()
+                .balance,
+            Some(10000)
+        );
+
+        let mut changed = bank_details("Main", None);
+        changed.currency = "JPY".to_string();
+        assert!(storage
+            .bank_accounts
+            .update(id, bank_a, changed)
+            .await
+            .unwrap());
+        let updated = storage
+            .bank_accounts
+            .find(id, bank_a)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.currency, "JPY");
+        assert_eq!(updated.balance, None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn transaction_draft_rejects_cross_currency_bank_links_and_same_original_currency() {
+    use crate::models::transaction::CreateTransactionRequest;
+    use crate::views::transaction_new::transaction_draft;
+
+    on_each_database(|storage| async move {
+        let id = user(&storage, "carol").await;
+        let cash = account(&storage, id, "Cash", AccountType::Asset).await;
+        let food = account(&storage, id, "Food", AccountType::Expense).await;
+
+        let mut sek_bank_details = bank_details("SEK Main", Some(cash));
+        sek_bank_details.currency = "SEK".to_string();
+        storage
+            .bank_accounts
+            .create_manual(id, sek_bank_details.clone())
+            .await
+            .unwrap();
+        storage
+            .bank_accounts
+            .create_manual(id, sek_bank_details)
+            .await
+            .unwrap();
+
+        let eur_bank = storage
+            .bank_accounts
+            .create_manual(id, bank_details("EUR Card", Some(cash)))
+            .await
+            .unwrap();
+        storage
+            .bank_transactions
+            .create(
+                id,
+                eur_bank,
+                NewBankTransaction {
+                    external_id: "eur-1".to_string(),
+                    date: day(12),
+                    amount: -5000,
+                    currency: "EUR".to_string(),
+                    original_amount: None,
+                    original_currency: None,
+                    description: "Paris cafe".to_string(),
+                    reference: None,
+                },
+            )
+            .await
+            .unwrap();
+        let eur_bank_txn = storage
+            .bank_transactions
+            .list_pending(id, eur_bank)
+            .await
+            .unwrap()[0]
+            .id;
+
+        let cross_currency_req = CreateTransactionRequest {
+            date: day(12),
+            description: "Paris cafe".to_string(),
+            reference: None,
+            entries: vec![
+                JournalEntryInput {
+                    account_id: food,
+                    entry_type: EntryType::Debit,
+                    amount: 5000,
+                    original_amount: None,
+                    original_currency: None,
+                    memo: None,
+                    bank_transaction_id: None,
+                },
+                JournalEntryInput {
+                    account_id: cash,
+                    entry_type: EntryType::Credit,
+                    amount: 5000,
+                    original_amount: None,
+                    original_currency: None,
+                    memo: None,
+                    bank_transaction_id: Some(eur_bank_txn),
+                },
+            ],
+        };
+        assert!(transaction_draft(&storage, cross_currency_req, id, None)
+            .await
+            .is_err());
+
+        let same_orig_req = CreateTransactionRequest {
+            date: day(12),
+            description: "Local lunch".to_string(),
+            reference: None,
+            entries: vec![
+                JournalEntryInput {
+                    account_id: food,
+                    entry_type: EntryType::Debit,
+                    amount: 12000,
+                    original_amount: Some(12000),
+                    original_currency: Some("SEK".to_string()),
+                    memo: None,
+                    bank_transaction_id: None,
+                },
+                JournalEntryInput {
+                    account_id: cash,
+                    entry_type: EntryType::Credit,
+                    amount: 12000,
+                    original_amount: None,
+                    original_currency: None,
+                    memo: None,
+                    bank_transaction_id: None,
+                },
+            ],
+        };
+        assert!(transaction_draft(&storage, same_orig_req, id, None)
+            .await
+            .is_err());
     })
     .await;
 }

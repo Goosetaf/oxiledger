@@ -269,17 +269,21 @@ pub async fn start_background_scheduler(storage: Storage) {
     });
 }
 
-pub fn preferred_balance(balances: &[ProviderBalance]) -> Option<(Decimal, String)> {
-    balances
+pub fn preferred_balance(balances: &[ProviderBalance], expected_currency: &str) -> Option<Decimal> {
+    let matching: Vec<&ProviderBalance> = balances
+        .iter()
+        .filter(|b| b.currency.eq_ignore_ascii_case(expected_currency))
+        .collect();
+    matching
         .iter()
         .find(|balance| balance.balance_type == "CLBD")
         .or_else(|| {
-            balances
+            matching
                 .iter()
                 .find(|balance| balance.balance_type == "CLAV")
         })
-        .or_else(|| balances.first())
-        .map(|balance| (balance.amount, balance.currency.clone()))
+        .or_else(|| matching.first())
+        .map(|balance| balance.amount)
 }
 
 async fn sync_stale_accounts(storage: &Storage) -> Result<(), String> {
@@ -353,23 +357,91 @@ async fn sync_bank_account_record(
         .get_balances(&provider_session_id, &provider_account_uid)
         .await
         .map_err(|err| err.to_string())?;
-    let balance = preferred_balance(&balances).map(|(amount, _)| amount);
+    let balance = match preferred_balance(&balances, &record.currency) {
+        Some(amount) => {
+            match crate::models::currency::decimal_to_minor(
+                amount,
+                crate::models::currency::minor_unit_for(&record.currency),
+            ) {
+                Ok(minor) => Some(minor),
+                Err(err) => {
+                    eprintln!(
+                        "[bank-sync] Clearing cached balance for account {}: out-of-range balance ({err})",
+                        record.id
+                    );
+                    None
+                }
+            }
+        }
+        None => {
+            if !balances.is_empty() {
+                eprintln!(
+                    "[bank-sync] Clearing cached balance for account {}: no provider balance matched currency {}",
+                    record.id, record.currency
+                );
+            }
+            None
+        }
+    };
 
-    let transactions = transactions
-        .into_iter()
-        .map(|txn| NewBankTransaction {
+    let mut mapped = Vec::with_capacity(transactions.len());
+    for txn in transactions {
+        let Some(iso) = crate::models::currency::find_iso_currency(&txn.currency) else {
+            eprintln!(
+                "[bank-sync] Skipping transaction {} for account {}: unknown currency '{}'",
+                txn.external_id, record.id, txn.currency
+            );
+            continue;
+        };
+        let currency = iso.code.to_string();
+        let amount =
+            match crate::models::currency::decimal_to_minor(txn.amount, iso.minor_unit as u32) {
+                Ok(amount) => amount,
+                Err(err) => {
+                    eprintln!(
+                        "[bank-sync] Skipping transaction {} for account {}: {err}",
+                        txn.external_id, record.id
+                    );
+                    continue;
+                }
+            };
+
+        let (original_amount, original_currency) =
+            match (txn.original_amount, txn.original_currency) {
+                (Some(orig_amt), Some(orig_curr)) => {
+                    match crate::models::currency::find_iso_currency(&orig_curr) {
+                        Some(orig_iso) if orig_iso.code != currency => {
+                            match crate::models::currency::decimal_to_minor(
+                                orig_amt,
+                                orig_iso.minor_unit as u32,
+                            ) {
+                                Ok(minor) if minor != 0 => {
+                                    (Some(minor), Some(orig_iso.code.to_string()))
+                                }
+                                _ => (None, None),
+                            }
+                        }
+                        _ => (None, None),
+                    }
+                }
+                _ => (None, None),
+            };
+
+        mapped.push(NewBankTransaction {
             external_id: txn.external_id,
             date: txn.date,
-            amount: txn.amount,
-            currency: txn.currency,
+            amount,
+            currency,
+            original_amount,
+            original_currency,
             description: txn.description,
             reference: txn.reference,
-        })
-        .collect();
+        });
+    }
 
     storage
         .bank_transactions
-        .import(record.user_id, record.id, transactions, balance)
+        .import(record.user_id, record.id, mapped, balance)
         .await
         .map_err(|err| err.to_string())
 }

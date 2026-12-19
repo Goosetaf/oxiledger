@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use super::connection::{write_transaction, DbConnection};
 use super::schema::{accounts, bank_accounts, bank_auth_states, bank_connections};
-use super::types::{Id, Json, Money, Timestamp};
+use super::types::{Id, Json, MinorUnits, Timestamp};
 use crate::models::bank_sync::{BankAccountRecord, BankAccountSummary};
 use crate::storage::bank_accounts::{
     BankAccountDetails, BankAccountRepository, BankAuthState, BankConnectionDetails,
@@ -34,7 +34,7 @@ struct BankAccountRow {
     name: Option<String>,
     currency: String,
     is_manual: bool,
-    balance: Option<Money>,
+    balance: Option<MinorUnits>,
     last_synced_at: Option<Timestamp>,
     created_at: Timestamp,
 }
@@ -176,6 +176,12 @@ fn load_summaries(
         .collect())
 }
 
+fn normalize_provider_currency(code: &str) -> StorageResult<String> {
+    crate::models::currency::find_iso_currency(code)
+        .map(|c| c.code.to_string())
+        .ok_or_else(|| StorageError::Other(format!("Unsupported provider currency '{code}'")))
+}
+
 fn save_provider_account(
     conn: &mut DbConnection,
     user_id: Uuid,
@@ -183,6 +189,8 @@ fn save_provider_account(
     account: &ProviderAccount,
     internal_account_id: Option<Uuid>,
 ) -> StorageResult<Uuid> {
+    let currency = normalize_provider_currency(&account.currency)?;
+
     let existing = bank_accounts::table
         .filter(bank_accounts::bank_connection_id.eq(Id(connection_id)))
         .filter(bank_accounts::provider_account_uid.eq(&account.uid))
@@ -196,10 +204,10 @@ fn save_provider_account(
                 bank_accounts::internal_account_id.eq(internal_account_id.map(Id)),
                 bank_accounts::iban.eq(&account.iban),
                 bank_accounts::name.eq(&account.name),
-                bank_accounts::currency.eq(&account.currency),
+                bank_accounts::currency.eq(&currency),
                 bank_accounts::is_manual.eq(false),
                 bank_accounts::last_synced_at.eq(None::<Timestamp>),
-                bank_accounts::balance.eq(None::<Money>),
+                bank_accounts::balance.eq(None::<MinorUnits>),
             ))
             .execute(conn)?;
         return Ok(id.0);
@@ -213,7 +221,7 @@ fn save_provider_account(
         provider_account_uid: Some(account.uid.clone()),
         iban: account.iban.clone(),
         name: account.name.clone(),
-        currency: account.currency.clone(),
+        currency,
         is_manual: false,
         created_at: Timestamp::now(),
     };
@@ -320,19 +328,47 @@ impl BankAccountRepository for BankAccountStore {
     ) -> StorageResult<bool> {
         self.db
             .run(move |conn| {
-                let updated = diesel::update(
-                    bank_accounts::table
+                write_transaction(conn, |conn| {
+                    let existing_currency = bank_accounts::table
                         .filter(bank_accounts::id.eq(Id(id)))
-                        .filter(bank_accounts::user_id.eq(Id(user_id))),
-                )
-                .set((
-                    bank_accounts::name.eq(details.name),
-                    bank_accounts::iban.eq(details.iban),
-                    bank_accounts::currency.eq(details.currency),
-                    bank_accounts::internal_account_id.eq(details.internal_account_id.map(Id)),
-                ))
-                .execute(conn)?;
-                Ok(updated > 0)
+                        .filter(bank_accounts::user_id.eq(Id(user_id)))
+                        .select(bank_accounts::currency)
+                        .first::<String>(conn)
+                        .optional()?;
+
+                    let Some(existing_currency) = existing_currency else {
+                        return Ok(false);
+                    };
+
+                    let target = bank_accounts::table
+                        .filter(bank_accounts::id.eq(Id(id)))
+                        .filter(bank_accounts::user_id.eq(Id(user_id)));
+
+                    let updated = if existing_currency != details.currency {
+                        diesel::update(target)
+                            .set((
+                                bank_accounts::name.eq(details.name),
+                                bank_accounts::iban.eq(details.iban),
+                                bank_accounts::currency.eq(details.currency),
+                                bank_accounts::internal_account_id
+                                    .eq(details.internal_account_id.map(Id)),
+                                bank_accounts::balance.eq(None::<MinorUnits>),
+                            ))
+                            .execute(conn)?
+                    } else {
+                        diesel::update(target)
+                            .set((
+                                bank_accounts::name.eq(details.name),
+                                bank_accounts::iban.eq(details.iban),
+                                bank_accounts::currency.eq(details.currency),
+                                bank_accounts::internal_account_id
+                                    .eq(details.internal_account_id.map(Id)),
+                            ))
+                            .execute(conn)?
+                    };
+
+                    Ok(updated > 0)
+                })
             })
             .await
     }
@@ -397,6 +433,7 @@ impl BankAccountRepository for BankAccountStore {
 
         self.db
             .run(move |conn| {
+                let currency = normalize_provider_currency(&account.currency)?;
                 let updated = diesel::update(
                     bank_accounts::table
                         .filter(bank_accounts::id.eq(Id(id)))
@@ -409,10 +446,10 @@ impl BankAccountRepository for BankAccountStore {
                     },
                     bank_accounts::bank_connection_id.eq(Some(Id(connection_id))),
                     bank_accounts::provider_account_uid.eq(Some(account.uid)),
-                    bank_accounts::currency.eq(account.currency),
+                    bank_accounts::currency.eq(currency),
                     bank_accounts::is_manual.eq(false),
                     bank_accounts::last_synced_at.eq(None::<Timestamp>),
-                    bank_accounts::balance.eq(None::<Money>),
+                    bank_accounts::balance.eq(None::<MinorUnits>),
                 ))
                 .execute(conn)?;
                 Ok(updated > 0)
@@ -433,7 +470,7 @@ impl BankAccountRepository for BankAccountStore {
                     bank_accounts::provider_account_uid.eq(None::<String>),
                     bank_accounts::is_manual.eq(true),
                     bank_accounts::last_synced_at.eq(None::<Timestamp>),
-                    bank_accounts::balance.eq(None::<Money>),
+                    bank_accounts::balance.eq(None::<MinorUnits>),
                 ))
                 .execute(conn)?;
                 Ok(updated > 0)
@@ -449,6 +486,7 @@ impl BankAccountRepository for BankAccountStore {
         type Row = (
             Id,
             Id,
+            String,
             bool,
             Option<String>,
             Option<Timestamp>,
@@ -465,6 +503,7 @@ impl BankAccountRepository for BankAccountStore {
                     .select((
                         bank_accounts::id,
                         bank_accounts::user_id,
+                        bank_accounts::currency,
                         bank_accounts::is_manual,
                         bank_accounts::provider_account_uid,
                         bank_accounts::last_synced_at,
@@ -484,6 +523,7 @@ impl BankAccountRepository for BankAccountStore {
                     |(
                         id,
                         user_id,
+                        currency,
                         is_manual,
                         provider_account_uid,
                         last_synced_at,
@@ -493,6 +533,7 @@ impl BankAccountRepository for BankAccountStore {
                     )| SyncableBankAccount {
                         id: id.0,
                         user_id: user_id.0,
+                        currency,
                         is_manual,
                         provider_account_uid,
                         last_synced_at: last_synced_at.map(|at| at.0),

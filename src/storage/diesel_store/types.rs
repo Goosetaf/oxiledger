@@ -1,5 +1,3 @@
-//! SQLite stores money as an integer, which holds amounts and sums up to about 922 trillion.
-
 use std::io::Write;
 
 use chrono::{DateTime, Utc};
@@ -14,12 +12,13 @@ use diesel::query_builder::QueryId;
 use diesel::serialize::{self, IsNull, Output, ToSql};
 use diesel::sql_types::{self, HasSqlType, Nullable, SqlType};
 use diesel::sqlite::{Sqlite, SqliteValue};
-use rust_decimal::{Decimal, RoundingStrategy};
+use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use super::connection::{MultiBackend, MultiRawValue};
 use crate::models::{
     account::{AccountType, NormalBalance},
+    currency::CurrencyKind,
     transaction::EntryType,
 };
 
@@ -34,9 +33,15 @@ pub struct DbUuid;
 pub struct DbTimestamp;
 
 #[derive(SqlType, QueryId, Debug, Clone, Copy, Default)]
+#[diesel(postgres_type(oid = 20, array_oid = 1016))]
+#[diesel(sqlite_type(name = "Long"))]
+pub struct DbMinorUnits;
+
+// Postgres returns NUMERIC for SUM(BIGINT), while SQLite returns INTEGER.
+#[derive(SqlType, QueryId, Debug, Clone, Copy, Default)]
 #[diesel(postgres_type(oid = 1700, array_oid = 1231))]
 #[diesel(sqlite_type(name = "Long"))]
-pub struct DbMoney;
+pub struct DbMinorSum;
 
 #[derive(SqlType, QueryId, Debug, Clone, Copy, Default)]
 #[diesel(postgres_type(oid = 3802, array_oid = 3807))]
@@ -58,10 +63,17 @@ pub struct DbNormalBalance;
 #[diesel(sqlite_type(name = "Text"))]
 pub struct DbEntryType;
 
-impl sql_types::Foldable for DbMoney {
-    type Sum = Nullable<DbMoney>;
-    type Avg = Nullable<DbMoney>;
+#[derive(SqlType, QueryId, Debug, Clone, Copy, Default)]
+#[diesel(postgres_type(oid = 25, array_oid = 1009))]
+#[diesel(sqlite_type(name = "Text"))]
+pub struct DbCurrencyKind;
+
+impl sql_types::Foldable for DbMinorUnits {
+    type Sum = Nullable<DbMinorSum>;
+    type Avg = Nullable<DbMinorSum>;
 }
+
+impl sql_types::SqlOrd for DbMinorUnits {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, AsExpression, FromSqlRow)]
 #[diesel(sql_type = DbUuid)]
@@ -84,8 +96,12 @@ impl Timestamp {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, AsExpression, FromSqlRow)]
-#[diesel(sql_type = DbMoney)]
-pub struct Money(pub Decimal);
+#[diesel(sql_type = DbMinorUnits)]
+pub struct MinorUnits(pub i64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, FromSqlRow)]
+#[diesel(sql_type = DbMinorSum)]
+pub struct MinorSum(pub i64);
 
 #[derive(Debug, Clone, PartialEq, AsExpression, FromSqlRow)]
 #[diesel(sql_type = DbJson)]
@@ -93,8 +109,6 @@ pub struct Json(pub serde_json::Value);
 
 // Text sorts in time order only if every value has the same shape.
 const SQLITE_TIMESTAMP_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%.6fZ";
-// Matches the scale of the Postgres `NUMERIC(19,4)` columns.
-const MONEY_SCALE: u32 = 4;
 
 macro_rules! on_multi_backend {
     ($sql_type:ty => $rust_type:ty) => {
@@ -121,8 +135,20 @@ macro_rules! on_multi_backend {
 
 on_multi_backend!(DbUuid => Id);
 on_multi_backend!(DbTimestamp => Timestamp);
-on_multi_backend!(DbMoney => Money);
+on_multi_backend!(DbMinorUnits => MinorUnits);
 on_multi_backend!(DbJson => Json);
+
+impl HasSqlType<DbMinorSum> for MultiBackend {
+    fn metadata(lookup: &mut Self::MetadataLookup) -> Self::TypeMetadata {
+        MultiBackend::lookup_sql_type::<DbMinorSum>(lookup)
+    }
+}
+
+impl FromSql<DbMinorSum, MultiBackend> for MinorSum {
+    fn from_sql(value: MultiRawValue<'_>) -> deserialize::Result<Self> {
+        value.from_sql::<Self, DbMinorSum>()
+    }
+}
 
 impl ToSql<DbUuid, Pg> for Id {
     fn to_sql<'b>(&'b self, out: &mut Output<'b, '_, Pg>) -> serialize::Result {
@@ -178,34 +204,45 @@ impl FromSql<DbTimestamp, Sqlite> for Timestamp {
     }
 }
 
-impl ToSql<DbMoney, Pg> for Money {
+impl ToSql<DbMinorUnits, Pg> for MinorUnits {
     fn to_sql<'b>(&'b self, out: &mut Output<'b, '_, Pg>) -> serialize::Result {
-        <Decimal as ToSql<sql_types::Numeric, Pg>>::to_sql(&self.0, out)
+        <i64 as ToSql<sql_types::BigInt, Pg>>::to_sql(&self.0, out)
     }
 }
 
-impl FromSql<DbMoney, Pg> for Money {
+impl FromSql<DbMinorUnits, Pg> for MinorUnits {
     fn from_sql(value: PgValue<'_>) -> deserialize::Result<Self> {
-        <Decimal as FromSql<sql_types::Numeric, Pg>>::from_sql(value).map(Money)
+        <i64 as FromSql<sql_types::BigInt, Pg>>::from_sql(value).map(MinorUnits)
     }
 }
 
-impl ToSql<DbMoney, Sqlite> for Money {
+impl ToSql<DbMinorUnits, Sqlite> for MinorUnits {
     fn to_sql<'b>(&'b self, out: &mut Output<'b, '_, Sqlite>) -> serialize::Result {
-        // Rounds the way Postgres does when it stores into NUMERIC(19,4).
-        let mut scaled = self
-            .0
-            .round_dp_with_strategy(MONEY_SCALE, RoundingStrategy::MidpointAwayFromZero);
-        scaled.rescale(MONEY_SCALE);
-        out.set_value(i64::try_from(scaled.mantissa())?);
+        out.set_value(self.0);
         Ok(IsNull::No)
     }
 }
 
-impl FromSql<DbMoney, Sqlite> for Money {
+impl FromSql<DbMinorUnits, Sqlite> for MinorUnits {
     fn from_sql(value: SqliteValue<'_, '_, '_>) -> deserialize::Result<Self> {
-        let units = <i64 as FromSql<sql_types::BigInt, Sqlite>>::from_sql(value)?;
-        Ok(Money(Decimal::new(units, MONEY_SCALE)))
+        <i64 as FromSql<sql_types::BigInt, Sqlite>>::from_sql(value).map(MinorUnits)
+    }
+}
+
+impl FromSql<DbMinorSum, Pg> for MinorSum {
+    fn from_sql(value: PgValue<'_>) -> deserialize::Result<Self> {
+        let decimal = <Decimal as FromSql<sql_types::Numeric, Pg>>::from_sql(value)?;
+        let normalized = decimal.normalize();
+        if normalized.scale() != 0 {
+            return Err(format!("Expected integer sum, got {decimal}").into());
+        }
+        Ok(MinorSum(i64::try_from(normalized.mantissa())?))
+    }
+}
+
+impl FromSql<DbMinorSum, Sqlite> for MinorSum {
+    fn from_sql(value: SqliteValue<'_, '_, '_>) -> deserialize::Result<Self> {
+        <i64 as FromSql<sql_types::BigInt, Sqlite>>::from_sql(value).map(MinorSum)
     }
 }
 
@@ -291,6 +328,7 @@ macro_rules! text_enum {
 text_enum!(DbAccountType => AccountType);
 text_enum!(DbNormalBalance => NormalBalance);
 text_enum!(DbEntryType => EntryType);
+text_enum!(DbCurrencyKind => CurrencyKind);
 
 #[cfg(test)]
 mod tests {

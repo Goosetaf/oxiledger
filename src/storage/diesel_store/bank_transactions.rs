@@ -1,13 +1,12 @@
 use async_trait::async_trait;
 use chrono::NaiveDate;
 use diesel::prelude::*;
-use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use super::coalesce;
 use super::connection::on_backend;
 use super::schema::{accounts, bank_accounts, bank_transactions, journal_entries};
-use super::types::{Id, Money, Timestamp};
+use super::types::{Id, MinorUnits, Timestamp};
 use crate::models::bank_sync::{
     BankTransaction, BankTransactionOverview, BankTransactionPrefill, SyncResult,
 };
@@ -26,12 +25,13 @@ struct BankTransactionRow {
     user_id: Id,
     external_id: String,
     date: NaiveDate,
-    amount: Money,
+    amount: MinorUnits,
     currency: String,
+    original_amount: Option<MinorUnits>,
+    original_currency: Option<String>,
     description: String,
     reference: Option<String>,
     status: String,
-    linked_journal_entry_id: Option<Id>,
     imported_at: Timestamp,
 }
 
@@ -45,10 +45,11 @@ impl From<BankTransactionRow> for BankTransaction {
             date: row.date,
             amount: row.amount.0,
             currency: row.currency,
+            original_amount: row.original_amount.map(|amount| amount.0),
+            original_currency: row.original_currency,
             description: row.description,
             reference: row.reference,
             status: row.status,
-            linked_journal_entry_id: row.linked_journal_entry_id.map(|id| id.0),
             imported_at: row.imported_at.0,
         }
     }
@@ -62,8 +63,10 @@ struct NewBankTransactionRow {
     user_id: Id,
     external_id: String,
     date: NaiveDate,
-    amount: Money,
+    amount: MinorUnits,
     currency: String,
+    original_amount: Option<MinorUnits>,
+    original_currency: Option<String>,
     description: String,
     reference: Option<String>,
     status: &'static str,
@@ -83,8 +86,10 @@ impl NewBankTransactionRow {
             user_id: Id(user_id),
             external_id: transaction.external_id,
             date: transaction.date,
-            amount: Money(transaction.amount),
+            amount: MinorUnits(transaction.amount),
             currency: transaction.currency,
+            original_amount: transaction.original_amount.map(MinorUnits),
+            original_currency: transaction.original_currency,
             description: transaction.description,
             reference: transaction.reference,
             status: "pending",
@@ -96,7 +101,9 @@ impl NewBankTransactionRow {
 type PrefillRow = (
     Id,
     NaiveDate,
-    Money,
+    MinorUnits,
+    Option<MinorUnits>,
+    Option<String>,
     String,
     Option<String>,
     Option<Id>,
@@ -108,6 +115,8 @@ type PrefillColumns = (
     bank_transactions::id,
     bank_transactions::date,
     bank_transactions::amount,
+    bank_transactions::original_amount,
+    bank_transactions::original_currency,
     bank_transactions::description,
     bank_transactions::reference,
     bank_accounts::internal_account_id,
@@ -120,6 +129,8 @@ fn prefill_columns() -> PrefillColumns {
         bank_transactions::id,
         bank_transactions::date,
         bank_transactions::amount,
+        bank_transactions::original_amount,
+        bank_transactions::original_currency,
         bank_transactions::description,
         bank_transactions::reference,
         bank_accounts::internal_account_id,
@@ -133,6 +144,8 @@ fn prefill(row: PrefillRow) -> BankTransactionPrefill {
         id,
         date,
         amount,
+        original_amount,
+        original_currency,
         description,
         reference,
         internal_account_id,
@@ -144,6 +157,8 @@ fn prefill(row: PrefillRow) -> BankTransactionPrefill {
         bank_transaction_id: id.0,
         date,
         amount: amount.0,
+        original_amount: original_amount.map(|value| value.0),
+        original_currency,
         description,
         reference,
         internal_account_id: internal_account_id.map(|id| id.0),
@@ -184,8 +199,10 @@ impl BankTransactionRepository for BankTransactionStore {
         type Row = (
             Id,
             NaiveDate,
-            Money,
+            MinorUnits,
             String,
+            Option<MinorUnits>,
+            Option<String>,
             String,
             Option<String>,
             String,
@@ -196,11 +213,9 @@ impl BankTransactionRepository for BankTransactionStore {
         self.db
             .run(move |conn| {
                 let rows = bank_transactions::table
-                    .left_join(
-                        journal_entries::table.on(journal_entries::id
-                            .nullable()
-                            .eq(bank_transactions::linked_journal_entry_id)),
-                    )
+                    .left_join(journal_entries::table.on(
+                        journal_entries::bank_transaction_id.eq(bank_transactions::id.nullable()),
+                    ))
                     .filter(bank_transactions::bank_account_id.eq(Id(bank_account_id)))
                     .filter(bank_transactions::user_id.eq(Id(user_id)))
                     .select((
@@ -208,6 +223,8 @@ impl BankTransactionRepository for BankTransactionStore {
                         bank_transactions::date,
                         bank_transactions::amount,
                         bank_transactions::currency,
+                        bank_transactions::original_amount,
+                        bank_transactions::original_currency,
                         bank_transactions::description,
                         bank_transactions::reference,
                         bank_transactions::status,
@@ -228,6 +245,8 @@ impl BankTransactionRepository for BankTransactionStore {
                             date,
                             amount,
                             currency,
+                            original_amount,
+                            original_currency,
                             description,
                             reference,
                             status,
@@ -238,6 +257,8 @@ impl BankTransactionRepository for BankTransactionStore {
                             date,
                             amount: amount.0,
                             currency,
+                            original_amount: original_amount.map(|value| value.0),
+                            original_currency,
                             description,
                             reference,
                             status,
@@ -277,7 +298,7 @@ impl BankTransactionRepository for BankTransactionStore {
         user_id: Uuid,
         bank_account_id: Uuid,
         transactions: Vec<NewBankTransaction>,
-        balance: Option<Decimal>,
+        balance: Option<i64>,
     ) -> StorageResult<SyncResult> {
         self.db
             .transaction(move |conn| {
@@ -311,7 +332,7 @@ impl BankTransactionRepository for BankTransactionStore {
                 diesel::update(bank_accounts::table.find(Id(bank_account_id)))
                     .set((
                         bank_accounts::last_synced_at.eq(Some(now)),
-                        bank_accounts::balance.eq(balance.map(Money)),
+                        bank_accounts::balance.eq(balance.map(MinorUnits)),
                     ))
                     .execute(conn)?;
 
@@ -388,11 +409,15 @@ impl BankTransactionRepository for BankTransactionStore {
                         bank_transactions::bank_account_id,
                         bank_transactions::date,
                         bank_transactions::amount,
+                        bank_transactions::currency,
                     ))
-                    .first::<(Id, NaiveDate, Money)>(conn)
+                    .first::<(Id, NaiveDate, MinorUnits, String)>(conn)
                     .optional()?;
 
-                let Some((source_account_id, date, amount)) = source else {
+                let Some((source_account_id, date, amount, currency)) = source else {
+                    return Ok(Vec::new());
+                };
+                let Some(opposite) = amount.0.checked_neg().filter(|&v| v != 0) else {
                     return Ok(Vec::new());
                 };
 
@@ -403,7 +428,8 @@ impl BankTransactionRepository for BankTransactionStore {
                     .filter(bank_transactions::id.ne(Id(id)))
                     .filter(bank_transactions::bank_account_id.ne(source_account_id))
                     .filter(bank_transactions::date.eq(date))
-                    .filter(bank_transactions::amount.eq(Money(-amount.0)))
+                    .filter(bank_transactions::currency.eq(currency))
+                    .filter(bank_transactions::amount.eq(MinorUnits(opposite)))
                     .select(prefill_columns())
                     .order((
                         coalesce(accounts::code, ""),
@@ -421,23 +447,30 @@ impl BankTransactionRepository for BankTransactionStore {
         user_id: Uuid,
         ids: Vec<Uuid>,
     ) -> StorageResult<Vec<BankTransactionLinkInfo>> {
-        type Row = (Id, NaiveDate, Money, String, Option<Id>, Option<Id>);
+        type Row = (
+            Id,
+            NaiveDate,
+            MinorUnits,
+            String,
+            String,
+            Option<Id>,
+            Option<Id>,
+        );
 
         self.db
             .run(move |conn| {
                 let rows = bank_transactions::table
                     .inner_join(bank_accounts::table)
-                    .left_join(
-                        journal_entries::table.on(journal_entries::id
-                            .nullable()
-                            .eq(bank_transactions::linked_journal_entry_id)),
-                    )
+                    .left_join(journal_entries::table.on(
+                        journal_entries::bank_transaction_id.eq(bank_transactions::id.nullable()),
+                    ))
                     .filter(bank_transactions::id.eq_any(ids.into_iter().map(Id)))
                     .filter(bank_transactions::user_id.eq(Id(user_id)))
                     .select((
                         bank_transactions::id,
                         bank_transactions::date,
                         bank_transactions::amount,
+                        bank_transactions::currency,
                         bank_transactions::status,
                         bank_accounts::internal_account_id,
                         journal_entries::transaction_id.nullable(),
@@ -447,15 +480,22 @@ impl BankTransactionRepository for BankTransactionStore {
                 Ok(rows
                     .into_iter()
                     .map(
-                        |(id, date, amount, status, internal_account_id, linked_transaction_id)| {
-                            BankTransactionLinkInfo {
-                                id: id.0,
-                                date,
-                                amount: amount.0,
-                                status,
-                                internal_account_id: internal_account_id.map(|id| id.0),
-                                linked_transaction_id: linked_transaction_id.map(|id| id.0),
-                            }
+                        |(
+                            id,
+                            date,
+                            amount,
+                            currency,
+                            status,
+                            internal_account_id,
+                            linked_transaction_id,
+                        )| BankTransactionLinkInfo {
+                            id: id.0,
+                            date,
+                            amount: amount.0,
+                            currency,
+                            status,
+                            internal_account_id: internal_account_id.map(|id| id.0),
+                            linked_transaction_id: linked_transaction_id.map(|id| id.0),
                         },
                     )
                     .collect())

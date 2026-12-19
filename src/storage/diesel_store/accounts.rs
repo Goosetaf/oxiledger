@@ -3,15 +3,15 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use diesel::dsl::{not, sum};
 use diesel::prelude::*;
-use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use super::coalesce;
 use super::connection::DbConnection;
+use super::currencies::infer_user_currency;
 use super::schema::{accounts, journal_entries, transactions};
-use super::types::{Id, Money, Timestamp};
+use super::types::{Id, MinorSum, Timestamp};
 use crate::models::account::{Account, AccountType, NormalBalance};
-use crate::models::transaction::{AccountBalance, EntryType};
+use crate::models::transaction::AccountBalance;
 use crate::storage::accounts::{AccountDraft, AccountRepository};
 use crate::storage::StorageResult;
 
@@ -74,10 +74,6 @@ fn load_accounts(
     // The stored type sorts by name on SQLite and by declaration order on Postgres.
     accounts.sort_by_key(|account| type_rank(account.account_type));
     Ok(accounts)
-}
-
-fn net_balance(debits: Option<Decimal>, credits: Option<Decimal>) -> Decimal {
-    debits.unwrap_or_default() - credits.unwrap_or_default()
 }
 
 #[async_trait]
@@ -200,64 +196,49 @@ impl AccountRepository for AccountStore {
     async fn balances(&self, user_id: Uuid) -> StorageResult<Vec<AccountBalance>> {
         self.db
             .run(move |conn| {
+                let currency = infer_user_currency(conn, user_id)?;
                 let accounts = load_accounts(conn, user_id, true)?;
 
                 let sums = journal_entries::table
                     .inner_join(accounts::table)
                     .filter(accounts::user_id.eq(Id(user_id)))
                     .filter(accounts::is_active.eq(true))
-                    .group_by((journal_entries::account_id, journal_entries::entry_type))
-                    .select((
-                        journal_entries::account_id,
-                        journal_entries::entry_type,
-                        sum(journal_entries::amount),
-                    ))
-                    .load::<(Id, EntryType, Option<Money>)>(conn)?;
+                    .group_by(journal_entries::account_id)
+                    .select((journal_entries::account_id, sum(journal_entries::amount)))
+                    .load::<(Id, Option<MinorSum>)>(conn)?;
 
-                let mut totals: HashMap<(Uuid, EntryType), Decimal> = HashMap::new();
-                for (account_id, entry_type, total) in sums {
+                let mut totals: HashMap<Uuid, i64> = HashMap::new();
+                for (account_id, total) in sums {
                     if let Some(total) = total {
-                        totals.insert((account_id.0, entry_type), total.0);
+                        totals.insert(account_id.0, total.0);
                     }
                 }
 
                 Ok(accounts
                     .into_iter()
                     .map(|account| AccountBalance {
-                        balance: net_balance(
-                            totals.get(&(account.id, EntryType::Debit)).copied(),
-                            totals.get(&(account.id, EntryType::Credit)).copied(),
-                        ),
+                        balance: totals.get(&account.id).copied().unwrap_or(0),
                         account_id: account.id,
                         account_name: account.name,
                         account_code: account.code,
+                        currency: currency.clone(),
                     })
                     .collect())
             })
             .await
     }
 
-    async fn balance(&self, user_id: Uuid, id: Uuid) -> StorageResult<Decimal> {
+    async fn balance(&self, user_id: Uuid, id: Uuid) -> StorageResult<i64> {
         self.db
             .run(move |conn| {
-                let sums = journal_entries::table
+                let total = journal_entries::table
                     .inner_join(transactions::table)
                     .filter(journal_entries::account_id.eq(Id(id)))
                     .filter(transactions::user_id.eq(Id(user_id)))
-                    .group_by(journal_entries::entry_type)
-                    .select((journal_entries::entry_type, sum(journal_entries::amount)))
-                    .load::<(EntryType, Option<Money>)>(conn)?;
+                    .select(sum(journal_entries::amount))
+                    .get_result::<Option<MinorSum>>(conn)?;
 
-                let total = |wanted: EntryType| {
-                    sums.iter()
-                        .find(|(entry_type, _)| *entry_type == wanted)
-                        .and_then(|(_, total)| total.map(|money| money.0))
-                };
-
-                Ok(net_balance(
-                    total(EntryType::Debit),
-                    total(EntryType::Credit),
-                ))
+                Ok(total.map(|sum| sum.0).unwrap_or(0))
             })
             .await
     }

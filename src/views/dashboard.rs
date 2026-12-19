@@ -1,6 +1,8 @@
-use crate::models::transaction::AccountBalance;
+use crate::models::{
+    currency::{format_money, format_money_i128, DEFAULT_CURRENCY},
+    transaction::AccountBalance,
+};
 use dioxus::prelude::*;
-use rust_decimal::Decimal;
 
 #[get("/api/dashboard/balances")]
 async fn get_account_balances() -> Result<Vec<AccountBalance>, ServerFnError> {
@@ -25,13 +27,19 @@ pub fn Dashboard() -> Element {
     let active_accounts = balances.len();
     let positive_accounts = balances
         .iter()
-        .filter(|balance| balance.balance >= Decimal::ZERO)
+        .filter(|balance| balance.balance >= 0)
         .count();
-    let total_balance = balances
+    let total_balance: i128 = balances
         .iter()
-        .fold(Decimal::ZERO, |acc, balance| acc + balance.balance);
+        .map(|balance| i128::from(balance.balance))
+        .sum();
+    let display_currency = balances
+        .first()
+        .map(|balance| balance.currency.as_str())
+        .unwrap_or(DEFAULT_CURRENCY);
+    let formatted_total = format_money_i128(total_balance, display_currency);
 
-    let balance_tone = if total_balance >= Decimal::ZERO {
+    let balance_tone = if total_balance >= 0 {
         "metric-value text-positive"
     } else {
         "metric-value text-negative"
@@ -60,7 +68,7 @@ pub fn Dashboard() -> Element {
                     }
                     article { class: "metric-card",
                         p { class: "metric-label", "Net Position" }
-                        p { class: "{balance_tone}", "{total_balance}" }
+                        p { class: "{balance_tone}", "{formatted_total}" }
                     }
                 }
 
@@ -105,8 +113,8 @@ pub fn Dashboard() -> Element {
                                             }
                                         }
                                         td { class: "col-right mono m-value",
-                                            span { class: if balance.balance >= Decimal::ZERO { "text-positive" } else { "text-negative" },
-                                                "{balance.balance}"
+                                            span { class: if balance.balance >= 0 { "text-positive" } else { "text-negative" },
+                                                "{format_money(balance.balance, &balance.currency)}"
                                             }
                                         }
                                     }

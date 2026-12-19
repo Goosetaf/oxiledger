@@ -1,14 +1,16 @@
 use crate::{
-    components::button::Button,
+    components::{button::Button, currency_datalist::CurrencyDatalist},
     models::{
         account::Account,
         bank_sync::BankTransactionPrefill,
+        currency::{
+            format_minor, format_minor_i128, format_money, format_money_i128, minor_unit_for,
+            normalize_currency_code, parse_minor,
+        },
         transaction::{EntryType, JournalEntry},
     },
 };
 use dioxus::prelude::*;
-use rust_decimal::Decimal;
-use std::str::FromStr;
 use uuid::Uuid;
 
 #[derive(Clone, PartialEq)]
@@ -17,6 +19,8 @@ pub struct EntryRow {
     pub memo: String,
     pub debit_amount_str: String,
     pub credit_amount_str: String,
+    pub original_amount_str: String,
+    pub original_currency: String,
     /// When `Some`, this row is locked — it came from an imported bank transaction
     /// and cannot be edited by the user. It can only be removed (with confirmation),
     /// which unlinks the bank transaction and resets it to `pending`.
@@ -30,26 +34,70 @@ impl EntryRow {
             memo: String::new(),
             debit_amount_str: String::new(),
             credit_amount_str: String::new(),
+            original_amount_str: String::new(),
+            original_currency: String::new(),
             locked_bank_transaction_id: None,
         }
     }
 
-    pub fn from_journal_entry(entry: &JournalEntry) -> Self {
-        match entry.entry_type {
-            EntryType::Debit => Self {
-                account_id_str: entry.account_id.to_string(),
-                memo: entry.memo.clone().unwrap_or_default(),
-                debit_amount_str: entry.amount.to_string(),
-                credit_amount_str: String::new(),
-                locked_bank_transaction_id: entry.bank_transaction_id,
-            },
-            EntryType::Credit => Self {
-                account_id_str: entry.account_id.to_string(),
-                memo: entry.memo.clone().unwrap_or_default(),
-                debit_amount_str: String::new(),
-                credit_amount_str: entry.amount.to_string(),
-                locked_bank_transaction_id: entry.bank_transaction_id,
-            },
+    pub fn from_journal_entry(entry: &JournalEntry, currency: &str) -> Self {
+        let amount_str = format_minor(entry.amount, minor_unit_for(currency));
+        let (debit_amount_str, credit_amount_str) = match entry.entry_type {
+            EntryType::Debit => (amount_str, String::new()),
+            EntryType::Credit => (String::new(), amount_str),
+        };
+        let (original_amount_str, original_currency) =
+            match (entry.original_amount, entry.original_currency.as_deref()) {
+                (Some(orig_amt), Some(orig_curr)) => (
+                    format_minor(orig_amt, minor_unit_for(orig_curr)),
+                    orig_curr.to_string(),
+                ),
+                _ => (String::new(), String::new()),
+            };
+
+        Self {
+            account_id_str: entry.account_id.to_string(),
+            memo: entry.memo.clone().unwrap_or_default(),
+            debit_amount_str,
+            credit_amount_str,
+            original_amount_str,
+            original_currency,
+            locked_bank_transaction_id: entry.bank_transaction_id,
+        }
+    }
+
+    pub fn from_bank_prefill(prefill: &BankTransactionPrefill) -> Self {
+        let amount_str = format_minor_i128(
+            i128::from(prefill.amount).abs(),
+            minor_unit_for(&prefill.currency),
+        );
+        let (debit_amount_str, credit_amount_str) = if prefill.amount >= 0 {
+            (amount_str, String::new())
+        } else {
+            (String::new(), amount_str)
+        };
+        let (original_amount_str, original_currency) = match (
+            prefill.original_amount,
+            prefill.original_currency.as_deref(),
+        ) {
+            (Some(orig_amt), Some(orig_curr)) => (
+                format_minor_i128(i128::from(orig_amt).abs(), minor_unit_for(orig_curr)),
+                orig_curr.to_string(),
+            ),
+            _ => (String::new(), String::new()),
+        };
+
+        Self {
+            account_id_str: prefill
+                .internal_account_id
+                .map(|id| id.to_string())
+                .unwrap_or_default(),
+            memo: prefill.description.clone(),
+            debit_amount_str,
+            credit_amount_str,
+            original_amount_str,
+            original_currency,
+            locked_bank_transaction_id: Some(prefill.bank_transaction_id),
         }
     }
 
@@ -57,30 +105,67 @@ impl EntryRow {
         self.locked_bank_transaction_id.is_some()
     }
 
-    pub fn parse_amount(amount_str: &str) -> Option<Decimal> {
-        Decimal::from_str(amount_str)
+    pub fn has_original_input(&self) -> bool {
+        !self.original_amount_str.trim().is_empty() || !self.original_currency.trim().is_empty()
+    }
+
+    pub fn parse_amount(amount_str: &str, minor_unit: u32) -> Option<i64> {
+        parse_minor(amount_str, minor_unit)
             .ok()
-            .filter(|amount| *amount > Decimal::ZERO)
+            .filter(|&amount| amount > 0)
     }
 
-    pub fn debit_amount(&self) -> Option<Decimal> {
-        Self::parse_amount(&self.debit_amount_str)
+    pub fn debit_amount(&self, minor_unit: u32) -> Option<i64> {
+        Self::parse_amount(&self.debit_amount_str, minor_unit)
     }
 
-    pub fn credit_amount(&self) -> Option<Decimal> {
-        Self::parse_amount(&self.credit_amount_str)
+    pub fn credit_amount(&self, minor_unit: u32) -> Option<i64> {
+        Self::parse_amount(&self.credit_amount_str, minor_unit)
     }
 
-    pub fn journal_entry(&self) -> Option<(EntryType, Decimal)> {
-        match (self.debit_amount(), self.credit_amount()) {
+    pub fn has_invalid_amount(&self, minor_unit: u32) -> bool {
+        (!self.debit_amount_str.trim().is_empty() && self.debit_amount(minor_unit).is_none())
+            || (!self.credit_amount_str.trim().is_empty()
+                && self.credit_amount(minor_unit).is_none())
+    }
+
+    pub fn journal_entry(&self, minor_unit: u32) -> Option<(EntryType, i64)> {
+        match (
+            self.debit_amount(minor_unit),
+            self.credit_amount(minor_unit),
+        ) {
             (Some(amount), None) => Some((EntryType::Debit, amount)),
             (None, Some(amount)) => Some((EntryType::Credit, amount)),
             _ => None,
         }
     }
 
-    pub fn has_conflicting_amounts(&self) -> bool {
-        self.debit_amount().is_some() && self.credit_amount().is_some()
+    pub fn has_conflicting_amounts(&self, minor_unit: u32) -> bool {
+        self.debit_amount(minor_unit).is_some() && self.credit_amount(minor_unit).is_some()
+    }
+
+    pub fn original_purchase(
+        &self,
+        booked_currency: &str,
+    ) -> Result<Option<(i64, String)>, String> {
+        let amt_str = self.original_amount_str.trim();
+        let curr_str = self.original_currency.trim();
+        if amt_str.is_empty() && curr_str.is_empty() {
+            return Ok(None);
+        }
+        if amt_str.is_empty() || curr_str.is_empty() {
+            return Err("Original amount and currency must both be provided".to_string());
+        }
+        let currency = normalize_currency_code(curr_str)
+            .ok_or_else(|| "Original currency must be a 3-letter ISO code".to_string())?;
+        if currency.eq_ignore_ascii_case(booked_currency) {
+            return Err("Original currency must differ from the ledger currency".to_string());
+        }
+        let minor = parse_minor(amt_str, minor_unit_for(&currency))?;
+        if minor <= 0 {
+            return Err("Original amount must be greater than zero".to_string());
+        }
+        Ok(Some((minor, currency)))
     }
 }
 
@@ -97,6 +182,7 @@ pub fn TransactionForm(
     subtitle: String,
     submit_label: String,
     submitting_label: String,
+    currency: String,
     accounts: Vec<Account>,
     pending_bank_txns: Resource<Result<Vec<BankTransactionPrefill>, ServerFnError>>,
     mut txn_date: Signal<String>,
@@ -107,7 +193,15 @@ pub fn TransactionForm(
     submitting: ReadSignal<bool>,
     onsubmit: Callback<Event<FormData>>,
 ) -> Element {
+    let minor_unit = minor_unit_for(&currency);
+    let amount_placeholder = format_minor(0, minor_unit);
+    let mut show_original_currency =
+        use_signal(|| entry_rows.read().iter().any(EntryRow::has_original_input));
+
     let rows = entry_rows();
+    let has_locked_original = rows
+        .iter()
+        .any(|row| row.is_locked() && row.has_original_input());
     let pending_bank_txn_state = pending_bank_txns();
     let pending_bank_txn_list = match pending_bank_txn_state.clone() {
         Some(Ok(txns)) => txns,
@@ -126,11 +220,11 @@ pub fn TransactionForm(
             pending_bank_txn_list
                 .iter()
                 .filter(|txn| {
-                    // A txn with no linked account is eligible for any row;
-                    // otherwise it must match the row's selected account.
-                    txn.internal_account_id
-                        .map(|id| id.to_string() == row.account_id_str)
-                        .unwrap_or(true)
+                    txn.currency == currency
+                        && txn
+                            .internal_account_id
+                            .map(|id| id.to_string() == row.account_id_str)
+                            .unwrap_or(true)
                         && !selected_bank_txn_ids.iter().any(|selected_id| {
                             *selected_id == txn.bank_transaction_id
                                 && row.locked_bank_transaction_id != Some(txn.bank_transaction_id)
@@ -150,32 +244,50 @@ pub fn TransactionForm(
     let debit_total = use_memo(move || {
         entry_rows()
             .iter()
-            .filter_map(EntryRow::debit_amount)
-            .fold(Decimal::ZERO, |sum, amount| sum + amount)
+            .filter_map(|row| row.debit_amount(minor_unit).map(i128::from))
+            .sum::<i128>()
     });
 
     let credit_total = use_memo(move || {
         entry_rows()
             .iter()
-            .filter_map(EntryRow::credit_amount)
-            .fold(Decimal::ZERO, |sum, amount| sum + amount)
+            .filter_map(|row| row.credit_amount(minor_unit).map(i128::from))
+            .sum::<i128>()
     });
 
     let valid_entry_count = use_memo(move || {
         entry_rows()
             .iter()
-            .filter(|row| row.journal_entry().is_some() && !row.account_id_str.is_empty())
+            .filter(|row| row.journal_entry(minor_unit).is_some() && !row.account_id_str.is_empty())
             .count()
     });
 
-    let has_conflicting_rows =
-        use_memo(move || entry_rows().iter().any(EntryRow::has_conflicting_amounts));
+    let has_conflicting_rows = use_memo(move || {
+        entry_rows()
+            .iter()
+            .any(|row| row.has_conflicting_amounts(minor_unit))
+    });
+
+    let has_invalid_amounts = use_memo(move || {
+        entry_rows()
+            .iter()
+            .any(|row| row.has_invalid_amount(minor_unit))
+    });
+
+    let currency_for_original = currency.clone();
+    let has_invalid_original = use_memo(move || {
+        entry_rows()
+            .iter()
+            .any(|row| row.original_purchase(&currency_for_original).is_err())
+    });
 
     let is_balanced = use_memo(move || {
         !has_conflicting_rows()
+            && !has_invalid_amounts()
+            && !has_invalid_original()
             && valid_entry_count() >= 2
             && debit_total() == credit_total()
-            && debit_total() > Decimal::ZERO
+            && debit_total() > 0
     });
 
     let handle_add_row = move |_| {
@@ -218,6 +330,8 @@ pub fn TransactionForm(
     } else {
         submit_label
     };
+
+    let show_original = show_original_currency() || has_locked_original;
 
     rsx! {
         div { class: "app-container",
@@ -294,11 +408,42 @@ pub fn TransactionForm(
                                 }
                             }
 
-                            Button {
-                                r#type: "button",
-                                class: "btn btn-secondary btn-sm entry-add".to_string(),
-                                onclick: handle_add_row,
-                                "+ Add line"
+                            div { class: "actions-row",
+                                Button {
+                                    r#type: "button",
+                                    class: "btn btn-secondary btn-sm entry-add".to_string(),
+                                    onclick: handle_add_row,
+                                    "+ Add line"
+                                }
+                                if !has_locked_original {
+                                    Button {
+                                        r#type: "button",
+                                        class: "btn btn-secondary btn-sm".to_string(),
+                                        onclick: move |_| {
+                                            if show_original {
+                                                let mut rows = entry_rows.write();
+                                                for row in rows.iter_mut() {
+                                                    if !row.is_locked() {
+                                                        row.original_amount_str.clear();
+                                                        row.original_currency.clear();
+                                                    }
+                                                }
+                                                show_original_currency.set(false);
+                                            } else {
+                                                show_original_currency.set(true);
+                                            }
+                                        },
+                                        if show_original {
+                                            "Clear & hide foreign receipt"
+                                        } else {
+                                            "+ Foreign receipt"
+                                        }
+                                    }
+                                }
+                            }
+
+                            if show_original {
+                                CurrencyDatalist { id: "entry-original-currency-options" }
                             }
 
                             table { class: "data-table entry-table",
@@ -307,8 +452,11 @@ pub fn TransactionForm(
                                         th { "Account" }
                                         th { "Bank txn" }
                                         th { "Memo" }
-                                        th { "Debit" }
-                                        th { "Credit" }
+                                        th { "Debit ({currency})" }
+                                        th { "Credit ({currency})" }
+                                        if show_original {
+                                            th { "Original receipt" }
+                                        }
                                         th { class: "col-actions", "Actions" }
                                     }
                                 }
@@ -374,31 +522,31 @@ pub fn TransactionForm(
                                                                 let Some(selected) = available_bank_txns
                                                                     .iter()
                                                                     .find(|txn| txn.bank_transaction_id == bank_txn_id)
-
-
                                                                     .cloned() else {
                                                                     return;
                                                                 };
-                                                                let (debit_amount_str, credit_amount_str) = if selected.amount >= Decimal::ZERO {
-                                                                    (selected.amount.abs().to_string(), String::new())
-                                                                } else {
-                                                                    (String::new(), selected.amount.abs().to_string())
-                                                                };
+                                                                let prefilled = EntryRow::from_bank_prefill(&selected);
+                                                                let has_original = prefilled.has_original_input();
                                                                 let mut rows = entry_rows.write();
-                                                                rows[index].account_id_str = selected
-                                                                    .internal_account_id
-                                                                    .map(|id| id.to_string())
-                                                                    .unwrap_or_default();
+                                                                rows[index].account_id_str = prefilled.account_id_str;
                                                                 if rows[index].memo.trim().is_empty() {
-                                                                    rows[index].memo = selected.description;
+                                                                    rows[index].memo = prefilled.memo;
                                                                 }
-                                                                rows[index].debit_amount_str = debit_amount_str;
-                                                                rows[index].credit_amount_str = credit_amount_str;
-                                                                rows[index].locked_bank_transaction_id = Some(selected.bank_transaction_id);
+                                                                rows[index].debit_amount_str = prefilled.debit_amount_str;
+                                                                rows[index].credit_amount_str = prefilled.credit_amount_str;
+                                                                rows[index].original_amount_str = prefilled.original_amount_str;
+                                                                rows[index].original_currency = prefilled.original_currency;
+                                                                rows[index].locked_bank_transaction_id = prefilled.locked_bank_transaction_id;
+                                                                if has_original {
+                                                                    show_original_currency.set(true);
+                                                                }
                                                             },
                                                             option { value: "", selected: true, "Link bank transaction" }
                                                             for txn in options {
-                                                                option { value: "{txn.bank_transaction_id}", "{txn.amount} {txn.currency} - {txn.description}" }
+                                                                option {
+                                                                    value: "{txn.bank_transaction_id}",
+                                                                    "{format_money(txn.amount, &txn.currency)} - {txn.description}"
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -434,7 +582,7 @@ pub fn TransactionForm(
                                                 r#type: "text",
                                                 r#autocomplete: "off",
                                                 inputmode: "decimal",
-                                                placeholder: "0.00",
+                                                placeholder: "{amount_placeholder}",
                                                 value: row.debit_amount_str.clone(),
                                                 aria_label: "Debit",
                                                 readonly: row.is_locked(),
@@ -461,7 +609,7 @@ pub fn TransactionForm(
                                                 r#type: "text",
                                                 r#autocomplete: "off",
                                                 inputmode: "decimal",
-                                                placeholder: "0.00",
+                                                placeholder: "{amount_placeholder}",
                                                 value: row.credit_amount_str.clone(),
                                                 aria_label: "Credit",
                                                 readonly: row.is_locked(),
@@ -477,6 +625,49 @@ pub fn TransactionForm(
                                                         rows[index].debit_amount_str.clear();
                                                     }
                                                 },
+                                            }
+                                        }
+
+                                        if show_original {
+                                            td {
+                                                class: "entry-original",
+                                                "data-label": "Original receipt",
+                                                div { class: "actions-row",
+                                                    input {
+                                                        class: "input",
+                                                        r#type: "text",
+                                                        r#autocomplete: "off",
+                                                        inputmode: "decimal",
+                                                        placeholder: "Orig. amount",
+                                                        aria_label: "Original amount",
+                                                        value: row.original_amount_str.clone(),
+                                                        readonly: row.is_locked(),
+                                                        disabled: row.is_locked(),
+                                                        oninput: move |e| {
+                                                            if !entry_rows.read()[index].is_locked() {
+                                                                entry_rows.write()[index].original_amount_str = e.value();
+                                                            }
+                                                        },
+                                                    }
+                                                    input {
+                                                        class: "input",
+                                                        style: "max-width: 5.5rem;",
+                                                        r#type: "text",
+                                                        r#autocomplete: "off",
+                                                        list: "entry-original-currency-options",
+                                                        maxlength: 3,
+                                                        placeholder: "USD",
+                                                        aria_label: "Original currency",
+                                                        value: row.original_currency.clone(),
+                                                        readonly: row.is_locked(),
+                                                        disabled: row.is_locked(),
+                                                        oninput: move |e| {
+                                                            if !entry_rows.read()[index].is_locked() {
+                                                                entry_rows.write()[index].original_currency = e.value().to_uppercase();
+                                                            }
+                                                        },
+                                                    }
+                                                }
                                             }
                                         }
 
@@ -501,17 +692,21 @@ pub fn TransactionForm(
                                 div { class: "summary-metrics",
                                     div { class: "summary-pill",
                                         span { class: "summary-pill-label", "Debits" }
-                                        span { class: "summary-pill-value mono", "{debit_total}" }
+                                        span { class: "summary-pill-value mono", "{format_money_i128(debit_total(), &currency)}" }
                                     }
                                     div { class: "summary-pill",
                                         span { class: "summary-pill-label", "Credits" }
-                                        span { class: "summary-pill-value mono", "{credit_total}" }
+                                        span { class: "summary-pill-value mono", "{format_money_i128(credit_total(), &currency)}" }
                                     }
                                     div { class: if is_balanced() { "summary-pill chip-positive" } else { "summary-pill chip-negative" },
                                         span { class: "summary-pill-label", "Status" }
                                         span { class: "summary-pill-value",
                                             if has_conflicting_rows() {
                                                 "One side per line"
+                                            } else if has_invalid_amounts() {
+                                                "Invalid amount"
+                                            } else if has_invalid_original() {
+                                                "Check original currency"
                                             } else if is_balanced() {
                                                 "Balanced"
                                             } else {

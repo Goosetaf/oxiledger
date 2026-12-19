@@ -5,8 +5,9 @@ use diesel::prelude::*;
 use uuid::Uuid;
 
 use super::connection::DbConnection;
+use super::currencies::infer_user_currency;
 use super::schema::{accounts, bank_transactions, journal_entries, transactions};
-use super::types::{Id, Money, Timestamp};
+use super::types::{Id, MinorUnits, Timestamp};
 use crate::models::transaction::{EntryType, JournalEntry, JournalEntryInput, Transaction};
 use crate::storage::transactions::{TransactionDraft, TransactionRepository};
 use crate::storage::{StorageError, StorageResult};
@@ -30,12 +31,28 @@ struct EntryRow {
     transaction_id: Id,
     account_id: Id,
     entry_type: EntryType,
-    amount: Money,
+    amount: MinorUnits,
+    original_amount: Option<MinorUnits>,
+    original_currency: Option<String>,
     memo: Option<String>,
     bank_transaction_id: Option<Id>,
 }
 
 type JoinedRow = (TransactionRow, EntryRow, String, Option<String>);
+
+fn signed_minor(entry_type: EntryType, amount: i64) -> StorageResult<i64> {
+    if amount <= 0 {
+        return Err(StorageError::Other(
+            "Journal entry amount must be greater than zero".to_string(),
+        ));
+    }
+    match entry_type {
+        EntryType::Debit => Ok(amount),
+        EntryType::Credit => amount
+            .checked_neg()
+            .ok_or_else(|| StorageError::Other("Journal entry amount out of range".to_string())),
+    }
+}
 
 fn entry(row: EntryRow, account_name: String, account_code: Option<String>) -> JournalEntry {
     JournalEntry {
@@ -45,13 +62,15 @@ fn entry(row: EntryRow, account_name: String, account_code: Option<String>) -> J
         account_name: Some(account_name),
         account_code,
         entry_type: row.entry_type,
-        amount: row.amount.0,
+        amount: row.amount.0.saturating_abs(),
+        original_amount: row.original_amount.map(|amount| amount.0.saturating_abs()),
+        original_currency: row.original_currency,
         memo: row.memo,
         bank_transaction_id: row.bank_transaction_id.map(|id| id.0),
     }
 }
 
-fn group_by_transaction(rows: Vec<JoinedRow>) -> Vec<Transaction> {
+fn group_by_transaction(rows: Vec<JoinedRow>, currency: &str) -> Vec<Transaction> {
     let mut grouped: Vec<Transaction> = Vec::new();
 
     for (header, entry_row, account_name, account_code) in rows {
@@ -64,6 +83,7 @@ fn group_by_transaction(rows: Vec<JoinedRow>) -> Vec<Transaction> {
                 date: header.date,
                 description: header.description,
                 reference: header.reference,
+                currency: currency.to_string(),
                 entries: vec![entry],
             }),
         }
@@ -80,21 +100,6 @@ fn insert_entries(
     now: Timestamp,
 ) -> StorageResult<()> {
     for entry in entries {
-        let entry_id = Id::new();
-
-        diesel::insert_into(journal_entries::table)
-            .values((
-                journal_entries::id.eq(entry_id),
-                journal_entries::transaction_id.eq(Id(transaction_id)),
-                journal_entries::account_id.eq(Id(entry.account_id)),
-                journal_entries::entry_type.eq(entry.entry_type),
-                journal_entries::amount.eq(Money(entry.amount)),
-                journal_entries::memo.eq(&entry.memo),
-                journal_entries::bank_transaction_id.eq(entry.bank_transaction_id.map(Id)),
-                journal_entries::created_at.eq(now),
-            ))
-            .execute(conn)?;
-
         if let Some(bank_transaction_id) = entry.bank_transaction_id {
             let linked = diesel::update(
                 bank_transactions::table
@@ -102,10 +107,7 @@ fn insert_entries(
                     .filter(bank_transactions::user_id.eq(Id(user_id)))
                     .filter(bank_transactions::status.eq("pending")),
             )
-            .set((
-                bank_transactions::status.eq("linked"),
-                bank_transactions::linked_journal_entry_id.eq(Some(entry_id)),
-            ))
+            .set(bank_transactions::status.eq("linked"))
             .execute(conn)?;
 
             if linked == 0 {
@@ -114,6 +116,28 @@ fn insert_entries(
                 ));
             }
         }
+
+        let entry_id = Id::new();
+        let amount = MinorUnits(signed_minor(entry.entry_type, entry.amount)?);
+        let original_amount = entry
+            .original_amount
+            .map(|value| signed_minor(entry.entry_type, value).map(MinorUnits))
+            .transpose()?;
+
+        diesel::insert_into(journal_entries::table)
+            .values((
+                journal_entries::id.eq(entry_id),
+                journal_entries::transaction_id.eq(Id(transaction_id)),
+                journal_entries::account_id.eq(Id(entry.account_id)),
+                journal_entries::entry_type.eq(entry.entry_type),
+                journal_entries::amount.eq(amount),
+                journal_entries::original_amount.eq(original_amount),
+                journal_entries::original_currency.eq(&entry.original_currency),
+                journal_entries::memo.eq(&entry.memo),
+                journal_entries::bank_transaction_id.eq(entry.bank_transaction_id.map(Id)),
+                journal_entries::created_at.eq(now),
+            ))
+            .execute(conn)?;
     }
 
     Ok(())
@@ -124,29 +148,23 @@ fn unlink_bank_transactions(
     user_id: Uuid,
     transaction_id: Uuid,
 ) -> QueryResult<()> {
-    let entries = journal_entries::table
+    let linked_ids: Vec<Id> = journal_entries::table
         .filter(journal_entries::transaction_id.eq(Id(transaction_id)))
-        .select((journal_entries::id, journal_entries::bank_transaction_id))
-        .load::<(Id, Option<Id>)>(conn)?;
+        .select(journal_entries::bank_transaction_id)
+        .load::<Option<Id>>(conn)?
+        .into_iter()
+        .flatten()
+        .collect();
 
-    let entry_ids = entries.iter().map(|(id, _)| *id);
-    let named_by_entries = entries.iter().filter_map(|(_, linked)| *linked);
-
-    // The link is recorded on both sides and either one counts.
-    diesel::update(
-        bank_transactions::table
-            .filter(bank_transactions::user_id.eq(Id(user_id)))
-            .filter(
-                bank_transactions::id
-                    .eq_any(named_by_entries)
-                    .or(bank_transactions::linked_journal_entry_id.eq_any(entry_ids)),
-            ),
-    )
-    .set((
-        bank_transactions::status.eq("pending"),
-        bank_transactions::linked_journal_entry_id.eq(None::<Id>),
-    ))
-    .execute(conn)?;
+    if !linked_ids.is_empty() {
+        diesel::update(
+            bank_transactions::table
+                .filter(bank_transactions::user_id.eq(Id(user_id)))
+                .filter(bank_transactions::id.eq_any(linked_ids)),
+        )
+        .set(bank_transactions::status.eq("pending"))
+        .execute(conn)?;
+    }
 
     Ok(())
 }
@@ -156,6 +174,7 @@ impl TransactionRepository for TransactionStore {
     async fn list(&self, user_id: Uuid) -> StorageResult<Vec<Transaction>> {
         self.db
             .run(move |conn| {
+                let currency = infer_user_currency(conn, user_id)?;
                 let rows = transactions::table
                     .inner_join(journal_entries::table.inner_join(accounts::table))
                     .filter(transactions::user_id.eq(Id(user_id)))
@@ -168,7 +187,7 @@ impl TransactionRepository for TransactionStore {
                     .order((transactions::date.desc(), transactions::id.asc()))
                     .load::<JoinedRow>(conn)?;
 
-                let mut transactions = group_by_transaction(rows);
+                let mut transactions = group_by_transaction(rows, &currency);
                 for transaction in &mut transactions {
                     transaction
                         .entries
@@ -182,6 +201,7 @@ impl TransactionRepository for TransactionStore {
     async fn find(&self, user_id: Uuid, id: Uuid) -> StorageResult<Option<Transaction>> {
         self.db
             .run(move |conn| {
+                let currency = infer_user_currency(conn, user_id)?;
                 let rows = transactions::table
                     .inner_join(journal_entries::table.inner_join(accounts::table))
                     .filter(transactions::id.eq(Id(id)))
@@ -195,7 +215,7 @@ impl TransactionRepository for TransactionStore {
                     .order((journal_entries::created_at.asc(), journal_entries::id.asc()))
                     .load::<JoinedRow>(conn)?;
 
-                Ok(group_by_transaction(rows).pop())
+                Ok(group_by_transaction(rows, &currency).pop())
             })
             .await
     }
