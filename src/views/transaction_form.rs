@@ -128,6 +128,12 @@ impl EntryRow {
         self.debit_amount(minor_unit).is_some() && self.credit_amount(minor_unit).is_some()
     }
 
+    pub fn is_incomplete(&self, minor_unit: u32) -> bool {
+        let has_account = Uuid::parse_str(&self.account_id_str).is_ok();
+        let has_entry = self.journal_entry(minor_unit).is_some();
+        (self.has_original_input() && (!has_account || !has_entry)) || (has_entry && !has_account)
+    }
+
     pub fn original_purchase(&self, booked_currency: &str) -> Result<Option<Money>, String> {
         let amt_str = self.original_amount_str.trim();
         let curr_str = self.original_currency.trim();
@@ -262,10 +268,14 @@ pub fn TransactionForm(
             .any(|row| row.original_purchase(&currency_for_original).is_err())
     });
 
+    let has_incomplete_rows =
+        use_memo(move || entry_rows().iter().any(|row| row.is_incomplete(minor_unit)));
+
     let is_balanced = use_memo(move || {
         !has_conflicting_rows()
             && !has_invalid_amounts()
             && !has_invalid_original()
+            && !has_incomplete_rows()
             && valid_entry_count() >= 2
             && matches!((debit_total(), credit_total()), (Some(d), Some(c)) if d == c && d > 0)
     });
@@ -699,6 +709,8 @@ pub fn TransactionForm(
                                                 "Invalid amount"
                                             } else if has_invalid_original() {
                                                 "Check original currency"
+                                            } else if has_incomplete_rows() {
+                                                "Incomplete line"
                                             } else if debit_total().is_none() || credit_total().is_none() {
                                                 "Total overflow"
                                             } else if is_balanced() {

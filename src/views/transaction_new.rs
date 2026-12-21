@@ -223,25 +223,45 @@ pub(crate) fn entry_rows_to_inputs(
     let minor_unit = minor_unit_for(currency);
     let mut inputs = Vec::new();
     for row in rows {
-        let Ok(account_id) = Uuid::parse_str(&row.account_id_str) else {
-            continue;
-        };
-        let Some((entry_type, amount)) = row.journal_entry(minor_unit) else {
-            continue;
-        };
+        if row.has_conflicting_amounts(minor_unit) {
+            return Err("An entry line cannot have both a debit and a credit amount".to_string());
+        }
+        if row.has_invalid_amount(minor_unit) {
+            return Err("One or more entry lines have an invalid amount".to_string());
+        }
+
+        let account_id = Uuid::parse_str(&row.account_id_str).ok();
+        let entry = row.journal_entry(minor_unit);
         let original = row.original_purchase(currency)?;
-        inputs.push(JournalEntryInput {
-            account_id,
-            entry_type,
-            amount: Money::new(amount, currency),
-            original,
-            memo: if row.memo.trim().is_empty() {
-                None
-            } else {
-                Some(row.memo.clone())
-            },
-            bank_transaction_id: row.locked_bank_transaction_id,
-        });
+
+        match (account_id, entry) {
+            (Some(account_id), Some((entry_type, amount))) => {
+                inputs.push(JournalEntryInput {
+                    account_id,
+                    entry_type,
+                    amount: Money::new(amount, currency),
+                    original,
+                    memo: if row.memo.trim().is_empty() {
+                        None
+                    } else {
+                        Some(row.memo.clone())
+                    },
+                    bank_transaction_id: row.locked_bank_transaction_id,
+                });
+            }
+            _ if original.is_some() || row.has_original_input() => {
+                return Err(
+                    "An entry line with original receipt details must have an account and a booked amount"
+                        .to_string(),
+                );
+            }
+            (None, Some(_)) => {
+                return Err(
+                    "Every entry line with an amount must have an account selected".to_string(),
+                );
+            }
+            _ => continue,
+        }
     }
     Ok(inputs)
 }
@@ -628,5 +648,58 @@ pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
                 onsubmit: handle_submit,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn complete_row(account_id: Uuid, debit: &str, credit: &str) -> EntryRow {
+        let mut row = EntryRow::new();
+        row.account_id_str = account_id.to_string();
+        row.debit_amount_str = debit.to_string();
+        row.credit_amount_str = credit.to_string();
+        row
+    }
+
+    #[test]
+    fn entry_rows_to_inputs_ignores_blank_rows_and_rejects_incomplete_receipt_rows() {
+        let cash = Uuid::new_v4();
+        let food = Uuid::new_v4();
+        let balanced = vec![
+            complete_row(food, "10.00", ""),
+            complete_row(cash, "", "10.00"),
+            EntryRow::new(),
+        ];
+
+        assert!(!balanced.iter().any(|r| r.is_incomplete(2)));
+        let parsed = entry_rows_to_inputs(&balanced, "EUR").unwrap();
+        assert_eq!(parsed.len(), 2);
+
+        // Third row has valid original receipt metadata (10 USD) but no account or booked amount.
+        let mut orphan_receipt = EntryRow::new();
+        orphan_receipt.original_amount_str = "10".to_string();
+        orphan_receipt.original_currency = "USD".to_string();
+        assert!(orphan_receipt.is_incomplete(2));
+
+        let with_orphan_receipt = vec![
+            complete_row(food, "10.00", ""),
+            complete_row(cash, "", "10.00"),
+            orphan_receipt,
+        ];
+        assert!(entry_rows_to_inputs(&with_orphan_receipt, "EUR").is_err());
+
+        // Third row has a booked amount but no account selected.
+        let mut missing_account = EntryRow::new();
+        missing_account.debit_amount_str = "5.00".to_string();
+        assert!(missing_account.is_incomplete(2));
+
+        let with_missing_account = vec![
+            complete_row(food, "10.00", ""),
+            complete_row(cash, "", "10.00"),
+            missing_account,
+        ];
+        assert!(entry_rows_to_inputs(&with_missing_account, "EUR").is_err());
     }
 }

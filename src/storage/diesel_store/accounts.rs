@@ -202,7 +202,9 @@ impl AccountRepository for AccountStore {
 
                 let sums = journal_entries::table
                     .inner_join(accounts::table)
+                    .inner_join(transactions::table)
                     .filter(accounts::user_id.eq(Id(user_id)))
+                    .filter(transactions::user_id.eq(Id(user_id)))
                     .filter(accounts::is_active.eq(true))
                     .group_by(journal_entries::account_id)
                     .select((journal_entries::account_id, sum(journal_entries::amount)))

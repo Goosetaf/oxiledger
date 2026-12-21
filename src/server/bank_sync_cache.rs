@@ -25,6 +25,8 @@ static ASPSP_CACHE: LazyLock<Mutex<HashMap<String, CachedAspspList>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static ACCOUNT_SYNC_LOCKS: LazyLock<Mutex<HashMap<Uuid, Arc<AsyncMutex<()>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+static LAST_SYNC_ATTEMPT: LazyLock<Mutex<HashMap<Uuid, DateTime<Utc>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[derive(Clone)]
 struct CachedAspspList {
@@ -169,7 +171,9 @@ pub async fn maybe_lazy_sync_for_user(
         return Err("Bank account not found".to_string());
     };
 
-    if record.is_manual || !settings.should_lazy_sync(record.last_synced_at) {
+    if record.is_manual
+        || !settings.should_lazy_sync(effective_sync_timestamp(record.id, record.last_synced_at))
+    {
         return Ok(());
     }
 
@@ -294,7 +298,8 @@ async fn sync_stale_accounts(storage: &Storage) -> Result<(), String> {
 
     for candidate in candidates {
         let id = candidate.id;
-        if !settings.should_background_sync(candidate.last_synced_at) {
+        if !settings.should_background_sync(effective_sync_timestamp(id, candidate.last_synced_at))
+        {
             continue;
         }
 
@@ -318,7 +323,10 @@ async fn sync_bank_account_record(
             return Ok(SyncResult::default());
         };
 
-        if !is_stale(record.last_synced_at, ttl_seconds) {
+        if !is_stale(
+            effective_sync_timestamp(record.id, record.last_synced_at),
+            ttl_seconds,
+        ) {
             return Ok(SyncResult::default());
         }
     }
@@ -434,6 +442,7 @@ async fn sync_bank_account_record(
         )
         .await
         .map_err(|err| err.to_string())?;
+    record_sync_attempt(record.id, Utc::now());
     result.rejected_count = rejected_count;
     Ok(result)
 }
@@ -460,6 +469,29 @@ fn account_sync_lock(id: Uuid) -> Arc<AsyncMutex<()>> {
         .clone()
 }
 
+fn record_sync_attempt(id: Uuid, at: DateTime<Utc>) {
+    if let Ok(mut attempts) = LAST_SYNC_ATTEMPT.lock() {
+        attempts.insert(id, at);
+    }
+}
+
+fn last_sync_attempt(id: Uuid) -> Option<DateTime<Utc>> {
+    LAST_SYNC_ATTEMPT
+        .lock()
+        .ok()
+        .and_then(|attempts| attempts.get(&id).copied())
+}
+
+fn effective_sync_timestamp(
+    id: Uuid,
+    last_synced_at: Option<DateTime<Utc>>,
+) -> Option<DateTime<Utc>> {
+    match (last_synced_at, last_sync_attempt(id)) {
+        (Some(synced), Some(attempted)) => Some(synced.max(attempted)),
+        (synced, attempted) => synced.or(attempted),
+    }
+}
+
 fn is_stale(last_synced_at: Option<DateTime<Utc>>, ttl_seconds: i64) -> bool {
     match last_synced_at {
         Some(last_synced_at) => {
@@ -477,5 +509,32 @@ fn normalize_cron_schedule(value: &str) -> String {
         format!("0 {trimmed}")
     } else {
         trimmed.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_cooldown_prevents_repeated_lazy_syncs_when_cursor_is_held() {
+        let account_id = Uuid::new_v4();
+        let settings = BankSyncSettings {
+            mode: BankSyncMode::Lazy,
+            ttl_seconds: Some(300),
+            schedule: None,
+        };
+
+        assert!(settings.should_lazy_sync(effective_sync_timestamp(account_id, None)));
+
+        let now = Utc::now();
+        record_sync_attempt(account_id, now);
+        assert!(!settings.should_lazy_sync(effective_sync_timestamp(account_id, None)));
+
+        let old_cursor = now - chrono::Duration::hours(2);
+        assert!(!settings.should_lazy_sync(effective_sync_timestamp(account_id, Some(old_cursor))));
+
+        record_sync_attempt(account_id, now - chrono::Duration::seconds(301));
+        assert!(settings.should_lazy_sync(effective_sync_timestamp(account_id, Some(old_cursor))));
     }
 }

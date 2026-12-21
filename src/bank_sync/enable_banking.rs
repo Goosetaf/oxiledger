@@ -225,7 +225,7 @@ struct EnableBankingTransaction {
     entry_reference: Option<String>,
     transaction_amount: AmountValue,
     #[serde(default)]
-    instructed_amount: Option<AmountValue>,
+    instructed_amount: Option<serde_json::Value>,
     #[serde(default)]
     credit_debit_indicator: Option<CreditDebitIndicator>,
     #[serde(default)]
@@ -265,7 +265,11 @@ impl EnableBankingTransaction {
     }
 
     fn original_purchase(&self, booked_amount: Decimal) -> (Option<Decimal>, Option<String>) {
-        let Some(instructed) = self.instructed_amount.as_ref() else {
+        let Some(instructed) = self
+            .instructed_amount
+            .clone()
+            .and_then(|value| serde_json::from_value::<AmountValue>(value).ok())
+        else {
             return (None, None);
         };
         super::provider::parse_original_purchase(
@@ -529,5 +533,47 @@ impl BankSyncProvider for EnableBankingProvider {
 
         Self::check_response(resp).await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_instructed_amount_falls_back_to_none_without_failing_response() {
+        let payload = r#"{
+            "transactions": [
+                {
+                    "transaction_id": "tx-malformed-receipt",
+                    "booking_date": "2026-04-01",
+                    "credit_debit_indicator": "DBIT",
+                    "transaction_amount": { "amount": "575.00", "currency": "SEK" },
+                    "instructed_amount": { "amount": 50.0 }
+                },
+                {
+                    "transaction_id": "tx-valid-receipt",
+                    "booking_date": "2026-04-01",
+                    "credit_debit_indicator": "DBIT",
+                    "transaction_amount": { "amount": "575.00", "currency": "SEK" },
+                    "instructed_amount": { "amount": "50.00", "currency": "EUR" }
+                }
+            ]
+        }"#;
+
+        let parsed: TransactionsResponse = serde_json::from_str(payload).unwrap();
+        assert_eq!(parsed.transactions.len(), 2);
+
+        let first = &parsed.transactions[0];
+        let first_amt = first.signed_amount().unwrap();
+        assert_eq!(first_amt, Decimal::new(-57500, 2));
+        assert_eq!(first.original_purchase(first_amt), (None, None));
+
+        let second = &parsed.transactions[1];
+        let second_amt = second.signed_amount().unwrap();
+        assert_eq!(
+            second.original_purchase(second_amt),
+            (Some(Decimal::new(-5000, 2)), Some("EUR".to_string()))
+        );
     }
 }

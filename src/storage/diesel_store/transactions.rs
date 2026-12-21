@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use async_trait::async_trait;
 use chrono::NaiveDate;
 use diesel::dsl::exists;
@@ -5,7 +7,7 @@ use diesel::prelude::*;
 use uuid::Uuid;
 
 use super::connection::DbConnection;
-use super::currencies::user_currency;
+use super::currencies::{user_currency, user_currency_for_posting};
 use super::schema::{accounts, bank_transactions, journal_entries, transactions};
 use super::types::{Id, MinorUnits, Timestamp};
 use crate::models::currency::Money;
@@ -108,6 +110,23 @@ fn insert_entries(
     entries: &[JournalEntryInput],
     now: Timestamp,
 ) -> StorageResult<()> {
+    let account_ids: Vec<Id> = entries
+        .iter()
+        .map(|entry| Id(entry.account_id))
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let owned_count: i64 = accounts::table
+        .filter(accounts::user_id.eq(Id(user_id)))
+        .filter(accounts::id.eq_any(&account_ids))
+        .count()
+        .get_result(conn)?;
+    if owned_count as usize != account_ids.len() {
+        return Err(StorageError::Conflict(
+            "One or more accounts do not belong to the current user".to_string(),
+        ));
+    }
+
     for entry in entries {
         if entry.amount.currency != ledger_currency {
             return Err(StorageError::Conflict(format!(
@@ -242,7 +261,7 @@ impl TransactionRepository for TransactionStore {
     async fn create(&self, user_id: Uuid, draft: TransactionDraft) -> StorageResult<Uuid> {
         self.db
             .transaction(move |conn| {
-                let ledger_currency = user_currency(conn, user_id)?;
+                let ledger_currency = user_currency_for_posting(conn, user_id)?;
                 let now = Timestamp::now();
                 let id = Uuid::new_v4();
 
@@ -272,7 +291,7 @@ impl TransactionRepository for TransactionStore {
     ) -> StorageResult<bool> {
         self.db
             .transaction(move |conn| {
-                let ledger_currency = user_currency(conn, user_id)?;
+                let ledger_currency = user_currency_for_posting(conn, user_id)?;
                 let now = Timestamp::now();
 
                 let updated = diesel::update(

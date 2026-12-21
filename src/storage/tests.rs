@@ -2116,3 +2116,71 @@ async fn transaction_draft_and_store_reject_currency_mismatches() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn another_users_account_cannot_be_posted_to() {
+    on_each_database(|storage| async move {
+        let alice = user(&storage, "alice").await;
+        let bob = user(&storage, "bob").await;
+
+        let alice_cash = account(&storage, alice, "Alice Cash", AccountType::Asset).await;
+        let bob_cash = account(&storage, bob, "Bob Cash", AccountType::Asset).await;
+        let bob_food = account(&storage, bob, "Bob Food", AccountType::Expense).await;
+
+        // Bob cannot create a transaction referencing Alice's account.
+        let create_err = storage
+            .transactions
+            .create(
+                bob,
+                draft(
+                    day(15),
+                    "Cross-user attempt",
+                    vec![
+                        entry(alice_cash, EntryType::Debit, "50.00"),
+                        entry(bob_cash, EntryType::Credit, "50.00"),
+                    ],
+                ),
+            )
+            .await;
+        assert!(matches!(create_err, Err(StorageError::Conflict(_))));
+
+        // Bob also cannot edit an existing transaction to point at Alice's account.
+        let bob_txn = storage
+            .transactions
+            .create(
+                bob,
+                draft(
+                    day(15),
+                    "Valid Bob txn",
+                    vec![
+                        entry(bob_food, EntryType::Debit, "20.00"),
+                        entry(bob_cash, EntryType::Credit, "20.00"),
+                    ],
+                ),
+            )
+            .await
+            .unwrap();
+        let update_err = storage
+            .transactions
+            .update(
+                bob,
+                bob_txn,
+                draft(
+                    day(15),
+                    "Cross-user update",
+                    vec![
+                        entry(alice_cash, EntryType::Debit, "20.00"),
+                        entry(bob_cash, EntryType::Credit, "20.00"),
+                    ],
+                ),
+            )
+            .await;
+        assert!(matches!(update_err, Err(StorageError::Conflict(_))));
+
+        // Alice's dashboard balances remain zero.
+        let alice_balances = storage.accounts.balances(alice).await.unwrap();
+        assert_eq!(alice_balances.len(), 1);
+        assert_eq!(alice_balances[0].balance, Money::new(0, "EUR"));
+    })
+    .await;
+}

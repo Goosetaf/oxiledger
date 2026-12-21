@@ -317,7 +317,7 @@ target_entries AS (
     JOIN unbalanced u ON u.transaction_id = je.transaction_id
     WHERE (u.delta > 0 AND je.entry_type = 'Credit')
        OR (u.delta < 0 AND je.entry_type = 'Debit')
-    ORDER BY je.transaction_id, ABS(je.amount_minor) DESC, je.id ASC
+    ORDER BY je.transaction_id, (je.bank_transaction_id IS NOT NULL) ASC, ABS(je.amount_minor) DESC, je.id ASC
 )
 UPDATE journal_entries je
 SET amount_minor = je.amount_minor - te.delta
@@ -327,6 +327,23 @@ WHERE je.id = te.id;
 ALTER TABLE journal_entries ALTER COLUMN amount_minor SET NOT NULL;
 ALTER TABLE journal_entries DROP COLUMN amount;
 ALTER TABLE journal_entries RENAME COLUMN amount_minor TO amount;
+
+UPDATE journal_entries je
+SET bank_transaction_id = NULL
+FROM transactions t, users u, bank_transactions bt
+WHERE je.bank_transaction_id = bt.id
+  AND je.transaction_id = t.id
+  AND t.user_id = u.id
+  AND (bt.currency <> u.currency OR bt.amount <> je.amount);
+
+UPDATE bank_transactions bt
+SET status = 'pending'
+WHERE bt.status = 'linked'
+  AND NOT EXISTS (
+      SELECT 1
+      FROM journal_entries je
+      WHERE je.bank_transaction_id = bt.id
+  );
 
 ALTER TABLE journal_entries
     ADD CONSTRAINT chk_journal_entries_amount_sign

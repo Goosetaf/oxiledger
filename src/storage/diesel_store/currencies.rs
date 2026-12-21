@@ -105,6 +105,22 @@ pub fn user_currency(conn: &mut DbConnection, user_id: Uuid) -> QueryResult<Stri
         .unwrap_or_else(|| DEFAULT_CURRENCY.to_string()))
 }
 
+/// Reads the user's ledger currency inside a posting transaction, taking a
+/// shared row lock on Postgres so a concurrent first bank account cannot
+/// change `users.currency` before the transaction commits.
+pub fn user_currency_for_posting(conn: &mut DbConnection, user_id: Uuid) -> QueryResult<String> {
+    if let DbConnection::Postgres(pg) = conn {
+        return Ok(users::table
+            .find(Id(user_id))
+            .for_share()
+            .select(users::currency)
+            .first::<String>(pg)
+            .optional()?
+            .unwrap_or_else(|| DEFAULT_CURRENCY.to_string()));
+    }
+    user_currency(conn, user_id)
+}
+
 /// Adopts the currency of a user's first bank account when they have no
 /// transactions or existing bank accounts yet, leaving historical postings intact.
 pub fn maybe_initialize_user_currency(
@@ -112,6 +128,15 @@ pub fn maybe_initialize_user_currency(
     user_id: Uuid,
     currency: &str,
 ) -> QueryResult<()> {
+    if let DbConnection::Postgres(pg) = conn {
+        users::table
+            .find(Id(user_id))
+            .for_update()
+            .select(users::id)
+            .first::<Id>(pg)
+            .optional()?;
+    }
+
     let has_bank_accounts: bool = diesel::select(exists(
         bank_accounts::table
             .filter(bank_accounts::user_id.eq(Id(user_id)))

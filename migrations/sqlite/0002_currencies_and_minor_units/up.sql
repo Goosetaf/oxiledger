@@ -423,7 +423,9 @@ ranked_targets AS (
         u.delta,
         ROW_NUMBER() OVER (
             PARTITION BY je.transaction_id
-            ORDER BY ABS(je.amount) DESC, je.id ASC
+            ORDER BY CASE WHEN je.bank_transaction_id IS NULL THEN 0 ELSE 1 END ASC,
+                     ABS(je.amount) DESC,
+                     je.id ASC
         ) AS rn
     FROM journal_entries je
     JOIN unbalanced u ON u.transaction_id = je.transaction_id
@@ -437,6 +439,18 @@ SET amount = amount - (
     WHERE rt.id = journal_entries.id AND rt.rn = 1
 )
 WHERE id IN (SELECT id FROM ranked_targets WHERE rn = 1);
+
+UPDATE journal_entries
+SET bank_transaction_id = NULL
+WHERE bank_transaction_id IS NOT NULL
+  AND EXISTS (
+      SELECT 1
+      FROM transactions t
+      JOIN users u ON u.id = t.user_id
+      JOIN bank_transactions bt ON bt.id = journal_entries.bank_transaction_id
+      WHERE t.id = journal_entries.transaction_id
+        AND (bt.currency <> u.currency OR bt.amount <> journal_entries.amount)
+  );
 
 UPDATE bank_transactions
 SET status = 'pending'
