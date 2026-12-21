@@ -3,10 +3,7 @@ use crate::{
     models::{
         account::Account,
         bank_sync::BankTransactionPrefill,
-        currency::{
-            format_minor, format_minor_i128, format_money, format_money_i128, minor_unit_for,
-            normalize_currency_code, parse_minor,
-        },
+        currency::{format_minor, minor_unit_for, normalize_currency_code, parse_minor, Money},
         transaction::{EntryType, JournalEntry},
     },
 };
@@ -40,20 +37,16 @@ impl EntryRow {
         }
     }
 
-    pub fn from_journal_entry(entry: &JournalEntry, currency: &str) -> Self {
-        let amount_str = format_minor(entry.amount, minor_unit_for(currency));
+    pub fn from_journal_entry(entry: &JournalEntry) -> Self {
+        let amount_str = entry.amount.format_amount();
         let (debit_amount_str, credit_amount_str) = match entry.entry_type {
             EntryType::Debit => (amount_str, String::new()),
             EntryType::Credit => (String::new(), amount_str),
         };
-        let (original_amount_str, original_currency) =
-            match (entry.original_amount, entry.original_currency.as_deref()) {
-                (Some(orig_amt), Some(orig_curr)) => (
-                    format_minor(orig_amt, minor_unit_for(orig_curr)),
-                    orig_curr.to_string(),
-                ),
-                _ => (String::new(), String::new()),
-            };
+        let (original_amount_str, original_currency) = match &entry.original {
+            Some(orig) => (orig.format_amount(), orig.currency.clone()),
+            None => (String::new(), String::new()),
+        };
 
         Self {
             account_id_str: entry.account_id.to_string(),
@@ -67,24 +60,15 @@ impl EntryRow {
     }
 
     pub fn from_bank_prefill(prefill: &BankTransactionPrefill) -> Self {
-        let amount_str = format_minor_i128(
-            i128::from(prefill.amount).abs(),
-            minor_unit_for(&prefill.currency),
-        );
-        let (debit_amount_str, credit_amount_str) = if prefill.amount >= 0 {
+        let amount_str = prefill.amount.abs().format_amount();
+        let (debit_amount_str, credit_amount_str) = if prefill.amount.amount >= 0 {
             (amount_str, String::new())
         } else {
             (String::new(), amount_str)
         };
-        let (original_amount_str, original_currency) = match (
-            prefill.original_amount,
-            prefill.original_currency.as_deref(),
-        ) {
-            (Some(orig_amt), Some(orig_curr)) => (
-                format_minor_i128(i128::from(orig_amt).abs(), minor_unit_for(orig_curr)),
-                orig_curr.to_string(),
-            ),
-            _ => (String::new(), String::new()),
+        let (original_amount_str, original_currency) = match &prefill.original {
+            Some(orig) => (orig.abs().format_amount(), orig.currency.clone()),
+            None => (String::new(), String::new()),
         };
 
         Self {
@@ -144,10 +128,7 @@ impl EntryRow {
         self.debit_amount(minor_unit).is_some() && self.credit_amount(minor_unit).is_some()
     }
 
-    pub fn original_purchase(
-        &self,
-        booked_currency: &str,
-    ) -> Result<Option<(i64, String)>, String> {
+    pub fn original_purchase(&self, booked_currency: &str) -> Result<Option<Money>, String> {
         let amt_str = self.original_amount_str.trim();
         let curr_str = self.original_currency.trim();
         if amt_str.is_empty() && curr_str.is_empty() {
@@ -165,7 +146,7 @@ impl EntryRow {
         if minor <= 0 {
             return Err("Original amount must be greater than zero".to_string());
         }
-        Ok(Some((minor, currency)))
+        Ok(Some(Money::new(minor, currency)))
     }
 }
 
@@ -220,7 +201,7 @@ pub fn TransactionForm(
             pending_bank_txn_list
                 .iter()
                 .filter(|txn| {
-                    txn.currency == currency
+                    txn.amount.currency == currency
                         && txn
                             .internal_account_id
                             .map(|id| id.to_string() == row.account_id_str)
@@ -244,15 +225,15 @@ pub fn TransactionForm(
     let debit_total = use_memo(move || {
         entry_rows()
             .iter()
-            .filter_map(|row| row.debit_amount(minor_unit).map(i128::from))
-            .sum::<i128>()
+            .filter_map(|row| row.debit_amount(minor_unit))
+            .try_fold(0i64, i64::checked_add)
     });
 
     let credit_total = use_memo(move || {
         entry_rows()
             .iter()
-            .filter_map(|row| row.credit_amount(minor_unit).map(i128::from))
-            .sum::<i128>()
+            .filter_map(|row| row.credit_amount(minor_unit))
+            .try_fold(0i64, i64::checked_add)
     });
 
     let valid_entry_count = use_memo(move || {
@@ -286,8 +267,7 @@ pub fn TransactionForm(
             && !has_invalid_amounts()
             && !has_invalid_original()
             && valid_entry_count() >= 2
-            && debit_total() == credit_total()
-            && debit_total() > 0
+            && matches!((debit_total(), credit_total()), (Some(d), Some(c)) if d == c && d > 0)
     });
 
     let handle_add_row = move |_| {
@@ -545,7 +525,7 @@ pub fn TransactionForm(
                                                             for txn in options {
                                                                 option {
                                                                     value: "{txn.bank_transaction_id}",
-                                                                    "{format_money(txn.amount, &txn.currency)} - {txn.description}"
+                                                                    "{txn.amount} - {txn.description}"
                                                                 }
                                                             }
                                                         }
@@ -692,11 +672,23 @@ pub fn TransactionForm(
                                 div { class: "summary-metrics",
                                     div { class: "summary-pill",
                                         span { class: "summary-pill-label", "Debits" }
-                                        span { class: "summary-pill-value mono", "{format_money_i128(debit_total(), &currency)}" }
+                                        span { class: "summary-pill-value mono",
+                                            {
+                                                debit_total()
+                                                    .map(|total| Money::new(total, &currency).to_string())
+                                                    .unwrap_or_else(|| "Overflow".to_string())
+                                            }
+                                        }
                                     }
                                     div { class: "summary-pill",
                                         span { class: "summary-pill-label", "Credits" }
-                                        span { class: "summary-pill-value mono", "{format_money_i128(credit_total(), &currency)}" }
+                                        span { class: "summary-pill-value mono",
+                                            {
+                                                credit_total()
+                                                    .map(|total| Money::new(total, &currency).to_string())
+                                                    .unwrap_or_else(|| "Overflow".to_string())
+                                            }
+                                        }
                                     }
                                     div { class: if is_balanced() { "summary-pill chip-positive" } else { "summary-pill chip-negative" },
                                         span { class: "summary-pill-label", "Status" }
@@ -707,6 +699,8 @@ pub fn TransactionForm(
                                                 "Invalid amount"
                                             } else if has_invalid_original() {
                                                 "Check original currency"
+                                            } else if debit_total().is_none() || credit_total().is_none() {
+                                                "Total overflow"
                                             } else if is_balanced() {
                                                 "Balanced"
                                             } else {

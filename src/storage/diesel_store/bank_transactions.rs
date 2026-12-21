@@ -10,12 +10,19 @@ use super::types::{Id, MinorUnits, Timestamp};
 use crate::models::bank_sync::{
     BankTransaction, BankTransactionOverview, BankTransactionPrefill, SyncResult,
 };
+use crate::models::currency::Money;
 use crate::storage::bank_transactions::{
     BankTransactionLinkInfo, BankTransactionRepository, NewBankTransaction,
 };
-use crate::storage::StorageResult;
+use crate::storage::{StorageError, StorageResult};
 
 super::store!(BankTransactionStore);
+
+fn original_money(amount: Option<MinorUnits>, currency: Option<String>) -> Option<Money> {
+    amount
+        .zip(currency)
+        .map(|(amount, currency)| Money::new(amount.0, currency))
+}
 
 #[derive(Queryable, Selectable)]
 #[diesel(table_name = bank_transactions)]
@@ -43,10 +50,8 @@ impl From<BankTransactionRow> for BankTransaction {
             user_id: row.user_id.0,
             external_id: row.external_id,
             date: row.date,
-            amount: row.amount.0,
-            currency: row.currency,
-            original_amount: row.original_amount.map(|amount| amount.0),
-            original_currency: row.original_currency,
+            amount: Money::new(row.amount.0, row.currency),
+            original: original_money(row.original_amount, row.original_currency),
             description: row.description,
             reference: row.reference,
             status: row.status,
@@ -80,16 +85,20 @@ impl NewBankTransactionRow {
         transaction: NewBankTransaction,
         imported_at: Timestamp,
     ) -> Self {
+        let (original_amount, original_currency) = match transaction.original {
+            Some(orig) => (Some(MinorUnits(orig.amount)), Some(orig.currency)),
+            None => (None, None),
+        };
         Self {
             id: Id::new(),
             bank_account_id: Id(bank_account_id),
             user_id: Id(user_id),
             external_id: transaction.external_id,
             date: transaction.date,
-            amount: MinorUnits(transaction.amount),
-            currency: transaction.currency,
-            original_amount: transaction.original_amount.map(MinorUnits),
-            original_currency: transaction.original_currency,
+            amount: MinorUnits(transaction.amount.amount),
+            currency: transaction.amount.currency,
+            original_amount,
+            original_currency,
             description: transaction.description,
             reference: transaction.reference,
             status: "pending",
@@ -156,14 +165,12 @@ fn prefill(row: PrefillRow) -> BankTransactionPrefill {
     BankTransactionPrefill {
         bank_transaction_id: id.0,
         date,
-        amount: amount.0,
-        original_amount: original_amount.map(|value| value.0),
-        original_currency,
+        amount: Money::new(amount.0, currency),
+        original: original_money(original_amount, original_currency),
         description,
         reference,
         internal_account_id: internal_account_id.map(|id| id.0),
         internal_account_name,
-        currency,
     }
 }
 
@@ -255,10 +262,8 @@ impl BankTransactionRepository for BankTransactionStore {
                         )| BankTransactionOverview {
                             id: id.0,
                             date,
-                            amount: amount.0,
-                            currency,
-                            original_amount: original_amount.map(|value| value.0),
-                            original_currency,
+                            amount: Money::new(amount.0, currency),
+                            original: original_money(original_amount, original_currency),
                             description,
                             reference,
                             status,
@@ -297,16 +302,50 @@ impl BankTransactionRepository for BankTransactionStore {
         &self,
         user_id: Uuid,
         bank_account_id: Uuid,
+        expected_currency: &str,
         transactions: Vec<NewBankTransaction>,
-        balance: Option<i64>,
+        balance: Option<Money>,
+        advance_sync_cursor: bool,
     ) -> StorageResult<SyncResult> {
+        if balance
+            .as_ref()
+            .is_some_and(|b| b.currency != expected_currency)
+        {
+            return Err(StorageError::Conflict(
+                "Synced balance currency does not match bank account currency".to_string(),
+            ));
+        }
+
+        let expected_currency = expected_currency.to_string();
         self.db
             .transaction(move |conn| {
                 let now = Timestamp::now();
-                let mut result = SyncResult {
-                    new_count: 0,
-                    skipped_count: 0,
+                let target = bank_accounts::table
+                    .filter(bank_accounts::id.eq(Id(bank_account_id)))
+                    .filter(bank_accounts::user_id.eq(Id(user_id)))
+                    .filter(bank_accounts::currency.eq(&expected_currency));
+
+                let balance_minor = balance.map(|b| MinorUnits(b.amount));
+                let updated = if advance_sync_cursor {
+                    diesel::update(target)
+                        .set((
+                            bank_accounts::balance.eq(balance_minor),
+                            bank_accounts::last_synced_at.eq(Some(now)),
+                        ))
+                        .execute(conn)?
+                } else {
+                    diesel::update(target)
+                        .set(bank_accounts::balance.eq(balance_minor))
+                        .execute(conn)?
                 };
+
+                if updated == 0 {
+                    return Err(StorageError::Conflict(
+                        "Bank account currency changed during sync".to_string(),
+                    ));
+                }
+
+                let mut result = SyncResult::default();
 
                 for transaction in transactions {
                     let row =
@@ -328,13 +367,6 @@ impl BankTransactionRepository for BankTransactionStore {
                         result.skipped_count += 1;
                     }
                 }
-
-                diesel::update(bank_accounts::table.find(Id(bank_account_id)))
-                    .set((
-                        bank_accounts::last_synced_at.eq(Some(now)),
-                        bank_accounts::balance.eq(balance.map(MinorUnits)),
-                    ))
-                    .execute(conn)?;
 
                 Ok(result)
             })
@@ -491,8 +523,7 @@ impl BankTransactionRepository for BankTransactionStore {
                         )| BankTransactionLinkInfo {
                             id: id.0,
                             date,
-                            amount: amount.0,
-                            currency,
+                            amount: Money::new(amount.0, currency),
                             status,
                             internal_account_id: internal_account_id.map(|id| id.0),
                             linked_transaction_id: linked_transaction_id.map(|id| id.0),

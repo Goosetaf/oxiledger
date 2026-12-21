@@ -208,6 +208,16 @@ struct TransactionsResponse {
 }
 
 #[derive(Deserialize)]
+enum CreditDebitIndicator {
+    #[serde(rename = "DBIT")]
+    Debit,
+    #[serde(rename = "CRDT")]
+    Credit,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Deserialize)]
 struct EnableBankingTransaction {
     #[serde(default)]
     transaction_id: Option<String>,
@@ -217,7 +227,7 @@ struct EnableBankingTransaction {
     #[serde(default)]
     instructed_amount: Option<AmountValue>,
     #[serde(default)]
-    credit_debit_indicator: Option<String>, // "CRDT" or "DBIT"
+    credit_debit_indicator: Option<CreditDebitIndicator>,
     #[serde(default)]
     booking_date: Option<String>,
     #[serde(default)]
@@ -246,10 +256,10 @@ impl EnableBankingTransaction {
 
     fn signed_amount(&self) -> Option<Decimal> {
         let raw = Decimal::from_str(&self.transaction_amount.amount).ok()?;
-        let signed = match self.credit_debit_indicator.as_deref() {
-            Some("DBIT") => -raw.abs(),
-            Some("CRDT") => raw.abs(),
-            _ => raw,
+        let signed = match self.credit_debit_indicator {
+            Some(CreditDebitIndicator::Debit) => -raw.abs(),
+            Some(CreditDebitIndicator::Credit) => raw.abs(),
+            Some(CreditDebitIndicator::Other) | None => raw,
         };
         Some(signed)
     }

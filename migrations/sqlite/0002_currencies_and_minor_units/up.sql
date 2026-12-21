@@ -330,6 +330,22 @@ ALTER TABLE bank_transactions_new RENAME TO bank_transactions;
 CREATE INDEX idx_bank_transactions_user ON bank_transactions(user_id);
 CREATE INDEX idx_bank_transactions_status ON bank_transactions(bank_account_id, status);
 
+ALTER TABLE users
+    ADD COLUMN currency TEXT NOT NULL DEFAULT 'EUR' REFERENCES currencies(code);
+
+UPDATE users
+SET currency = COALESCE(
+    (
+        SELECT ba.currency
+        FROM bank_accounts ba
+        WHERE ba.user_id = users.id
+        GROUP BY ba.currency
+        ORDER BY COUNT(*) DESC, MIN(ba.created_at) ASC, ba.currency ASC
+        LIMIT 1
+    ),
+    'EUR'
+);
+
 CREATE TABLE journal_entries_new (
     id                  TEXT PRIMARY KEY NOT NULL,
     transaction_id      TEXT NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
@@ -350,22 +366,7 @@ CREATE TABLE journal_entries_new (
     )
 ) STRICT;
 
-WITH user_currency AS (
-    SELECT u.id AS user_id,
-           COALESCE(
-               (
-                   SELECT ba.currency
-                   FROM bank_accounts ba
-                   WHERE ba.user_id = u.id
-                   GROUP BY ba.currency
-                   ORDER BY COUNT(*) DESC, MIN(ba.created_at) ASC, ba.currency ASC
-                   LIMIT 1
-               ),
-               'EUR'
-           ) AS currency_code
-    FROM users u
-),
-ranked_entries AS (
+WITH ranked_entries AS (
     SELECT je.*,
            ROW_NUMBER() OVER (
                PARTITION BY je.bank_transaction_id
@@ -404,11 +405,38 @@ SELECT
     je.created_at
 FROM ranked_entries je
 JOIN transactions t ON t.id = je.transaction_id
-JOIN user_currency uc ON uc.user_id = t.user_id
-JOIN currencies c ON c.code = uc.currency_code;
+JOIN users u ON u.id = t.user_id
+JOIN currencies c ON c.code = u.currency;
 
 DROP TABLE journal_entries;
 ALTER TABLE journal_entries_new RENAME TO journal_entries;
+
+WITH unbalanced AS (
+    SELECT transaction_id, SUM(amount) AS delta
+    FROM journal_entries
+    GROUP BY transaction_id
+    HAVING SUM(amount) <> 0
+),
+ranked_targets AS (
+    SELECT
+        je.id,
+        u.delta,
+        ROW_NUMBER() OVER (
+            PARTITION BY je.transaction_id
+            ORDER BY ABS(je.amount) DESC, je.id ASC
+        ) AS rn
+    FROM journal_entries je
+    JOIN unbalanced u ON u.transaction_id = je.transaction_id
+    WHERE (u.delta > 0 AND je.entry_type = 'Credit')
+       OR (u.delta < 0 AND je.entry_type = 'Debit')
+)
+UPDATE journal_entries
+SET amount = amount - (
+    SELECT rt.delta
+    FROM ranked_targets rt
+    WHERE rt.id = journal_entries.id AND rt.rn = 1
+)
+WHERE id IN (SELECT id FROM ranked_targets WHERE rn = 1);
 
 UPDATE bank_transactions
 SET status = 'pending'

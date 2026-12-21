@@ -5,9 +5,7 @@ use crate::{
             BankAccountBalanceComparison, BankAccountSummary, BankTransaction,
             BankTransactionOverview, SyncResult,
         },
-        currency::{
-            format_minor, format_money, format_original_receipt, minor_unit_for, parse_minor,
-        },
+        currency::{format_minor, minor_unit_for, Money},
     },
 };
 use dioxus::prelude::*;
@@ -54,39 +52,32 @@ pub async fn get_bank_account_balance(
             .await?
             .ok_or_else(|| ServerFnError::new("Bank account not found"))?;
 
-        let internal_balance_currency = storage.currencies.infer_for_user(user_id).await?;
-        let internal_balance = match account.internal_account_id {
+        let internal_balance_currency = storage.currencies.for_user(user_id).await?;
+        let internal_amount = match account.internal_account_id {
             Some(account_id) => storage.accounts.balance(user_id, account_id).await?,
             None => 0,
         };
+        let internal_balance = Money::new(internal_amount, internal_balance_currency);
 
         // Manual accounts have no live balance from a provider.
         if account.is_manual {
             return Ok(BankAccountBalanceComparison {
                 bank_account_id: id,
                 internal_balance,
-                internal_balance_currency,
                 bank_balance: None,
-                bank_balance_currency: None,
                 difference: None,
             });
         }
 
-        let bank_balance_currency = account.balance.map(|_| account.currency.clone());
-
-        let difference = match (account.balance, account.internal_account_id) {
-            (Some(bank), Some(_)) if account.currency == internal_balance_currency => {
-                bank.checked_sub(internal_balance)
-            }
+        let difference = match (&account.balance, account.internal_account_id) {
+            (Some(bank), Some(_)) => bank.checked_sub(&internal_balance),
             _ => None,
         };
 
         return Ok(BankAccountBalanceComparison {
             bank_account_id: id,
             internal_balance,
-            internal_balance_currency,
             bank_balance: account.balance,
-            bank_balance_currency,
             difference,
         });
     }
@@ -161,7 +152,7 @@ pub async fn create_manual_bank_transaction(
     id: Uuid,
     date: chrono::NaiveDate,
     description: String,
-    amount: i64,
+    amount: Money,
     reference: Option<String>,
 ) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
@@ -178,7 +169,7 @@ pub async fn create_manual_bank_transaction(
         if description.is_empty() {
             return Err(ServerFnError::new("Description is required"));
         }
-        if amount == 0 || amount == i64::MIN {
+        if amount.amount == 0 || amount.amount == i64::MIN {
             return Err(ServerFnError::new("Amount must be non-zero"));
         }
         let reference = reference
@@ -197,6 +188,12 @@ pub async fn create_manual_bank_transaction(
                 "Manual transactions can only be added to manual bank accounts",
             ));
         }
+        if amount.currency != account.currency {
+            return Err(ServerFnError::new(format!(
+                "Account currency changed to {}. Please reload and try again.",
+                account.currency
+            )));
+        }
 
         storage
             .bank_transactions
@@ -207,9 +204,7 @@ pub async fn create_manual_bank_transaction(
                     external_id: format!("manual-{}", Uuid::new_v4()),
                     date,
                     amount,
-                    currency: account.currency,
-                    original_amount: None,
-                    original_currency: None,
+                    original: None,
                     description,
                     reference,
                 },
@@ -294,7 +289,7 @@ pub async fn disconnect_bank_account(id: Uuid) -> Result<(), ServerFnError> {
     Ok(())
 }
 
-// ── UI ─────────────────────────────────────────────────────────────────────────
+// ── UI ───────────────────────────────────────────────────────────────────────
 
 #[component]
 pub fn BankAccountDetail(id: Uuid) -> Element {
@@ -306,6 +301,7 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
     let mut status_filter = use_signal(|| "pending");
 
     let mut action_error = use_signal(|| None::<String>);
+    let mut action_warning = use_signal(|| None::<String>);
     let mut action_success = use_signal(|| None::<String>);
     let mut syncing = use_signal(|| false);
     let mut dismissing = use_signal(|| None::<Uuid>);
@@ -345,14 +341,16 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
 
     let handle_sync = move |_| async move {
         action_error.set(None);
+        action_warning.set(None);
         action_success.set(None);
         syncing.set(true);
         match sync_bank_account_detail(id, Some(true)).await {
             Ok(result) => {
-                action_success.set(Some(format!(
-                    "Sync complete: {} new transaction(s), {} already imported.",
-                    result.new_count, result.skipped_count
-                )));
+                if result.rejected_count > 0 {
+                    action_warning.set(Some(result.summary_message()));
+                } else {
+                    action_success.set(Some(result.summary_message()));
+                }
                 txns_resource.restart();
                 balance_resource.restart();
             }
@@ -384,6 +382,7 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
 
     let handle_disconnect = move |_| async move {
         action_error.set(None);
+        action_warning.set(None);
         action_success.set(None);
         disconnecting.set(true);
         match disconnect_bank_account(id).await {
@@ -405,7 +404,7 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
     let account_minor_unit = minor_unit_for(&account_currency);
 
     let handle_add_txn = move |_| {
-        let account_minor_unit = account_minor_unit;
+        let account_currency = account_currency.clone();
         async move {
             add_txn_error.set(None);
             let desc = new_description();
@@ -415,8 +414,8 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                 return;
             }
             let amount_str = new_amount();
-            let amount = match parse_minor(&amount_str, account_minor_unit) {
-                Ok(v) if v != 0 => v,
+            let amount = match Money::parse(&amount_str, account_currency) {
+                Ok(money) if money.amount != 0 => money,
                 Ok(_) => {
                     add_txn_error.set(Some("Amount must be non-zero.".to_string()));
                     return;
@@ -559,6 +558,9 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                 if let Some(err) = action_error() {
                     div { class: "message message-error", "{err}" }
                 }
+                if let Some(warn) = action_warning() {
+                    div { class: "message message-warning", "{warn}" }
+                }
                 if let Some(msg) = action_success() {
                     div { class: "message message-success", "{msg}" }
                 }
@@ -576,31 +578,29 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                             article { class: "metric-card",
                                 p { class: "metric-label", "Internal balance" }
                                 p { class: "metric-value mono",
-                                    "{format_money(cmp.internal_balance, &cmp.internal_balance_currency)}"
+                                    "{cmp.internal_balance}"
                                 }
                                 p { class: "tiny-text muted", "From ledger entries" }
                             }
                             article { class: "metric-card",
                                 p { class: "metric-label", "Bank balance" }
-                                if let Some(bank_bal) = cmp.bank_balance {
+                                if let Some(ref bank_bal) = cmp.bank_balance {
                                     p { class: "metric-value mono",
-                                        "{format_money(bank_bal, cmp.bank_balance_currency.as_deref().unwrap_or(&account.currency))}"
+                                        "{bank_bal}"
                                     }
-                                    if let Some(currency) = cmp.bank_balance_currency.as_deref() {
-                                        p { class: "tiny-text muted", "{currency} · from last sync" }
-                                    }
+                                    p { class: "tiny-text muted", "{bank_bal.currency} · from last sync" }
                                 } else {
                                     p { class: "metric-value muted", "Unavailable" }
                                 }
                             }
                             article { class: "metric-card",
                                 p { class: "metric-label", "Difference" }
-                                if let Some(diff) = cmp.difference {
-                                    p { class: if diff == 0 { "metric-value text-positive" } else { "metric-value text-negative" },
-                                        "{format_money(diff, &cmp.internal_balance_currency)}"
+                                if let Some(ref diff) = cmp.difference {
+                                    p { class: if diff.amount == 0 { "metric-value text-positive" } else { "metric-value text-negative" },
+                                        "{diff}"
                                     }
                                     p { class: "tiny-text muted",
-                                        if diff == 0 {
+                                        if diff.amount == 0 {
                                             "Balanced"
                                         } else {
                                             "Bank vs. ledger mismatch"
@@ -790,11 +790,11 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                                     td { class: "col-right mono m-value",
                                         div { class: "stack-sm",
                                             span { class: if txn.is_inflow() { "text-positive" } else { "text-negative" },
-                                                "{format_money(txn.amount, &txn.currency)}"
+                                                "{txn.amount}"
                                             }
-                                            if let (Some(orig_amt), Some(orig_curr)) = (txn.original_amount, txn.original_currency.as_deref()) {
+                                            if let Some(ref orig) = txn.original {
                                                 span { class: "tiny-text muted",
-                                                    "{format_original_receipt(\"Orig.\", txn.amount, &txn.currency, orig_amt, orig_curr)}"
+                                                    "{txn.amount.format_receipt(\"Orig.\", orig)}"
                                                 }
                                             }
                                         }

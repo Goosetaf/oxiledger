@@ -114,7 +114,7 @@ pub fn EditTransaction(id: Uuid) -> Element {
         transaction
             .entries
             .iter()
-            .map(|entry| EntryRow::from_journal_entry(entry, &transaction.currency))
+            .map(EntryRow::from_journal_entry)
             .collect()
     });
     let mut form_error = use_signal(|| None::<String>);

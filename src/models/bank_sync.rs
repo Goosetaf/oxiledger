@@ -2,6 +2,8 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::currency::Money;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BankAccountRecord {
     pub id: Uuid,
@@ -13,7 +15,7 @@ pub struct BankAccountRecord {
     pub name: Option<String>,
     pub currency: String,
     pub is_manual: bool,
-    pub balance: Option<i64>,
+    pub balance: Option<Money>,
     pub last_synced_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
 }
@@ -60,30 +62,44 @@ pub struct BankTransaction {
     pub user_id: Uuid,
     pub external_id: String,
     pub date: NaiveDate,
-    pub amount: i64,
-    pub currency: String,
-    pub original_amount: Option<i64>,
-    pub original_currency: Option<String>,
+    pub amount: Money,
+    pub original: Option<Money>,
     pub description: String,
     pub reference: Option<String>,
     pub status: String,
     pub imported_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct SyncResult {
     pub new_count: u32,
     pub skipped_count: u32,
+    #[serde(default)]
+    pub rejected_count: u32,
+}
+
+impl SyncResult {
+    pub fn summary_message(&self) -> String {
+        if self.rejected_count > 0 {
+            format!(
+                "Sync finished with warnings: {} new transaction(s), {} already imported, {} rejected (unknown currency or out-of-range amount). Last sync time was not advanced.",
+                self.new_count, self.skipped_count, self.rejected_count
+            )
+        } else {
+            format!(
+                "Sync complete: {} new transaction(s), {} already imported.",
+                self.new_count, self.skipped_count
+            )
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BankTransactionOverview {
     pub id: Uuid,
     pub date: NaiveDate,
-    pub amount: i64,
-    pub currency: String,
-    pub original_amount: Option<i64>,
-    pub original_currency: Option<String>,
+    pub amount: Money,
+    pub original: Option<Money>,
     pub description: String,
     pub reference: Option<String>,
     pub status: String,
@@ -93,7 +109,7 @@ pub struct BankTransactionOverview {
 
 impl BankTransactionOverview {
     pub fn is_inflow(&self) -> bool {
-        self.amount >= 0
+        self.amount.amount >= 0
     }
 }
 
@@ -101,24 +117,20 @@ impl BankTransactionOverview {
 pub struct BankTransactionPrefill {
     pub bank_transaction_id: Uuid,
     pub date: NaiveDate,
-    pub amount: i64,
-    pub original_amount: Option<i64>,
-    pub original_currency: Option<String>,
+    pub amount: Money,
+    pub original: Option<Money>,
     pub description: String,
     pub reference: Option<String>,
     pub internal_account_id: Option<Uuid>,
     pub internal_account_name: Option<String>,
-    pub currency: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BankAccountBalanceComparison {
     pub bank_account_id: Uuid,
-    pub internal_balance: i64,
-    pub internal_balance_currency: String,
-    pub bank_balance: Option<i64>,
-    pub bank_balance_currency: Option<String>,
-    pub difference: Option<i64>,
+    pub internal_balance: Money,
+    pub bank_balance: Option<Money>,
+    pub difference: Option<Money>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

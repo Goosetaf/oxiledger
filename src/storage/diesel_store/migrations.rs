@@ -172,6 +172,8 @@ mod tests {
 
     #[tokio::test]
     async fn sqlite_migration_0002_backfills_minor_units_and_bank_links_accurately() {
+        use crate::models::currency::Money;
+        use crate::models::transaction::EntryType;
         use diesel::SqliteConnection;
 
         let path = std::env::temp_dir().join(format!("oxiledger-mig-{}.db", uuid::Uuid::new_v4()));
@@ -198,6 +200,14 @@ mod tests {
         let jpy_tiny_txn = uuid::Uuid::new_v4();
         let jpy_tiny_debit = uuid::Uuid::new_v4();
         let jpy_tiny_credit = uuid::Uuid::new_v4();
+        let jpy_neg_delta_txn = uuid::Uuid::new_v4();
+        let jpy_neg_delta_d1 = uuid::Uuid::new_v4();
+        let jpy_neg_delta_d2 = uuid::Uuid::new_v4();
+        let jpy_neg_delta_c = uuid::Uuid::new_v4();
+        let jpy_pos_delta_txn = uuid::Uuid::new_v4();
+        let jpy_pos_delta_d1 = uuid::Uuid::new_v4();
+        let jpy_pos_delta_d2 = uuid::Uuid::new_v4();
+        let jpy_pos_delta_c = uuid::Uuid::new_v4();
 
         {
             let mut conn = SqliteConnection::establish(path.to_str().unwrap()).unwrap();
@@ -215,8 +225,9 @@ mod tests {
             .unwrap();
 
             // v1 SQLite stored amounts scaled by 10,000 (e.g. 12.34 EUR = 123400, 1500 JPY = 15000000).
-            // Also test sub-minor-unit legacy rounding (0.40 JPY = 4000 -> clamped to 1 JPY) and
-            // duplicate legacy bank_transactions.linked_journal_entry_id cleanup.
+            // Also test sub-minor-unit legacy rounding (0.40 JPY = 4000 -> clamped to 1 JPY),
+            // split-line rounding balance preservation (both negative and positive deltas),
+            // and duplicate legacy bank_transactions.linked_journal_entry_id cleanup.
             let seed = format!(
                 "INSERT INTO users (id, username, email, password_hash, created_at, updated_at) VALUES
                     ('{eur_user}', 'eur_user', 'eur@example.com', 'hash', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
@@ -232,14 +243,22 @@ mod tests {
                  INSERT INTO transactions (id, user_id, date, description, created_at, updated_at) VALUES
                     ('{eur_txn}', '{eur_user}', '2026-03-01', 'Lunch', '2026-03-01T12:00:00Z', '2026-03-01T12:00:00Z'),
                     ('{jpy_txn}', '{jpy_user}', '2026-03-02', 'Ramen', '2026-03-02T12:00:00Z', '2026-03-02T12:00:00Z'),
-                    ('{jpy_tiny_txn}', '{jpy_user}', '2026-03-03', 'Rounding', '2026-03-03T12:00:00Z', '2026-03-03T12:00:00Z');
+                    ('{jpy_tiny_txn}', '{jpy_user}', '2026-03-03', 'Rounding', '2026-03-03T12:00:00Z', '2026-03-03T12:00:00Z'),
+                    ('{jpy_neg_delta_txn}', '{jpy_user}', '2026-03-04', 'Split down', '2026-03-04T12:00:00Z', '2026-03-04T12:00:00Z'),
+                    ('{jpy_pos_delta_txn}', '{jpy_user}', '2026-03-05', 'Split up', '2026-03-05T12:00:00Z', '2026-03-05T12:00:00Z');
                  INSERT INTO journal_entries (id, transaction_id, account_id, entry_type, amount, created_at) VALUES
                     ('{eur_je_debit}', '{eur_txn}', '{eur_food}', 'Debit', 123400, '2026-03-01T12:00:00Z'),
                     ('{eur_je_credit}', '{eur_txn}', '{eur_cash}', 'Credit', 123400, '2026-03-01T12:00:00Z'),
                     ('{jpy_je_debit}', '{jpy_txn}', '{jpy_food}', 'Debit', 15000000, '2026-03-02T12:00:00Z'),
                     ('{jpy_je_credit}', '{jpy_txn}', '{jpy_cash}', 'Credit', 15000000, '2026-03-02T12:00:00Z'),
                     ('{jpy_tiny_debit}', '{jpy_tiny_txn}', '{jpy_food}', 'Debit', 4000, '2026-03-03T12:00:00Z'),
-                    ('{jpy_tiny_credit}', '{jpy_tiny_txn}', '{jpy_cash}', 'Credit', 4000, '2026-03-03T12:00:00Z');
+                    ('{jpy_tiny_credit}', '{jpy_tiny_txn}', '{jpy_cash}', 'Credit', 4000, '2026-03-03T12:00:00Z'),
+                    ('{jpy_neg_delta_d1}', '{jpy_neg_delta_txn}', '{jpy_food}', 'Debit', 14000, '2026-03-04T12:00:00Z'),
+                    ('{jpy_neg_delta_d2}', '{jpy_neg_delta_txn}', '{jpy_food}', 'Debit', 14000, '2026-03-04T12:00:00Z'),
+                    ('{jpy_neg_delta_c}', '{jpy_neg_delta_txn}', '{jpy_cash}', 'Credit', 28000, '2026-03-04T12:00:00Z'),
+                    ('{jpy_pos_delta_d1}', '{jpy_pos_delta_txn}', '{jpy_food}', 'Debit', 16000, '2026-03-05T12:00:00Z'),
+                    ('{jpy_pos_delta_d2}', '{jpy_pos_delta_txn}', '{jpy_food}', 'Debit', 16000, '2026-03-05T12:00:00Z'),
+                    ('{jpy_pos_delta_c}', '{jpy_pos_delta_txn}', '{jpy_cash}', 'Credit', 32000, '2026-03-05T12:00:00Z');
                  INSERT INTO bank_transactions (id, bank_account_id, user_id, external_id, date, amount, currency, description, status, linked_journal_entry_id, imported_at) VALUES
                     ('{eur_bank_txn}', '{eur_bank}', '{eur_user}', 'ext-eur-1', '2026-03-01', -123400, 'eur', 'Lunch', 'linked', '{eur_je_credit}', '2026-03-01T12:00:00Z'),
                     ('{eur_bank_txn_dup}', '{eur_bank}', '{eur_user}', 'ext-eur-dup', '2026-03-01', -123400, 'eur', 'Lunch dup', 'linked', '{eur_je_credit}', '2026-03-01T13:00:00Z'),
@@ -252,6 +271,9 @@ mod tests {
         // Reconnecting when already up to date succeeds cleanly.
         let _storage_again = Storage::connect(&url).await.unwrap();
 
+        assert_eq!(storage.currencies.for_user(eur_user).await.unwrap(), "EUR");
+        assert_eq!(storage.currencies.for_user(jpy_user).await.unwrap(), "JPY");
+
         let eur_ba = storage
             .bank_accounts
             .find(eur_user, eur_bank)
@@ -259,7 +281,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(eur_ba.currency, "EUR");
-        assert_eq!(eur_ba.balance, Some(10050));
+        assert_eq!(eur_ba.balance, Some(Money::new(10050, "EUR")));
 
         let jpy_ba = storage
             .bank_accounts
@@ -268,7 +290,31 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(jpy_ba.currency, "JPY");
-        assert_eq!(jpy_ba.balance, Some(2500));
+        assert_eq!(jpy_ba.balance, Some(Money::new(2500, "JPY")));
+
+        // Verify split-line rounded transactions stayed strictly balanced (debits == credits).
+        for split_txn_id in [jpy_neg_delta_txn, jpy_pos_delta_txn] {
+            let txn = storage
+                .transactions
+                .find(jpy_user, split_txn_id)
+                .await
+                .unwrap()
+                .unwrap();
+            let debit_sum: i64 = txn
+                .entries
+                .iter()
+                .filter(|e| e.entry_type == EntryType::Debit)
+                .map(|e| e.amount.amount)
+                .sum();
+            let credit_sum: i64 = txn
+                .entries
+                .iter()
+                .filter(|e| e.entry_type == EntryType::Credit)
+                .map(|e| e.amount.amount)
+                .sum();
+            assert_eq!(debit_sum, credit_sum);
+            assert!(txn.entries.iter().all(|e| e.amount.amount > 0));
+        }
 
         assert_eq!(
             storage.accounts.balance(eur_user, eur_food).await.unwrap(),
@@ -278,13 +324,14 @@ mod tests {
             storage.accounts.balance(eur_user, eur_cash).await.unwrap(),
             -1234
         );
+        // 1500 + 1 + 3 + 4 = 1508 JPY across all four balanced JPY transactions.
         assert_eq!(
             storage.accounts.balance(jpy_user, jpy_food).await.unwrap(),
-            1501
+            1508
         );
         assert_eq!(
             storage.accounts.balance(jpy_user, jpy_cash).await.unwrap(),
-            -1501
+            -1508
         );
 
         let eur_found = storage
@@ -299,7 +346,7 @@ mod tests {
             .iter()
             .find(|e| e.id == eur_je_credit)
             .unwrap();
-        assert_eq!(linked.amount, 1234);
+        assert_eq!(linked.amount, Money::new(1234, "EUR"));
         assert_eq!(linked.bank_transaction_id, Some(eur_bank_txn));
 
         // Duplicate legacy link must have been reset to pending so status matches truth.
@@ -317,7 +364,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(jpy_pending.len(), 1);
-        assert_eq!(jpy_pending[0].amount, -1500);
-        assert_eq!(jpy_pending[0].currency, "JPY");
+        assert_eq!(jpy_pending[0].amount, Money::new(-1500, "JPY"));
     }
 }

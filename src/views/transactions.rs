@@ -4,8 +4,8 @@ use uuid::Uuid;
 
 use crate::models::{
     account::Account,
-    currency::{format_minor, format_money_i128, format_original_receipt, minor_unit_for},
-    transaction::{EntryType, Transaction},
+    currency::Money,
+    transaction::{EntryType, JournalEntry, Transaction},
 };
 
 #[get("/api/transactions")]
@@ -57,7 +57,7 @@ async fn delete_transaction(id: Uuid) -> Result<(), ServerFnError> {
     Ok(())
 }
 
-fn entry_account_label(entry: &crate::models::transaction::JournalEntry) -> String {
+fn entry_account_label(entry: &JournalEntry) -> String {
     match (entry.account_code.as_deref(), entry.account_name.as_deref()) {
         (Some(code), Some(name)) => format!("{} - {}", code, name),
         (_, Some(name)) => name.to_string(),
@@ -65,26 +65,18 @@ fn entry_account_label(entry: &crate::models::transaction::JournalEntry) -> Stri
     }
 }
 
-fn transaction_total(txn: &Transaction) -> i128 {
+fn transaction_total(txn: &Transaction) -> Option<Money> {
     txn.entries
         .iter()
         .filter(|entry| entry.entry_type == EntryType::Debit)
-        .map(|entry| i128::from(entry.amount))
-        .sum()
+        .try_fold(Money::zero(&txn.currency), |acc, entry| {
+            acc.checked_add(&entry.amount)
+        })
 }
 
-fn entry_original_label(
-    entry: &crate::models::transaction::JournalEntry,
-    booked_currency: &str,
-) -> Option<String> {
-    let (orig_amt, orig_curr) = (entry.original_amount?, entry.original_currency.as_deref()?);
-    Some(format_original_receipt(
-        "Original:",
-        entry.amount,
-        booked_currency,
-        orig_amt,
-        orig_curr,
-    ))
+fn entry_original_label(entry: &JournalEntry) -> Option<String> {
+    let orig = entry.original.as_ref()?;
+    Some(entry.amount.format_receipt("Original:", orig))
 }
 
 #[component]
@@ -107,7 +99,12 @@ pub fn Transactions() -> Element {
     let line_count: usize = txns.iter().map(|txn| txn.entries.len()).sum();
     let transaction_rows: Vec<_> = txns
         .iter()
-        .map(|txn| (txn.id, txn.clone(), transaction_total(txn)))
+        .map(|txn| {
+            let formatted_total = transaction_total(txn)
+                .map(|money| money.to_string())
+                .unwrap_or_else(|| "Overflow".to_string());
+            (txn.id, txn.clone(), formatted_total)
+        })
         .collect();
 
     rsx! {
@@ -168,7 +165,7 @@ pub fn Transactions() -> Element {
                                 }
                             }
                             tbody {
-                                for (txn_id , txn , total) in transaction_rows {
+                                for (txn_id , txn , formatted_total) in transaction_rows {
                                     tr { class: "transaction-summary-row row-expandable",
                                         td { class: "transaction-summary-cell mono muted m-meta",
                                             label {
@@ -195,7 +192,7 @@ pub fn Transactions() -> Element {
                                             label {
                                                 class: "transaction-row-button",
                                                 r#for: format!("txn-{}-toggle", txn_id),
-                                                "{format_money_i128(total, &txn.currency)}"
+                                                "{formatted_total}"
                                             }
                                             input {
                                                 id: format!("txn-{}-toggle", txn.id),
@@ -235,7 +232,7 @@ pub fn Transactions() -> Element {
                                                                                 "{memo}"
                                                                             }
                                                                         }
-                                                                        if let Some(original) = entry_original_label(&entry, &txn.currency) {
+                                                                        if let Some(original) = entry_original_label(&entry) {
                                                                             span { class: "entry-line-meta mono",
                                                                                 "{original}"
                                                                             }
@@ -244,14 +241,14 @@ pub fn Transactions() -> Element {
                                                                 }
                                                                 td { class: "mono label-strong text-right",
                                                                     if entry.entry_type == EntryType::Debit {
-                                                                        "{format_minor(entry.amount, minor_unit_for(&txn.currency))}"
+                                                                        "{entry.amount.format_amount()}"
                                                                     } else {
                                                                         ""
                                                                     }
                                                                 }
                                                                 td { class: "mono label-strong text-right",
                                                                     if entry.entry_type == EntryType::Credit {
-                                                                        "{format_minor(entry.amount, minor_unit_for(&txn.currency))}"
+                                                                        "{entry.amount.format_amount()}"
                                                                     } else {
                                                                         ""
                                                                     }

@@ -6,15 +6,14 @@ use super::StorageResult;
 use crate::models::bank_sync::{
     BankTransaction, BankTransactionOverview, BankTransactionPrefill, SyncResult,
 };
+use crate::models::currency::Money;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewBankTransaction {
     pub external_id: String,
     pub date: NaiveDate,
-    pub amount: i64,
-    pub currency: String,
-    pub original_amount: Option<i64>,
-    pub original_currency: Option<String>,
+    pub amount: Money,
+    pub original: Option<Money>,
     pub description: String,
     pub reference: Option<String>,
 }
@@ -23,8 +22,7 @@ pub struct NewBankTransaction {
 pub struct BankTransactionLinkInfo {
     pub id: Uuid,
     pub date: NaiveDate,
-    pub amount: i64,
-    pub currency: String,
+    pub amount: Money,
     pub status: String,
     pub internal_account_id: Option<Uuid>,
     pub linked_transaction_id: Option<Uuid>,
@@ -55,8 +53,10 @@ pub trait BankTransactionRepository: Send + Sync {
         &self,
         user_id: Uuid,
         bank_account_id: Uuid,
+        expected_currency: &str,
         transactions: Vec<NewBankTransaction>,
-        balance: Option<i64>,
+        balance: Option<Money>,
+        advance_sync_cursor: bool,
     ) -> StorageResult<SyncResult>;
 
     async fn dismiss(&self, user_id: Uuid, id: Uuid) -> StorageResult<bool>;

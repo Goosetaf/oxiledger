@@ -10,7 +10,7 @@ pub trait CurrencyRepository: Send + Sync {
 
     async fn find(&self, code: &str) -> StorageResult<Option<Currency>>;
 
-    async fn infer_for_user(&self, user_id: Uuid) -> StorageResult<String>;
+    async fn for_user(&self, user_id: Uuid) -> StorageResult<String>;
 }
 
 pub async fn validate_currency_code(

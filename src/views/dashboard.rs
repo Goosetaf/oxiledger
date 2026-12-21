@@ -1,5 +1,5 @@
 use crate::models::{
-    currency::{format_money, format_money_i128, DEFAULT_CURRENCY},
+    currency::{Money, DEFAULT_CURRENCY},
     transaction::AccountBalance,
 };
 use dioxus::prelude::*;
@@ -27,22 +27,25 @@ pub fn Dashboard() -> Element {
     let active_accounts = balances.len();
     let positive_accounts = balances
         .iter()
-        .filter(|balance| balance.balance >= 0)
+        .filter(|balance| balance.balance.amount >= 0)
         .count();
-    let total_balance: i128 = balances
-        .iter()
-        .map(|balance| i128::from(balance.balance))
-        .sum();
     let display_currency = balances
         .first()
-        .map(|balance| balance.currency.as_str())
+        .map(|balance| balance.balance.currency.as_str())
         .unwrap_or(DEFAULT_CURRENCY);
-    let formatted_total = format_money_i128(total_balance, display_currency);
+    let total_balance = balances
+        .iter()
+        .try_fold(Money::zero(display_currency), |acc, balance| {
+            acc.checked_add(&balance.balance)
+        });
+    let formatted_total = total_balance
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| "Overflow".to_string());
 
-    let balance_tone = if total_balance >= 0 {
-        "metric-value text-positive"
-    } else {
-        "metric-value text-negative"
+    let balance_tone = match &total_balance {
+        Some(total) if total.amount >= 0 => "metric-value text-positive",
+        _ => "metric-value text-negative",
     };
 
     rsx! {
@@ -113,8 +116,8 @@ pub fn Dashboard() -> Element {
                                             }
                                         }
                                         td { class: "col-right mono m-value",
-                                            span { class: if balance.balance >= 0 { "text-positive" } else { "text-negative" },
-                                                "{format_money(balance.balance, &balance.currency)}"
+                                            span { class: if balance.balance.amount >= 0 { "text-positive" } else { "text-negative" },
+                                                "{balance.balance}"
                                             }
                                         }
                                     }

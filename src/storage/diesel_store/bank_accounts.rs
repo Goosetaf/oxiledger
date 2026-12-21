@@ -3,9 +3,11 @@ use diesel::prelude::*;
 use uuid::Uuid;
 
 use super::connection::{write_transaction, DbConnection};
+use super::currencies::maybe_initialize_user_currency;
 use super::schema::{accounts, bank_accounts, bank_auth_states, bank_connections};
 use super::types::{Id, Json, MinorUnits, Timestamp};
 use crate::models::bank_sync::{BankAccountRecord, BankAccountSummary};
+use crate::models::currency::Money;
 use crate::storage::bank_accounts::{
     BankAccountDetails, BankAccountRepository, BankAuthState, BankConnectionDetails,
     NewBankConnection, ProviderAccount, ProviderSession, SyncCandidate, SyncableBankAccount,
@@ -41,6 +43,9 @@ struct BankAccountRow {
 
 impl From<BankAccountRow> for BankAccountRecord {
     fn from(row: BankAccountRow) -> Self {
+        let balance = row
+            .balance
+            .map(|money| Money::new(money.0, row.currency.clone()));
         BankAccountRecord {
             id: row.id.0,
             user_id: row.user_id.0,
@@ -51,7 +56,7 @@ impl From<BankAccountRow> for BankAccountRecord {
             name: row.name,
             currency: row.currency,
             is_manual: row.is_manual,
-            balance: row.balance.map(|money| money.0),
+            balance,
             last_synced_at: row.last_synced_at.map(|at| at.0),
             created_at: row.created_at.0,
         }
@@ -213,6 +218,8 @@ fn save_provider_account(
         return Ok(id.0);
     }
 
+    maybe_initialize_user_currency(conn, user_id, &currency)?;
+
     let row = NewBankAccountRow {
         id: Id::new(),
         user_id: Id(user_id),
@@ -299,23 +306,27 @@ impl BankAccountRepository for BankAccountStore {
     ) -> StorageResult<Uuid> {
         self.db
             .run(move |conn| {
-                let row = NewBankAccountRow {
-                    id: Id::new(),
-                    user_id: Id(user_id),
-                    bank_connection_id: None,
-                    internal_account_id: details.internal_account_id.map(Id),
-                    provider_account_uid: None,
-                    iban: details.iban,
-                    name: Some(details.name),
-                    currency: details.currency,
-                    is_manual: true,
-                    created_at: Timestamp::now(),
-                };
+                write_transaction(conn, |conn| {
+                    maybe_initialize_user_currency(conn, user_id, &details.currency)?;
 
-                diesel::insert_into(bank_accounts::table)
-                    .values(&row)
-                    .execute(conn)?;
-                Ok(row.id.0)
+                    let row = NewBankAccountRow {
+                        id: Id::new(),
+                        user_id: Id(user_id),
+                        bank_connection_id: None,
+                        internal_account_id: details.internal_account_id.map(Id),
+                        provider_account_uid: None,
+                        iban: details.iban,
+                        name: Some(details.name),
+                        currency: details.currency,
+                        is_manual: true,
+                        created_at: Timestamp::now(),
+                    };
+
+                    diesel::insert_into(bank_accounts::table)
+                        .values(&row)
+                        .execute(conn)?;
+                    Ok(row.id.0)
+                })
             })
             .await
     }
@@ -342,7 +353,8 @@ impl BankAccountRepository for BankAccountStore {
 
                     let target = bank_accounts::table
                         .filter(bank_accounts::id.eq(Id(id)))
-                        .filter(bank_accounts::user_id.eq(Id(user_id)));
+                        .filter(bank_accounts::user_id.eq(Id(user_id)))
+                        .filter(bank_accounts::currency.eq(&existing_currency));
 
                     let updated = if existing_currency != details.currency {
                         diesel::update(target)
@@ -367,7 +379,13 @@ impl BankAccountRepository for BankAccountStore {
                             .execute(conn)?
                     };
 
-                    Ok(updated > 0)
+                    if updated == 0 {
+                        return Err(StorageError::Conflict(
+                            "Bank account currency changed concurrently; please retry".to_string(),
+                        ));
+                    }
+
+                    Ok(true)
                 })
             })
             .await

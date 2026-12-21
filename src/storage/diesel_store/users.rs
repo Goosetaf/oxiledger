@@ -7,6 +7,7 @@ use uuid::Uuid;
 use super::connection::{on_backend, write_transaction, DbConnection};
 use super::schema::users;
 use super::types::{Id, Json, Timestamp};
+use crate::models::currency::DEFAULT_CURRENCY;
 use crate::models::user::CurrentUser;
 use crate::preferences::Preferences;
 use crate::storage::users::{NewUser, OidcIdentity, UserCredentials, UserRepository};
@@ -23,6 +24,7 @@ struct NewUserRow {
     password_hash: Option<String>,
     oidc_provider: Option<String>,
     oidc_subject: Option<String>,
+    currency: String,
     preferences: Json,
     created_at: Timestamp,
     updated_at: Timestamp,
@@ -43,6 +45,7 @@ impl From<NewUser> for NewUserRow {
             password_hash: user.password_hash,
             oidc_provider,
             oidc_subject,
+            currency: DEFAULT_CURRENCY.to_string(),
             preferences: Json(serde_json::json!({})),
             created_at: now,
             updated_at: now,

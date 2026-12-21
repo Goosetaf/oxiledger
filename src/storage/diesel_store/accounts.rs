@@ -7,10 +7,11 @@ use uuid::Uuid;
 
 use super::coalesce;
 use super::connection::DbConnection;
-use super::currencies::infer_user_currency;
+use super::currencies::user_currency;
 use super::schema::{accounts, journal_entries, transactions};
 use super::types::{Id, MinorSum, Timestamp};
 use crate::models::account::{Account, AccountType, NormalBalance};
+use crate::models::currency::Money;
 use crate::models::transaction::AccountBalance;
 use crate::storage::accounts::{AccountDraft, AccountRepository};
 use crate::storage::StorageResult;
@@ -196,7 +197,7 @@ impl AccountRepository for AccountStore {
     async fn balances(&self, user_id: Uuid) -> StorageResult<Vec<AccountBalance>> {
         self.db
             .run(move |conn| {
-                let currency = infer_user_currency(conn, user_id)?;
+                let currency = user_currency(conn, user_id)?;
                 let accounts = load_accounts(conn, user_id, true)?;
 
                 let sums = journal_entries::table
@@ -217,11 +218,13 @@ impl AccountRepository for AccountStore {
                 Ok(accounts
                     .into_iter()
                     .map(|account| AccountBalance {
-                        balance: totals.get(&account.id).copied().unwrap_or(0),
+                        balance: Money::new(
+                            totals.get(&account.id).copied().unwrap_or(0),
+                            currency.clone(),
+                        ),
                         account_id: account.id,
                         account_name: account.name,
                         account_code: account.code,
-                        currency: currency.clone(),
                     })
                     .collect())
             })

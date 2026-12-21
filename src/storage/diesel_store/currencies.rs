@@ -1,13 +1,12 @@
-use std::collections::HashMap;
-
 use async_trait::async_trait;
 use chrono::NaiveDate;
+use diesel::dsl::exists;
 use diesel::prelude::*;
 use uuid::Uuid;
 
 use super::connection::{on_backend, DbConnection};
-use super::schema::{bank_accounts, currencies};
-use super::types::{Id, Timestamp};
+use super::schema::{bank_accounts, currencies, transactions, users};
+use super::types::Id;
 use crate::models::currency::{
     iso_currencies, normalize_currency_code, Currency, CurrencyKind, DEFAULT_CURRENCY,
 };
@@ -97,37 +96,46 @@ pub fn sync_iso_catalog(conn: &mut DbConnection) -> StorageResult<()> {
     })
 }
 
-pub fn infer_user_currency(conn: &mut DbConnection, user_id: Uuid) -> QueryResult<String> {
-    let rows = bank_accounts::table
-        .filter(bank_accounts::user_id.eq(Id(user_id)))
-        .select((bank_accounts::currency, bank_accounts::created_at))
-        .load::<(String, Timestamp)>(conn)?;
+pub fn user_currency(conn: &mut DbConnection, user_id: Uuid) -> QueryResult<String> {
+    Ok(users::table
+        .find(Id(user_id))
+        .select(users::currency)
+        .first::<String>(conn)
+        .optional()?
+        .unwrap_or_else(|| DEFAULT_CURRENCY.to_string()))
+}
 
-    let mut stats: HashMap<String, (usize, chrono::DateTime<chrono::Utc>)> = HashMap::new();
-    for (currency, created_at) in rows {
-        stats
-            .entry(currency)
-            .and_modify(|(count, earliest)| {
-                *count += 1;
-                if created_at.0 < *earliest {
-                    *earliest = created_at.0;
-                }
-            })
-            .or_insert((1, created_at.0));
+/// Adopts the currency of a user's first bank account when they have no
+/// transactions or existing bank accounts yet, leaving historical postings intact.
+pub fn maybe_initialize_user_currency(
+    conn: &mut DbConnection,
+    user_id: Uuid,
+    currency: &str,
+) -> QueryResult<()> {
+    let has_bank_accounts: bool = diesel::select(exists(
+        bank_accounts::table
+            .filter(bank_accounts::user_id.eq(Id(user_id)))
+            .select(bank_accounts::id),
+    ))
+    .get_result(conn)?;
+    if has_bank_accounts {
+        return Ok(());
     }
 
-    Ok(stats
-        .into_iter()
-        .max_by(
-            |(code_a, (count_a, earliest_a)), (code_b, (count_b, earliest_b))| {
-                count_a
-                    .cmp(count_b)
-                    .then_with(|| earliest_b.cmp(earliest_a))
-                    .then_with(|| code_b.cmp(code_a))
-            },
-        )
-        .map(|(code, _)| code)
-        .unwrap_or_else(|| DEFAULT_CURRENCY.to_string()))
+    let has_transactions: bool = diesel::select(exists(
+        transactions::table
+            .filter(transactions::user_id.eq(Id(user_id)))
+            .select(transactions::id),
+    ))
+    .get_result(conn)?;
+    if has_transactions {
+        return Ok(());
+    }
+
+    diesel::update(users::table.find(Id(user_id)))
+        .set(users::currency.eq(currency))
+        .execute(conn)?;
+    Ok(())
 }
 
 #[async_trait]
@@ -161,9 +169,9 @@ impl CurrencyRepository for CurrencyStore {
             .await
     }
 
-    async fn infer_for_user(&self, user_id: Uuid) -> StorageResult<String> {
+    async fn for_user(&self, user_id: Uuid) -> StorageResult<String> {
         self.db
-            .run(move |conn| Ok(infer_user_currency(conn, user_id)?))
+            .run(move |conn| Ok(user_currency(conn, user_id)?))
             .await
     }
 }

@@ -5,9 +5,10 @@ use diesel::prelude::*;
 use uuid::Uuid;
 
 use super::connection::DbConnection;
-use super::currencies::infer_user_currency;
+use super::currencies::user_currency;
 use super::schema::{accounts, bank_transactions, journal_entries, transactions};
 use super::types::{Id, MinorUnits, Timestamp};
+use crate::models::currency::Money;
 use crate::models::transaction::{EntryType, JournalEntry, JournalEntryInput, Transaction};
 use crate::storage::transactions::{TransactionDraft, TransactionRepository};
 use crate::storage::{StorageError, StorageResult};
@@ -54,7 +55,12 @@ fn signed_minor(entry_type: EntryType, amount: i64) -> StorageResult<i64> {
     }
 }
 
-fn entry(row: EntryRow, account_name: String, account_code: Option<String>) -> JournalEntry {
+fn entry(
+    row: EntryRow,
+    account_name: String,
+    account_code: Option<String>,
+    currency: &str,
+) -> JournalEntry {
     JournalEntry {
         id: row.id.0,
         transaction_id: row.transaction_id.0,
@@ -62,9 +68,11 @@ fn entry(row: EntryRow, account_name: String, account_code: Option<String>) -> J
         account_name: Some(account_name),
         account_code,
         entry_type: row.entry_type,
-        amount: row.amount.0.saturating_abs(),
-        original_amount: row.original_amount.map(|amount| amount.0.saturating_abs()),
-        original_currency: row.original_currency,
+        amount: Money::new(row.amount.0.saturating_abs(), currency),
+        original: row
+            .original_amount
+            .zip(row.original_currency)
+            .map(|(amount, currency)| Money::new(amount.0.saturating_abs(), currency)),
         memo: row.memo,
         bank_transaction_id: row.bank_transaction_id.map(|id| id.0),
     }
@@ -74,7 +82,7 @@ fn group_by_transaction(rows: Vec<JoinedRow>, currency: &str) -> Vec<Transaction
     let mut grouped: Vec<Transaction> = Vec::new();
 
     for (header, entry_row, account_name, account_code) in rows {
-        let entry = entry(entry_row, account_name, account_code);
+        let entry = entry(entry_row, account_name, account_code, currency);
         match grouped.last_mut() {
             Some(current) if current.id == header.id.0 => current.entries.push(entry),
             _ => grouped.push(Transaction {
@@ -96,10 +104,18 @@ fn insert_entries(
     conn: &mut DbConnection,
     user_id: Uuid,
     transaction_id: Uuid,
+    ledger_currency: &str,
     entries: &[JournalEntryInput],
     now: Timestamp,
 ) -> StorageResult<()> {
     for entry in entries {
+        if entry.amount.currency != ledger_currency {
+            return Err(StorageError::Conflict(format!(
+                "Entry currency ({}) does not match ledger currency ({ledger_currency})",
+                entry.amount.currency
+            )));
+        }
+
         if let Some(bank_transaction_id) = entry.bank_transaction_id {
             let linked = diesel::update(
                 bank_transactions::table
@@ -118,11 +134,14 @@ fn insert_entries(
         }
 
         let entry_id = Id::new();
-        let amount = MinorUnits(signed_minor(entry.entry_type, entry.amount)?);
-        let original_amount = entry
-            .original_amount
-            .map(|value| signed_minor(entry.entry_type, value).map(MinorUnits))
-            .transpose()?;
+        let amount = MinorUnits(signed_minor(entry.entry_type, entry.amount.amount)?);
+        let (original_amount, original_currency) = match &entry.original {
+            Some(orig) => (
+                Some(MinorUnits(signed_minor(entry.entry_type, orig.amount)?)),
+                Some(orig.currency.as_str()),
+            ),
+            None => (None, None),
+        };
 
         diesel::insert_into(journal_entries::table)
             .values((
@@ -132,7 +151,7 @@ fn insert_entries(
                 journal_entries::entry_type.eq(entry.entry_type),
                 journal_entries::amount.eq(amount),
                 journal_entries::original_amount.eq(original_amount),
-                journal_entries::original_currency.eq(&entry.original_currency),
+                journal_entries::original_currency.eq(original_currency),
                 journal_entries::memo.eq(&entry.memo),
                 journal_entries::bank_transaction_id.eq(entry.bank_transaction_id.map(Id)),
                 journal_entries::created_at.eq(now),
@@ -174,7 +193,7 @@ impl TransactionRepository for TransactionStore {
     async fn list(&self, user_id: Uuid) -> StorageResult<Vec<Transaction>> {
         self.db
             .run(move |conn| {
-                let currency = infer_user_currency(conn, user_id)?;
+                let currency = user_currency(conn, user_id)?;
                 let rows = transactions::table
                     .inner_join(journal_entries::table.inner_join(accounts::table))
                     .filter(transactions::user_id.eq(Id(user_id)))
@@ -201,7 +220,7 @@ impl TransactionRepository for TransactionStore {
     async fn find(&self, user_id: Uuid, id: Uuid) -> StorageResult<Option<Transaction>> {
         self.db
             .run(move |conn| {
-                let currency = infer_user_currency(conn, user_id)?;
+                let currency = user_currency(conn, user_id)?;
                 let rows = transactions::table
                     .inner_join(journal_entries::table.inner_join(accounts::table))
                     .filter(transactions::id.eq(Id(id)))
@@ -223,6 +242,7 @@ impl TransactionRepository for TransactionStore {
     async fn create(&self, user_id: Uuid, draft: TransactionDraft) -> StorageResult<Uuid> {
         self.db
             .transaction(move |conn| {
+                let ledger_currency = user_currency(conn, user_id)?;
                 let now = Timestamp::now();
                 let id = Uuid::new_v4();
 
@@ -238,7 +258,7 @@ impl TransactionRepository for TransactionStore {
                     ))
                     .execute(conn)?;
 
-                insert_entries(conn, user_id, id, &draft.entries, now)?;
+                insert_entries(conn, user_id, id, &ledger_currency, &draft.entries, now)?;
                 Ok(id)
             })
             .await
@@ -252,6 +272,7 @@ impl TransactionRepository for TransactionStore {
     ) -> StorageResult<bool> {
         self.db
             .transaction(move |conn| {
+                let ledger_currency = user_currency(conn, user_id)?;
                 let now = Timestamp::now();
 
                 let updated = diesel::update(
@@ -278,7 +299,7 @@ impl TransactionRepository for TransactionStore {
                 )
                 .execute(conn)?;
 
-                insert_entries(conn, user_id, id, &draft.entries, now)?;
+                insert_entries(conn, user_id, id, &ledger_currency, &draft.entries, now)?;
                 Ok(true)
             })
             .await

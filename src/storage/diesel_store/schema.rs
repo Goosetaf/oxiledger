@@ -28,6 +28,7 @@ diesel::table! {
         password_hash -> Nullable<Text>,
         oidc_provider -> Nullable<Text>,
         oidc_subject -> Nullable<Text>,
+        currency -> Text,
         preferences -> DbJson,
         created_at -> DbTimestamp,
         updated_at -> DbTimestamp,

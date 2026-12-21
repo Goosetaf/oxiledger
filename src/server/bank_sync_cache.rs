@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::{
     bank_sync::provider::{AspspInfo, ProviderBalance},
-    models::bank_sync::SyncResult,
+    models::{bank_sync::SyncResult, currency::Money},
     storage::{bank_accounts::SyncableBankAccount, bank_transactions::NewBankTransaction, Storage},
 };
 use dioxus::prelude::ServerFnError;
@@ -206,17 +206,11 @@ pub async fn sync_bank_account_internal(
     let _guard = lock.lock().await;
 
     let Some(record) = load_syncable_bank_account(storage, id, None).await? else {
-        return Ok(SyncResult {
-            new_count: 0,
-            skipped_count: 0,
-        });
+        return Ok(SyncResult::default());
     };
 
     if record.is_manual {
-        return Ok(SyncResult {
-            new_count: 0,
-            skipped_count: 0,
-        });
+        return Ok(SyncResult::default());
     }
 
     sync_bank_account_record(storage, record, force).await
@@ -321,17 +315,11 @@ async fn sync_bank_account_record(
     let settings = BankSyncSettings::from_env();
     if !force {
         let Some(ttl_seconds) = settings.ttl_seconds else {
-            return Ok(SyncResult {
-                new_count: 0,
-                skipped_count: 0,
-            });
+            return Ok(SyncResult::default());
         };
 
         if !is_stale(record.last_synced_at, ttl_seconds) {
-            return Ok(SyncResult {
-                new_count: 0,
-                skipped_count: 0,
-            });
+            return Ok(SyncResult::default());
         }
     }
 
@@ -358,21 +346,16 @@ async fn sync_bank_account_record(
         .await
         .map_err(|err| err.to_string())?;
     let balance = match preferred_balance(&balances, &record.currency) {
-        Some(amount) => {
-            match crate::models::currency::decimal_to_minor(
-                amount,
-                crate::models::currency::minor_unit_for(&record.currency),
-            ) {
-                Ok(minor) => Some(minor),
-                Err(err) => {
-                    eprintln!(
-                        "[bank-sync] Clearing cached balance for account {}: out-of-range balance ({err})",
-                        record.id
-                    );
-                    None
-                }
+        Some(amount) => match Money::from_decimal(amount, &record.currency) {
+            Ok(money) => Some(money),
+            Err(err) => {
+                eprintln!(
+                    "[bank-sync] Clearing cached balance for account {}: out-of-range balance ({err})",
+                    record.id
+                );
+                None
             }
-        }
+        },
         None => {
             if !balances.is_empty() {
                 eprintln!(
@@ -385,65 +368,74 @@ async fn sync_bank_account_record(
     };
 
     let mut mapped = Vec::with_capacity(transactions.len());
+    let mut rejected_count = 0u32;
     for txn in transactions {
         let Some(iso) = crate::models::currency::find_iso_currency(&txn.currency) else {
             eprintln!(
                 "[bank-sync] Skipping transaction {} for account {}: unknown currency '{}'",
                 txn.external_id, record.id, txn.currency
             );
+            rejected_count += 1;
             continue;
         };
-        let currency = iso.code.to_string();
-        let amount =
-            match crate::models::currency::decimal_to_minor(txn.amount, iso.minor_unit as u32) {
-                Ok(amount) => amount,
-                Err(err) => {
-                    eprintln!(
-                        "[bank-sync] Skipping transaction {} for account {}: {err}",
-                        txn.external_id, record.id
-                    );
-                    continue;
-                }
-            };
+        let amount = match Money::from_decimal(txn.amount, iso.code) {
+            Ok(amount) => amount,
+            Err(err) => {
+                eprintln!(
+                    "[bank-sync] Skipping transaction {} for account {}: {err}",
+                    txn.external_id, record.id
+                );
+                rejected_count += 1;
+                continue;
+            }
+        };
 
-        let (original_amount, original_currency) =
-            match (txn.original_amount, txn.original_currency) {
-                (Some(orig_amt), Some(orig_curr)) => {
-                    match crate::models::currency::find_iso_currency(&orig_curr) {
-                        Some(orig_iso) if orig_iso.code != currency => {
-                            match crate::models::currency::decimal_to_minor(
-                                orig_amt,
-                                orig_iso.minor_unit as u32,
-                            ) {
-                                Ok(minor) if minor != 0 => {
-                                    (Some(minor), Some(orig_iso.code.to_string()))
-                                }
-                                _ => (None, None),
-                            }
+        let original = match (txn.original_amount, txn.original_currency) {
+            (Some(orig_amt), Some(orig_curr)) => {
+                match crate::models::currency::find_iso_currency(&orig_curr) {
+                    Some(orig_iso) if orig_iso.code != amount.currency => {
+                        match Money::from_decimal(orig_amt, orig_iso.code) {
+                            Ok(money) if money.amount != 0 => Some(money),
+                            _ => None,
                         }
-                        _ => (None, None),
                     }
+                    _ => None,
                 }
-                _ => (None, None),
-            };
+            }
+            _ => None,
+        };
 
         mapped.push(NewBankTransaction {
             external_id: txn.external_id,
             date: txn.date,
             amount,
-            currency,
-            original_amount,
-            original_currency,
+            original,
             description: txn.description,
             reference: txn.reference,
         });
     }
 
-    storage
+    if rejected_count > 0 {
+        eprintln!(
+            "[bank-sync] Holding sync cursor for account {}: {rejected_count} transaction(s) rejected",
+            record.id
+        );
+    }
+
+    let mut result = storage
         .bank_transactions
-        .import(record.user_id, record.id, mapped, balance)
+        .import(
+            record.user_id,
+            record.id,
+            &record.currency,
+            mapped,
+            balance,
+            rejected_count == 0,
+        )
         .await
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+    result.rejected_count = rejected_count;
+    Ok(result)
 }
 
 async fn load_syncable_bank_account(

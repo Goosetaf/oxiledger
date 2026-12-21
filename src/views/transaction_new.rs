@@ -2,7 +2,7 @@ use crate::{
     components::button::Button,
     models::{
         bank_sync::BankTransactionPrefill,
-        currency::{format_money, minor_unit_for},
+        currency::{minor_unit_for, Money},
         transaction::{CreateTransactionRequest, JournalEntryInput},
     },
     views::{
@@ -37,7 +37,16 @@ pub(crate) async fn transaction_draft(
         ));
     }
 
-    let ledger_currency = storage.currencies.infer_for_user(user_id).await?;
+    let ledger_currency = storage.currencies.for_user(user_id).await?;
+    for entry in &req.entries {
+        if entry.amount.currency != ledger_currency {
+            return Err(ServerFnError::new(format!(
+                "Entry currency ({}) does not match ledger currency ({ledger_currency})",
+                entry.amount.currency
+            )));
+        }
+    }
+
     validate_linked_bank_transactions(
         storage,
         &req,
@@ -57,40 +66,33 @@ pub(crate) async fn transaction_draft(
 
     let mut entries = Vec::with_capacity(req.entries.len());
     for entry in req.entries {
-        let (original_amount, original_currency) =
-            match (entry.original_amount, non_empty(entry.original_currency)) {
-                (None, None) => (None, None),
-                (Some(amount), Some(code)) => {
-                    if amount <= 0 {
-                        return Err(ServerFnError::new(
-                            "Original amount must be greater than zero",
-                        ));
-                    }
-                    let normalized = validate_currency_code(
-                        storage.currencies.as_ref(),
-                        &code,
-                        "Original currency",
-                    )
-                    .await
-                    .map_err(ServerFnError::new)?;
-                    if normalized == ledger_currency {
-                        return Err(ServerFnError::new(
-                            "Original currency must differ from the ledger currency",
-                        ));
-                    }
-                    (Some(amount), Some(normalized))
-                }
-                _ => {
+        let original = match entry.original {
+            None => None,
+            Some(orig) => {
+                if orig.amount <= 0 {
                     return Err(ServerFnError::new(
-                        "Original amount and original currency must both be provided",
+                        "Original amount must be greater than zero",
                     ));
                 }
-            };
+                let normalized = validate_currency_code(
+                    storage.currencies.as_ref(),
+                    &orig.currency,
+                    "Original currency",
+                )
+                .await
+                .map_err(ServerFnError::new)?;
+                if normalized == ledger_currency {
+                    return Err(ServerFnError::new(
+                        "Original currency must differ from the ledger currency",
+                    ));
+                }
+                Some(Money::new(orig.amount, normalized))
+            }
+        };
 
         entries.push(JournalEntryInput {
             memo: non_empty(entry.memo),
-            original_amount,
-            original_currency,
+            original,
             ..entry
         });
     }
@@ -106,10 +108,7 @@ pub(crate) async fn transaction_draft(
 #[cfg(feature = "server")]
 pub(crate) fn transaction_save_error(err: StorageError) -> ServerFnError {
     match err {
-        // Another request linked the bank transaction after it was checked.
-        StorageError::Conflict(_) => {
-            ServerFnError::new("One or more bank transactions are already linked elsewhere")
-        }
+        StorageError::Conflict(msg) => ServerFnError::new(msg),
         other => other.into(),
     }
 }
@@ -162,10 +161,10 @@ async fn validate_linked_bank_transactions(
             continue;
         };
 
-        if row.currency != ledger_currency {
+        if row.amount.currency != ledger_currency {
             return Err(ServerFnError::new(format!(
                 "Linked bank transaction currency ({}) does not match ledger currency ({ledger_currency})",
-                row.currency
+                row.amount.currency
             )));
         }
 
@@ -183,14 +182,21 @@ async fn validate_linked_bank_transactions(
             }
         }
 
-        let expected_entry_type = if row.amount >= 0 {
+        let expected_entry_type = if row.amount.amount >= 0 {
             EntryType::Debit
         } else {
             EntryType::Credit
         };
-        let expected_amount = i128::from(row.amount).abs();
+        let Some(expected_amount) = row.amount.amount.checked_abs() else {
+            return Err(ServerFnError::new(
+                "Linked bank transaction amount is out of range",
+            ));
+        };
 
-        if entry.entry_type != expected_entry_type || i128::from(entry.amount) != expected_amount {
+        if entry.entry_type != expected_entry_type
+            || entry.amount.amount != expected_amount
+            || entry.amount.currency != row.amount.currency
+        {
             return Err(ServerFnError::new(
                 "A linked bank transaction line must match the imported amount and direction",
             ));
@@ -223,16 +229,12 @@ pub(crate) fn entry_rows_to_inputs(
         let Some((entry_type, amount)) = row.journal_entry(minor_unit) else {
             continue;
         };
-        let (original_amount, original_currency) = match row.original_purchase(currency)? {
-            Some((orig_amt, orig_curr)) => (Some(orig_amt), Some(orig_curr)),
-            None => (None, None),
-        };
+        let original = row.original_purchase(currency)?;
         inputs.push(JournalEntryInput {
             account_id,
             entry_type,
-            amount,
-            original_amount,
-            original_currency,
+            amount: Money::new(amount, currency),
+            original,
             memo: if row.memo.trim().is_empty() {
                 None
             } else {
@@ -265,7 +267,7 @@ pub async fn get_ledger_currency() -> Result<String, ServerFnError> {
         let (storage, cookies) = extract_context().await?;
         let user_id = require_auth(&storage, &cookies).await?;
 
-        return Ok(storage.currencies.infer_for_user(user_id).await?);
+        return Ok(storage.currencies.for_user(user_id).await?);
     }
 
     #[allow(unreachable_code)]
@@ -478,12 +480,12 @@ pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
         }
     };
 
-    if prefill.currency != ledger_currency {
+    if prefill.amount.currency != ledger_currency {
         return rsx! {
             div { class: "app-container",
                 div { class: "page-stack",
                     div { class: "message message-error",
-                        "This bank transaction is in {prefill.currency}, which does not match your ledger currency ({ledger_currency})."
+                        "This bank transaction is in {prefill.amount.currency}, which does not match your ledger currency ({ledger_currency})."
                     }
                 }
             }
@@ -565,7 +567,7 @@ pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
                         div { class: "stack-sm",
                             strong { "Possible internal transfer" }
                             span { class: "supporting-text",
-                                "Match {suggestion.internal_account_name.as_deref().unwrap_or(\"Unknown account\")} {format_money(suggestion.amount, &suggestion.currency)} on {suggestion.date}"
+                                "Match {suggestion.internal_account_name.as_deref().unwrap_or(\"Unknown account\")} {suggestion.amount} on {suggestion.date}"
                             }
                         }
                         Button {
@@ -583,6 +585,7 @@ pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
                                                 && row.memo.trim().is_empty()
                                                 && row.debit_amount_str.trim().is_empty()
                                                 && row.credit_amount_str.trim().is_empty()
+                                                && !row.has_original_input()
                                         })
                                     {
                                         *blank_row = prefilled;

@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::currency::Money;
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, strum::EnumString)]
 pub enum EntryType {
     Debit,
@@ -30,9 +32,8 @@ pub struct JournalEntry {
     pub account_name: Option<String>,
     pub account_code: Option<String>,
     pub entry_type: EntryType,
-    pub amount: i64,
-    pub original_amount: Option<i64>,
-    pub original_currency: Option<String>,
+    pub amount: Money,
+    pub original: Option<Money>,
     pub memo: Option<String>,
     pub bank_transaction_id: Option<Uuid>,
 }
@@ -52,9 +53,8 @@ pub struct Transaction {
 pub struct JournalEntryInput {
     pub account_id: Uuid,
     pub entry_type: EntryType,
-    pub amount: i64,
-    pub original_amount: Option<i64>,
-    pub original_currency: Option<String>,
+    pub amount: Money,
+    pub original: Option<Money>,
     pub memo: Option<String>,
     pub bank_transaction_id: Option<Uuid>,
 }
@@ -69,15 +69,22 @@ pub struct CreateTransactionRequest {
 
 impl CreateTransactionRequest {
     pub fn is_balanced(&self) -> bool {
-        let mut debits: i128 = 0;
-        let mut credits: i128 = 0;
+        let Some(currency) = self.entries.first().map(|e| e.amount.currency.as_str()) else {
+            return false;
+        };
+        let mut debits: i64 = 0;
+        let mut credits: i64 = 0;
         for entry in &self.entries {
-            if entry.amount <= 0 {
+            if entry.amount.amount <= 0 || entry.amount.currency != currency {
                 return false;
             }
-            match entry.entry_type {
-                EntryType::Debit => debits += i128::from(entry.amount),
-                EntryType::Credit => credits += i128::from(entry.amount),
+            let target = match entry.entry_type {
+                EntryType::Debit => &mut debits,
+                EntryType::Credit => &mut credits,
+            };
+            match target.checked_add(entry.amount.amount) {
+                Some(sum) => *target = sum,
+                None => return false,
             }
         }
         debits > 0 && debits == credits
@@ -89,6 +96,5 @@ pub struct AccountBalance {
     pub account_id: Uuid,
     pub account_name: String,
     pub account_code: Option<String>,
-    pub balance: i64,
-    pub currency: String,
+    pub balance: Money,
 }

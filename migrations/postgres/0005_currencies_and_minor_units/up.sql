@@ -274,23 +274,24 @@ ALTER TABLE bank_transactions
     ADD CONSTRAINT chk_bank_transactions_original_nonzero
         CHECK (original_amount IS NULL OR original_amount <> 0);
 
+ALTER TABLE users
+    ADD COLUMN currency VARCHAR(3) NOT NULL DEFAULT 'EUR' REFERENCES currencies(code);
+
+UPDATE users u
+SET currency = COALESCE(
+    (
+        SELECT ba.currency
+        FROM bank_accounts ba
+        WHERE ba.user_id = u.id
+        GROUP BY ba.currency
+        ORDER BY COUNT(*) DESC, MIN(ba.created_at) ASC, ba.currency ASC
+        LIMIT 1
+    ),
+    'EUR'
+);
+
 ALTER TABLE journal_entries ADD COLUMN amount_minor BIGINT;
 
-WITH user_currency AS (
-    SELECT u.id AS user_id,
-           COALESCE(
-               (
-                   SELECT ba.currency
-                   FROM bank_accounts ba
-                   WHERE ba.user_id = u.id
-                   GROUP BY ba.currency
-                   ORDER BY COUNT(*) DESC, MIN(ba.created_at) ASC, ba.currency ASC
-                   LIMIT 1
-               ),
-               'EUR'
-           ) AS currency_code
-    FROM users u
-)
 UPDATE journal_entries je
 SET amount_minor = CASE
     WHEN je.entry_type = 'Credit'
@@ -298,9 +299,30 @@ SET amount_minor = CASE
     ELSE GREATEST(1, ROUND(je.amount * POWER(10::numeric, c.minor_unit))::bigint)
 END
 FROM transactions t
-JOIN user_currency uc ON uc.user_id = t.user_id
-JOIN currencies c ON c.code = uc.currency_code
+JOIN users u ON u.id = t.user_id
+JOIN currencies c ON c.code = u.currency
 WHERE je.transaction_id = t.id;
+
+WITH unbalanced AS (
+    SELECT transaction_id, SUM(amount_minor)::bigint AS delta
+    FROM journal_entries
+    GROUP BY transaction_id
+    HAVING SUM(amount_minor) <> 0
+),
+target_entries AS (
+    SELECT DISTINCT ON (je.transaction_id)
+        je.id,
+        u.delta
+    FROM journal_entries je
+    JOIN unbalanced u ON u.transaction_id = je.transaction_id
+    WHERE (u.delta > 0 AND je.entry_type = 'Credit')
+       OR (u.delta < 0 AND je.entry_type = 'Debit')
+    ORDER BY je.transaction_id, ABS(je.amount_minor) DESC, je.id ASC
+)
+UPDATE journal_entries je
+SET amount_minor = je.amount_minor - te.delta
+FROM target_entries te
+WHERE je.id = te.id;
 
 ALTER TABLE journal_entries ALTER COLUMN amount_minor SET NOT NULL;
 ALTER TABLE journal_entries DROP COLUMN amount;

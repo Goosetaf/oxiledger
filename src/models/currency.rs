@@ -1,7 +1,86 @@
 use chrono::NaiveDate;
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde::{Deserialize, Serialize};
-use std::str::FromStr;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Money {
+    pub amount: i64,
+    pub currency: String,
+}
+
+impl Money {
+    pub fn new(amount: i64, currency: impl Into<String>) -> Self {
+        Self {
+            amount,
+            currency: currency.into(),
+        }
+    }
+
+    pub fn zero(currency: impl Into<String>) -> Self {
+        Self::new(0, currency)
+    }
+
+    pub fn minor_unit(&self) -> u32 {
+        minor_unit_for(&self.currency)
+    }
+
+    pub fn abs(&self) -> Self {
+        Self::new(self.amount.saturating_abs(), self.currency.clone())
+    }
+
+    pub fn checked_add(&self, other: &Self) -> Option<Self> {
+        if self.currency != other.currency {
+            return None;
+        }
+        Some(Self::new(
+            self.amount.checked_add(other.amount)?,
+            self.currency.clone(),
+        ))
+    }
+
+    pub fn checked_sub(&self, other: &Self) -> Option<Self> {
+        if self.currency != other.currency {
+            return None;
+        }
+        Some(Self::new(
+            self.amount.checked_sub(other.amount)?,
+            self.currency.clone(),
+        ))
+    }
+
+    pub fn parse(input: &str, currency: impl Into<String>) -> Result<Self, String> {
+        let currency = currency.into();
+        let amount = parse_minor(input, minor_unit_for(&currency))?;
+        Ok(Self { amount, currency })
+    }
+
+    pub fn from_decimal(amount: Decimal, currency: impl Into<String>) -> Result<Self, String> {
+        let currency = currency.into();
+        let minor = decimal_to_minor(amount, minor_unit_for(&currency))?;
+        Ok(Self::new(minor, currency))
+    }
+
+    pub fn format_amount(&self) -> String {
+        format_minor(self.amount, self.minor_unit())
+    }
+
+    pub fn implied_rate_to(&self, original: &Money) -> Option<String> {
+        format_implied_rate(self, original)
+    }
+
+    pub fn format_receipt(&self, prefix: &str, original: &Money) -> String {
+        match self.implied_rate_to(original) {
+            Some(rate) => format!("{prefix} {original} ({rate})"),
+            None => format!("{prefix} {original}"),
+        }
+    }
+}
+
+impl std::fmt::Display for Money {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.format_amount(), self.currency)
+    }
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, strum::EnumString)]
 #[strum(serialize_all = "lowercase")]
@@ -279,46 +358,22 @@ pub fn decimal_to_minor_exact(amount: Decimal, minor_unit: u32) -> Result<i64, S
 
 pub fn parse_minor(input: &str, minor_unit: u32) -> Result<i64, String> {
     let trimmed = input.trim();
-    let decimal = Decimal::from_str(trimmed).map_err(|_| "Invalid amount".to_string())?;
+    let decimal = Decimal::from_str_exact(trimmed).map_err(|_| "Invalid amount".to_string())?;
     decimal_to_minor_exact(decimal, minor_unit)
 }
 
-pub fn format_minor_i128(minor: i128, minor_unit: u32) -> String {
-    let decimal = Decimal::from_i128_with_scale(minor, minor_unit);
+pub fn format_minor(minor: i64, minor_unit: u32) -> String {
+    let decimal = Decimal::new(minor, minor_unit);
     format!("{decimal:.prec$}", prec = minor_unit as usize)
 }
 
-pub fn format_minor(minor: i64, minor_unit: u32) -> String {
-    format_minor_i128(i128::from(minor), minor_unit)
-}
-
-pub fn format_money_i128(minor: i128, currency: &str) -> String {
-    let formatted = format_minor_i128(minor, minor_unit_for(currency));
-    format!("{formatted} {currency}")
-}
-
-pub fn format_money(minor: i64, currency: &str) -> String {
-    format_money_i128(i128::from(minor), currency)
-}
-
-pub fn format_implied_rate(
-    booked_minor: i64,
-    booked_currency: &str,
-    original_minor: i64,
-    original_currency: &str,
-) -> Option<String> {
-    if booked_minor == 0 || original_minor == 0 {
+pub fn format_implied_rate(booked: &Money, original: &Money) -> Option<String> {
+    if booked.amount == 0 || original.amount == 0 {
         return None;
     }
-    let booked = Decimal::from_i128_with_scale(
-        i128::from(booked_minor).abs(),
-        minor_unit_for(booked_currency),
-    );
-    let original = Decimal::from_i128_with_scale(
-        i128::from(original_minor).abs(),
-        minor_unit_for(original_currency),
-    );
-    let raw_rate = booked.checked_div(original)?;
+    let booked_dec = Decimal::new(booked.amount, booked.minor_unit()).abs();
+    let original_dec = Decimal::new(original.amount, original.minor_unit()).abs();
+    let raw_rate = booked_dec.checked_div(original_dec)?;
     let precision = if raw_rate >= Decimal::new(1, 2) {
         4
     } else if raw_rate >= Decimal::new(1, 4) {
@@ -332,26 +387,7 @@ pub fn format_implied_rate(
     if rate.is_zero() {
         return None;
     }
-    Some(format!("{rate} {booked_currency}/{original_currency}"))
-}
-
-pub fn format_original_receipt(
-    prefix: &str,
-    booked_minor: i64,
-    booked_currency: &str,
-    original_minor: i64,
-    original_currency: &str,
-) -> String {
-    let orig_text = format_money(original_minor, original_currency);
-    match format_implied_rate(
-        booked_minor,
-        booked_currency,
-        original_minor,
-        original_currency,
-    ) {
-        Some(rate) => format!("{prefix} {orig_text} ({rate})"),
-        None => format!("{prefix} {orig_text}"),
-    }
+    Some(format!("{rate} {}/{}", booked.currency, original.currency))
 }
 
 #[cfg(test)]
@@ -386,6 +422,8 @@ mod tests {
         assert_eq!(parse_minor("12.34", 2).unwrap(), 1234);
         assert_eq!(parse_minor("-0.5", 2).unwrap(), -50);
         assert_eq!(parse_minor("1000", 0).unwrap(), 1000);
+        assert_eq!(parse_minor("0.01", 2).unwrap(), 1);
+        assert!(parse_minor("0.009999999999999999999999999999", 2).is_err());
         assert!(parse_minor("10.5", 0).is_err());
         assert!(parse_minor("12.345", 2).is_err());
         assert_eq!(parse_minor("1.234", 3).unwrap(), 1234);
@@ -394,29 +432,48 @@ mod tests {
         assert_eq!(format_minor(1234, 2), "12.34");
         assert_eq!(format_minor(-50, 2), "-0.50");
         assert_eq!(format_minor(1000, 0), "1000");
-        assert_eq!(format_money(57500, "SEK"), "575.00 SEK");
-        assert_eq!(format_money(1500, "JPY"), "1500 JPY");
+        assert_eq!(Money::new(57500, "SEK").to_string(), "575.00 SEK");
+        assert_eq!(Money::new(1500, "JPY").to_string(), "1500 JPY");
         assert_eq!(
-            format_money_i128(i128::from(i64::MAX) + 1, "JPY"),
-            "9223372036854775808 JPY"
+            Money::new(100, "EUR").checked_add(&Money::new(50, "EUR")),
+            Some(Money::new(150, "EUR"))
+        );
+        assert_eq!(
+            Money::new(100, "EUR").checked_add(&Money::new(50, "SEK")),
+            None
+        );
+        assert_eq!(
+            Money::new(i64::MAX, "EUR").checked_add(&Money::new(1, "EUR")),
+            None
         );
     }
 
     #[test]
     fn implied_rate_formats_cleanly() {
         assert_eq!(
-            format_implied_rate(57500, "SEK", 5000, "EUR").as_deref(),
+            Money::new(57500, "SEK")
+                .implied_rate_to(&Money::new(5000, "EUR"))
+                .as_deref(),
             Some("11.5 SEK/EUR")
         );
         assert_eq!(
-            format_implied_rate(-57500, "SEK", -5000, "EUR").as_deref(),
+            Money::new(-57500, "SEK")
+                .implied_rate_to(&Money::new(-5000, "EUR"))
+                .as_deref(),
             Some("11.5 SEK/EUR")
         );
         assert_eq!(
-            format_implied_rate(185, "EUR", 50000, "VND").as_deref(),
+            Money::new(185, "EUR")
+                .implied_rate_to(&Money::new(50000, "VND"))
+                .as_deref(),
             Some("0.000037 EUR/VND")
         );
-        assert!(format_implied_rate(i64::MIN, "EUR", i64::MIN, "USD").is_some());
-        assert_eq!(format_implied_rate(0, "SEK", 5000, "EUR"), None);
+        assert!(Money::new(i64::MIN, "EUR")
+            .implied_rate_to(&Money::new(i64::MIN, "USD"))
+            .is_some());
+        assert_eq!(
+            Money::new(0, "SEK").implied_rate_to(&Money::new(5000, "EUR")),
+            None
+        );
     }
 }
