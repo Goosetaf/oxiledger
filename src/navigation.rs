@@ -1,9 +1,5 @@
 use crate::Route;
 use dioxus::prelude::*;
-use dioxus_free_icons::{
-    icons::ld_icons::{LdArrowLeftRight, LdLandmark, LdLayers, LdLayoutDashboard},
-    Icon,
-};
 use serde::{Deserialize, Deserializer, Serialize};
 use strum::VariantArray;
 
@@ -16,6 +12,22 @@ pub enum Destination {
     Transactions,
     Accounts,
     BankAccounts,
+}
+
+fn nav_icon(paths: Element) -> Element {
+    rsx! {
+        svg {
+            class: "icon",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "2",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            {paths}
+        }
+    }
 }
 
 pub struct DestinationInfo {
@@ -34,9 +46,10 @@ impl Destination {
                 label: "Dashboard",
                 short_label: "Dashboard",
                 icon: || {
-                    rsx! {
-                        Icon { class: "icon", icon: LdLayoutDashboard }
-                    }
+                    nav_icon(rsx! {
+                        rect { fill: "currentColor", fill_opacity: ".28", x: "3", y: "9", width: "14", height: "11", rx: "2.5" }
+                        rect { x: "7", y: "4", width: "14", height: "11", rx: "2.5" }
+                    })
                 },
                 route: Route::Dashboard {},
             },
@@ -44,9 +57,10 @@ impl Destination {
                 label: "Transactions",
                 short_label: "Transactions",
                 icon: || {
-                    rsx! {
-                        Icon { class: "icon", icon: LdArrowLeftRight }
-                    }
+                    nav_icon(rsx! {
+                        rect { fill: "currentColor", fill_opacity: ".28", x: "3.5", y: "3.5", width: "17", height: "17", rx: "4" }
+                        path { d: "M8 9h8M8 12.5h8M8 16h5" }
+                    })
                 },
                 route: Route::Transactions {},
             },
@@ -54,9 +68,10 @@ impl Destination {
                 label: "Accounts",
                 short_label: "Accounts",
                 icon: || {
-                    rsx! {
-                        Icon { class: "icon", icon: LdLayers }
-                    }
+                    nav_icon(rsx! {
+                        path { fill: "currentColor", fill_opacity: ".28", d: "M12 3.5 20.5 8 12 12.5 3.5 8z" }
+                        path { d: "M3.5 12l8.5 4.5 8.5-4.5M3.5 16l8.5 4.5 8.5-4.5" }
+                    })
                 },
                 route: Route::Accounts {},
             },
@@ -64,9 +79,10 @@ impl Destination {
                 label: "Bank Accounts",
                 short_label: "Banks",
                 icon: || {
-                    rsx! {
-                        Icon { class: "icon", icon: LdLandmark }
-                    }
+                    nav_icon(rsx! {
+                        path { fill: "currentColor", fill_opacity: ".28", d: "M3.5 9 12 4.5 20.5 9z" }
+                        path { d: "M6 12v5M10 12v5M14 12v5M18 12v5M4 20h16" }
+                    })
                 },
                 route: Route::BankAccounts {},
             },

@@ -4,7 +4,10 @@ use crate::{
 };
 use dioxus::prelude::*;
 use dioxus_free_icons::{
-    icons::ld_icons::{LdMenu, LdPlus},
+    icons::ld_icons::{
+        LdChevronDown, LdLogOut, LdMenu, LdPanelLeftClose, LdPanelLeftOpen, LdPlus,
+        LdSlidersHorizontal, LdX,
+    },
     Icon,
 };
 use std::rc::Rc;
@@ -89,8 +92,12 @@ fn Shell(user: CurrentUser) -> Element {
     let route = use_route::<Route>();
     let preferences = use_preferences_provider(user.preferences.clone());
     let mut menu_open = use_signal(|| false);
-    let mut menu_element = use_signal(|| None::<Rc<MountedData>>);
-    let mut menu_button = use_signal(|| None::<Rc<MountedData>>);
+    let mut main_element = use_signal(|| None::<Rc<MountedData>>);
+    let mut close_button = use_signal(|| None::<Rc<MountedData>>);
+    let mut avatar_button = use_signal(|| None::<Rc<MountedData>>);
+    let mut tab_button = use_signal(|| None::<Rc<MountedData>>);
+    let mut opened_from_avatar = use_signal(|| false);
+    let mut folded = use_signal(|| false);
     let mut menu_was_open = use_signal(|| false);
 
     use_effect(use_reactive!(|route| {
@@ -106,9 +113,11 @@ fn Shell(user: CurrentUser) -> Element {
         menu_was_open.set(open);
 
         let target = if open {
-            menu_element.peek().clone()
+            close_button.peek().clone()
+        } else if *opened_from_avatar.peek() {
+            avatar_button.peek().clone()
         } else {
-            menu_button.peek().clone()
+            tab_button.peek().clone()
         };
         if let Some(target) = target {
             spawn(async move {
@@ -123,133 +132,257 @@ fn Shell(user: CurrentUser) -> Element {
     };
 
     let navigation = preferences.get().navigation;
-    let current = route.destination();
+    let adding = matches!(
+        route,
+        Route::NewTransaction {} | Route::NewTransactionFromBank { .. }
+    );
+    let current = route.destination().filter(|_| !adding);
     let shortcuts = navigation.shortcuts();
     let (before_add, after_add) = shortcuts.split_at(shortcuts.len().div_ceil(2));
-    let current_is_in_menu = !current.is_some_and(|destination| shortcuts.contains(&destination));
+    let menu_active = menu_open() || (!adding && current.is_none_or(|d| !shortcuts.contains(&d)));
+    let initial = user.username.chars().next().unwrap_or('?');
+    let open = menu_open();
 
     rsx! {
         div {
-            class: if menu_open() { "app-shell menu-open" } else { "app-shell" },
+            class: "app-shell min-h-screen",
+            class: if folded() { "is-folded" },
+            class: if open { "menu-open" },
             onkeydown: move |event| {
                 if event.key() == Key::Escape {
                     close_menu(menu_open);
                 }
             },
 
-            nav {
+            if !open {
+                a {
+                    class: "fixed left-3 top-3 z-90 rounded-sm bg-sun px-4 py-2.5 font-semibold text-dk -translate-y-[160%] focus:translate-y-0",
+                    href: "#main",
+                    onclick: move |event| {
+                        event.prevent_default();
+                        let target = main_element.peek().clone();
+                        async move {
+                            if let Some(target) = target {
+                                let _ = target.set_focus(true).await;
+                            }
+                        }
+                    },
+                    "Skip to content"
+                }
+            }
+            aside {
                 id: "primary-navigation",
-                class: "sidebar",
-                aria_label: "Main",
-                tabindex: "-1",
-                onmounted: move |event| menu_element.set(Some(event.data())),
-                onclick: move |_| close_menu(menu_open),
-
-                // Brand
-                div { class: "sidebar-brand",
-                    span { class: "brand-title", "OxiLedger" }
+                class: "sidebar flex flex-col self-start overscroll-contain bg-s1",
+                aria_label: "Sidebar",
+                div { class: "sidebar-top flex items-center justify-between gap-2",
+                    Brand { menu_open }
+                    button {
+                        class: "btn btn-icon fold",
+                        aria_expanded: if folded() { "false" } else { "true" },
+                        r#type: "button",
+                        aria_label: if folded() { "Expand sidebar" } else { "Collapse sidebar" },
+                        onclick: move |_| folded.toggle(),
+                        if folded() {
+                            Icon { class: "icon", icon: LdPanelLeftOpen }
+                        } else {
+                            Icon { class: "icon", icon: LdPanelLeftClose }
+                        }
+                    }
+                    button {
+                        class: "btn btn-icon close-menu",
+                        r#type: "button",
+                        aria_label: "Close menu",
+                        onmounted: move |event| close_button.set(Some(event.data())),
+                        onclick: move |_| close_menu(menu_open),
+                        Icon { class: "icon", icon: LdX }
+                    }
                 }
 
-                // Nav links
-                div { class: "sidebar-nav",
-                    for destination in navigation.shown().iter().copied() {
+                Link {
+                    to: Route::NewTransaction {},
+                    class: if adding { "btn btn-primary sidebar-new is-active" } else { "btn btn-primary sidebar-new" },
+                    aria_label: "New transaction",
+                    onclick: move |_| close_menu(menu_open),
+                    Icon { class: "icon", icon: LdPlus }
+                    span { class: "nav-label", "New transaction" }
+                }
+
+                nav { class: "flex flex-col gap-2", aria_label: "Main",
+                    for (name, destinations) in groups(navigation.shown()) {
+                        NavGroup {
+                            key: "{name}",
+                            name,
+                            destinations: destinations.to_vec(),
+                            current,
+                            menu_open,
+                        }
+                    }
+                }
+
+                div { class: "sidebar-footer mt-auto pt-3",
+                    div { class: "sidebar-account flex items-center gap-2.5 font-semibold", title: "{user.username}",
+                        span { class: "avatar grid place-items-center flex-none size-9 rounded-full text-dk", aria_hidden: "true", "{initial}" }
+                        span { class: "account-name truncate", "{user.username}" }
+                    }
+                    Link {
+                        to: Route::Customize {},
+                        class: "nav-link",
+                        aria_label: "Customize",
+                        onclick: move |_| close_menu(menu_open),
+                        Icon { class: "icon", icon: LdSlidersHorizontal }
+                        span { class: "nav-label", "Customize" }
+                    }
+                    button { class: "nav-link", r#type: "button", aria_label: "Sign out", onclick: handle_logout,
+                        Icon { class: "icon", icon: LdLogOut }
+                        span { class: "nav-label", "Sign out" }
+                    }
+                }
+            }
+
+            if open {
+                div { class: "menu-backdrop fixed inset-0 z-[65]", onclick: move |_| close_menu(menu_open) }
+            }
+
+            div { class: "shell-inner min-w-0", "inert": if open { "true" },
+                header {
+                    class: "phone-header sticky top-0 z-30 items-center justify-between bg-page",
+                    onresize: move |event| {
+                        if event.get_content_box_size().is_ok_and(|size| size.width == 0.0) {
+                            close_menu(menu_open);
+                        }
+                    },
+                    Brand { menu_open }
+                    button {
+                        class: "avatar-button grid place-items-center rounded-full bg-transparent p-0 cursor-pointer",
+                        r#type: "button",
+                        aria_label: "Menu for {user.username}",
+                        aria_expanded: "{open}",
+                        aria_controls: "primary-navigation",
+                        onmounted: move |e| avatar_button.set(Some(e.data())),
+                        onclick: move |_| {
+                            opened_from_avatar.set(true);
+                            menu_open.set(true);
+                        },
+                        span { class: "avatar grid place-items-center flex-none size-9 rounded-full text-dk", aria_hidden: "true", "{initial}" }
+                    }
+                }
+
+                main {
+                    id: "main",
+                    tabindex: "-1",
+                    aria_label: route.title(),
+                    onmounted: move |event| main_element.set(Some(event.data())),
+                    SuspenseBoundary {
+                        fallback: |_| rsx! {
+                            div { class: "app-container",
+                                div { class: "message message-info", "Loading page..." }
+                            }
+                        },
+                        Outlet::<Route> {}
+                    }
+                }
+                nav { class: "tabbar fixed inset-x-0 bottom-0 z-40 items-end bg-s1", aria_label: "Shortcuts",
+                    div { class: "flex flex-1 min-w-0",
+                        for destination in before_add.iter().copied() {
+                            TabLink {
+                                key: "{destination:?}",
+                                destination,
+                                active: current == Some(destination),
+                            }
+                        }
+                    }
+                    Link {
+                        to: Route::NewTransaction {},
+                        class: if adding { "tab-add is-active" } else { "tab-add" },
+                        aria_label: "New transaction",
+                        Icon { class: "icon", icon: LdPlus }
+                    }
+                    div { class: "flex flex-1 min-w-0",
+                        for destination in after_add.iter().copied() {
+                            TabLink {
+                                key: "{destination:?}",
+                                destination,
+                                active: current == Some(destination),
+                            }
+                        }
+                        button {
+                            class: if menu_active { "tab is-active" } else { "tab" },
+                            r#type: "button",
+                            aria_expanded: "{open}",
+                            aria_controls: "primary-navigation",
+                            onmounted: move |e| tab_button.set(Some(e.data())),
+                            onclick: move |_| {
+                                opened_from_avatar.set(false);
+                                menu_open.set(true);
+                            },
+                            span { class: "tab-icon grid place-items-center h-8", Icon { class: "icon", icon: LdMenu } }
+                            span { class: "tab-label", "Menu" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Brand(menu_open: Signal<bool>) -> Element {
+    rsx! {
+        Link {
+            to: Route::Dashboard {},
+            class: "shell-brand flex items-center gap-2.5 px-1",
+            aria_label: "OxiLedger, dashboard",
+            onclick: move |_| close_menu(menu_open),
+            img { src: asset!("/assets/header.svg"), alt: "", width: "36", height: "36" }
+            span { "OxiLedger" }
+        }
+    }
+}
+
+fn groups(shown: &[Destination]) -> Vec<(&'static str, &[Destination])> {
+    use Destination::BankAccounts;
+    match shown {
+        [] => vec![],
+        [BankAccounts] => vec![("Banks", shown)],
+        [BankAccounts, books @ ..] => vec![("Banks", &shown[..1]), ("Books", books)],
+        [books @ .., BankAccounts] => vec![("Books", books), ("Banks", &shown[books.len()..])],
+        _ if shown.contains(&BankAccounts) => vec![("Navigation", shown)],
+        _ => vec![("Books", shown)],
+    }
+}
+
+#[component]
+fn NavGroup(
+    name: &'static str,
+    destinations: Vec<Destination>,
+    current: Option<Destination>,
+    menu_open: Signal<bool>,
+) -> Element {
+    let mut expanded = use_signal(|| true);
+
+    rsx! {
+        div { class: "nav-group",
+            button {
+                r#type: "button",
+                class: "group-toggle justify-between",
+                aria_expanded: "{expanded}",
+                aria_controls: "group-{name}",
+                onclick: move |_| expanded.toggle(),
+                "{name}"
+                Icon { class: "icon", icon: LdChevronDown }
+            }
+            div { id: "group-{name}", class: "group-links",
+                div {
+                    for destination in destinations {
                         Link {
                             key: "{destination:?}",
                             to: destination.info().route,
                             class: if current == Some(destination) { "nav-link is-active" } else { "nav-link" },
-                            "{destination.info().label}"
+                            aria_label: destination.info().label,
+                            onclick: move |_| close_menu(menu_open),
+                            {(destination.info().icon)()}
+                            span { class: "nav-label", "{destination.info().label}" }
                         }
-                    }
-                }
-
-                // Footer
-                div { class: "sidebar-footer",
-                    Link {
-                        to: Route::Customize {},
-                        class: if matches!(route, Route::Customize {}) { "nav-link is-active" } else { "nav-link" },
-                        "Customize"
-                    }
-                    div { class: "sidebar-account",
-                        div { class: "account-identity",
-                            span { class: "eyebrow", "Signed In" }
-                            span { class: "account-name", "{user.username}" }
-                        }
-                        button {
-                            class: "account-signout",
-                            r#type: "button",
-                            onclick: handle_logout,
-                            "Sign out"
-                        }
-                    }
-                }
-            }
-
-            if menu_open() {
-                div {
-                    class: "menu-backdrop",
-                    onclick: move |_| close_menu(menu_open),
-                }
-            }
-
-            // Fixed top bar
-            header { class: "topbar",
-                span { class: "topbar-title", "{route.title()}" }
-                span { class: "topbar-brand brand-title", "OxiLedger" }
-            }
-
-            // Main content
-            main { class: "shell-inner", "inert": if menu_open() { "true" },
-                SuspenseBoundary {
-                    fallback: |_| rsx! {
-                        div { class: "app-container",
-                            div { class: "message message-info", "Loading page..." }
-                        }
-                    },
-                    Outlet::<Route> {}
-                }
-            }
-
-            // Bottom tab bar for phones
-            nav {
-                class: "tabbar",
-                aria_label: "Shortcuts",
-                onclick: move |_| close_menu(menu_open),
-                div { class: "tabbar-side",
-                    for destination in before_add.iter().copied() {
-                        TabLink {
-                            key: "{destination:?}",
-                            destination,
-                            active: current == Some(destination),
-                        }
-                    }
-                }
-                Link {
-                    to: Route::NewTransaction {},
-                    class: "tab-add",
-                    aria_label: "New transaction",
-                    Icon { class: "icon", icon: LdPlus }
-                }
-                div { class: "tabbar-side",
-                    for destination in after_add.iter().copied() {
-                        TabLink {
-                            key: "{destination:?}",
-                            destination,
-                            active: current == Some(destination),
-                        }
-                    }
-                    button {
-                        class: if menu_open() || current_is_in_menu { "tab is-active" } else { "tab" },
-                        r#type: "button",
-                        "aria-expanded": "{menu_open}",
-                        "aria-controls": "primary-navigation",
-                        onmounted: move |event| menu_button.set(Some(event.data())),
-                        onclick: move |event| {
-                            // Don't let the tab bar's handler close it again
-                            event.stop_propagation();
-                            menu_open.toggle();
-                        },
-                        Icon { class: "icon", icon: LdMenu }
-                        span { class: "tab-label", "Menu" }
                     }
                 }
             }
@@ -262,9 +395,38 @@ fn TabLink(destination: Destination, active: bool) -> Element {
     let info = destination.info();
 
     rsx! {
-        Link { to: info.route, class: if active { "tab is-active" } else { "tab" },
-            {(info.icon)()}
+        Link {
+            to: info.route,
+            class: if active { "tab is-active" } else { "tab" },
+            aria_label: info.label,
+            span { class: "tab-icon grid place-items-center h-8", {(info.icon)()} }
             span { class: "tab-label", "{info.short_label}" }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{groups, Destination::*};
+
+    #[test]
+    fn grouping_keeps_the_saved_order_and_never_adds_hidden_destinations() {
+        for shown in [
+            vec![],
+            vec![BankAccounts],
+            vec![Accounts, Transactions],
+            vec![BankAccounts, Accounts, Dashboard],
+            vec![Dashboard, Accounts, BankAccounts],
+            vec![Transactions, BankAccounts, Accounts],
+        ] {
+            let grouped = groups(&shown);
+            assert!(grouped.iter().all(|(_, members)| !members.is_empty()));
+            let displayed: Vec<_> = grouped
+                .iter()
+                .flat_map(|(_, members)| members.iter().copied())
+                .collect();
+            assert_eq!(displayed, shown);
+        }
+        assert_eq!(groups(&[Accounts, BankAccounts, Dashboard]).len(), 1);
     }
 }

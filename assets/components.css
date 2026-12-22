@@ -306,9 +306,7 @@ div.input { @apply bg-transparent text-t3; }
 
 .auth-divider { @apply text-center text-t3; }
 
-.auth-brand-mark { @apply size-12 rounded-md grid place-items-center bg-sun shrink-0; }
-
-.auth-brand-mark img { @apply size-6.5; }
+.auth-brand-mark img { @apply size-10.5; }
 
 .auth-panel-header { @apply pb-4.5 border-b border-b-line; }
 

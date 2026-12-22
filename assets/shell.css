@@ -1,504 +1,252 @@
-:root {
-  --bg: var(--page);
-  --bg-sidebar: var(--s1);
-  --line-soft: var(--line);
-  --text: var(--t1);
-  --text-muted: var(--t3);
-  --primary: var(--sun);
-  --primary-container: var(--sun);
-  --on-primary-container: var(--dk);
-
-  --sidebar-width: 256px;
-  --topbar-height: 65px;
-}
-
 .app-shell {
-  min-height: 100vh;
-  background: var(--bg);
+  @apply grid;
+  --side: 256px;
+  --gut: 14px;
+  --pad: 36px;
+  grid-template-columns: calc(var(--side) + var(--gut)) minmax(0, 1fr);
 }
 
-/* Sidebar */
 .sidebar {
-  position: fixed;
-  left: 0;
-  top: 0;
-  height: 100%;
-  width: var(--sidebar-width);
-  display: flex;
-  flex-direction: column;
-  padding-top: 32px;
-  padding-bottom: 16px;
-  background: var(--bg-sidebar);
-  border-right: 1px solid var(--line);
-  z-index: 50;
+  @apply sticky top-(--gut) z-20 overflow-y-auto rounded-[28px];
+  @apply mt-(--gut) ml-(--gut) p-3.5 pt-4;
+  container: sidebar / inline-size;
+  height: calc(100dvh - 2 * var(--gut));
+  scrollbar-width: thin;
+  scrollbar-color: var(--s3) transparent;
+  box-shadow: inset 0 0 0 1px var(--line);
 }
 
-.sidebar-brand {
-  padding: 0 24px;
-  margin-bottom: 40px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
+.sidebar > * { @apply shrink-0; }
+
+:is(.sidebar, .tabbar) .icon { @apply size-5.5; }
+
+.sidebar-top { @apply pb-3.5 pl-0.5; }
+
+.shell-brand {
+  @apply min-h-11 rounded-sm font-body font-bold text-[1.25rem] leading-[1] tracking-[-.01em];
 }
 
-.sidebar-brand-mark {
-  width: 40px;
-  height: 40px;
-  border-radius: var(--radius-md);
-  background: var(--primary-container);
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
+.sidebar .sidebar-new { @apply w-full mb-4 px-3; }
+
+.sidebar .sidebar-new:focus-visible { @apply outline-t1 outline-offset-7; }
+
+.sidebar-new.is-active {
+  box-shadow: 0 5px 0 var(--sun-e), 0 0 0 3px var(--s1), 0 0 0 5px var(--sun);
 }
 
-.sidebar-brand-mark img {
-  width: 22px;
-  height: 22px;
+.group-toggle,
+.nav-link {
+  @apply flex items-center w-full border-0 bg-transparent cursor-pointer;
 }
 
-.brand-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+.group-toggle {
+  @apply h-8.5 mb-0.5 rounded-[10px] text-t3 font-body font-semibold text-[.875rem] leading-[1] py-0 pr-2.5 pl-3;
 }
 
-.brand-title {
-  font-family: 'Inter', sans-serif;
-  font-size: 1.1rem;
-  font-weight: 900;
-  color: #f97316;
-  letter-spacing: -0.02em;
+.group-toggle:hover { @apply text-t1; }
+
+.sidebar .group-toggle .icon { @apply size-4.5 transition-transform duration-450 ease-spring; }
+
+.group-toggle[aria-expanded="false"] .icon {
+  transform: rotate(-90deg);
 }
 
-.brand-subtitle {
-  font-family: 'Inter', sans-serif;
-  font-size: 0.6rem;
-  font-weight: 500;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.18em;
+.group-links {
+  @apply grid grid-rows-[1fr] transition-[grid-template-rows] duration-450 ease-settle;
 }
 
-/* Nav links */
-.sidebar-nav {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-height: 0;
-  overflow-y: auto;
+.group-links > div { @apply min-h-0 p-1.5 overflow-hidden -m-1.5; }
+
+@container sidebar (min-width: 128px) {
+  .group-toggle[aria-expanded="false"] + .group-links {
+    @apply grid-rows-[0fr] invisible;
+  }
 }
 
 .nav-link {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 24px;
-  font-family: 'Inter', sans-serif;
-  font-size: 0.625rem;
-  font-weight: 500;
-  text-transform: uppercase;
-  letter-spacing: 0.18em;
-  color: var(--text-muted);
-  transition: background-color 180ms ease, color 180ms ease;
+  @apply gap-3 min-h-12 mb-1.5 px-3.5 py-0 rounded-lg text-t2 font-body font-medium text-[1rem] leading-[1.2] text-left;
+  --edge: transparent;
+  box-shadow: 0 4px 0 var(--edge);
+  transition: transform .4s var(--spring), box-shadow .4s var(--spring), background-color .2s, color .2s;
 }
 
-.nav-link:hover,
-.nav-link:focus-visible {
-  color: var(--text);
-  background: rgba(255, 255, 255, 0.05);
+.nav-link:hover {
+  @apply bg-s3 text-t1;
+  --edge: var(--edge-dk);
 }
 
-.nav-link.is-active {
-  color: #fb923c;
-  background: rgba(249, 115, 22, 0.1);
-  border-right: 2px solid #f97316;
+.nav-link:active {
+  transform: translateY(3px);
+  box-shadow: 0 1px 0 var(--edge);
+  transition-duration: .05s;
 }
 
-/* Sidebar bottom actions */
-.sidebar-cta {
-  padding: 0 24px;
-  margin-bottom: 24px;
+.nav-link:is(.is-active, [aria-current="page"]) {
+  @apply bg-lilac text-dk font-semibold;
+  --edge: var(--lilac-e);
 }
 
-.sidebar-cta-btn {
-  width: 100%;
-  padding: 12px 16px;
-  background: var(--primary-container);
-  color: var(--on-primary-container);
-  border-radius: var(--radius-md);
-  font-family: 'Inter', sans-serif;
-  font-size: 0.625rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.18em;
-  cursor: pointer;
-  transition: filter 160ms ease, transform 160ms ease;
-  border: 0;
-}
+.sidebar-footer { @apply border-t border-t-line; }
 
-.sidebar-cta-btn:hover {
-  filter: brightness(1.1);
-}
+.sidebar-account { @apply min-h-11.5 text-[.9375rem] px-2 pt-0 pb-1.5; }
 
-.sidebar-cta-btn:active {
-  transform: scale(0.97);
-}
+.avatar { @apply bg-[#CDB2FF] font-body font-bold text-[1rem] leading-[1]; }
 
-.sidebar-footer {
-  border-top: 1px solid var(--line);
-  padding-top: 8px;
-}
+.sidebar-footer .nav-link { @apply min-h-11 text-[.9375rem] mb-1; }
 
-/* Who is signed in, with the way out beside it. */
-.sidebar-account {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 8px;
-  padding: 14px 16px 0 24px;
-  border-top: 1px solid var(--line);
-}
-
-.account-identity {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-
-.account-name {
-  overflow: hidden;
-  color: var(--text);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.account-signout {
-  flex: 0 0 auto;
-  padding: 8px;
-  color: var(--text-muted);
-  background: none;
-  border-radius: var(--radius-sm);
-  font-size: 0.625rem;
-  font-weight: 500;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-  cursor: pointer;
-  transition: color 180ms ease;
-}
-
-.account-signout:hover,
-.account-signout:focus-visible {
-  color: var(--text);
-}
-
-.account-signout:focus-visible {
-  outline: 2px solid var(--primary);
-  outline-offset: 2px;
-}
-
-/* Topbar */
-.topbar {
-  position: fixed;
-  top: 0;
-  right: 0;
-  left: var(--sidebar-width);
-  height: var(--topbar-height);
-  z-index: 40;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 24px;
-  background: rgba(8, 10, 12, 0.8);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
-  border-bottom: 1px solid var(--line);
-}
-
-.topbar-title {
-  font-family: 'Inter', sans-serif;
-  font-size: 1.05rem;
-  font-weight: 500;
-  color: #ffedd5;
-  letter-spacing: -0.01em;
-}
-
-.topbar-actions {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-
-/* Main content area */
-.shell-inner {
-  margin-left: var(--sidebar-width);
-  padding-top: calc(var(--topbar-height) + 32px);
-  padding-bottom: 48px;
-  min-height: 100vh;
-  background: var(--bg);
-}
-
-/* Phone-only shell pieces stay out of the desktop layout. */
+.phone-header,
+.sidebar .close-menu,
 .tabbar,
-.topbar-brand,
-.menu-backdrop {
-  display: none;
-}
+.menu-backdrop { @apply hidden; }
 
-@keyframes menu-rise {
-  from {
-    opacity: 0;
-    transform: translateY(12px);
+.shell-inner { @apply pt-7.5 pr-(--pad) pb-20 pl-7; }
+
+.app-shell .app-container { @apply w-full m-0; }
+
+@media (min-width: 1600px) {
+  .app-shell {
+    --pad: 44px;
   }
 }
 
-@keyframes menu-fade {
-  from {
-    opacity: 0;
+@media (max-width: 1279px) {
+  .app-shell {
+    --side: 232px;
+    --pad: 28px;
   }
 }
 
-@media (max-width: 900px) {
-  :root {
-    --sidebar-width: 0px;
-    --tabbar-height: 60px;
-    --safe-bottom: env(safe-area-inset-bottom, 0px);
+@media (max-width: 1023px) {
+  .sidebar .fold { @apply hidden; }
+}
+
+@media (min-width: 641px) {
+  .app-shell.is-folded {
+    --side: 88px;
   }
-  /* Shell. On phones the sidebar becomes the sheet the Menu tab opens. */
+}
+
+@media (min-width: 641px) and (max-width: 1023px) {
+  .app-shell {
+    --side: 88px;
+  }
+}
+
+@container sidebar (max-width: 127px) {
+  .sidebar-top { @apply flex-col pl-0; }
+
+  .shell-brand span,
+  .account-name,
+  .group-toggle { @apply hidden; }
+
+  .sidebar-account,
+  .nav-link,
+  .sidebar .sidebar-new { @apply relative justify-center px-0; }
+
+  .nav-group::before {
+    @apply block w-7 h-0.5 bg-line mx-auto mt-1.5 mb-3;
+    content: "";
+  }
+
+  .nav-label {
+    @apply fixed left-27 z-1 px-3 py-2 rounded-sm bg-lilac text-dk pointer-events-none opacity-0;
+    @apply font-body font-semibold text-[.875rem] leading-[1.2] whitespace-nowrap;
+    box-shadow: 0 10px 24px -10px #000;
+    transform: translateX(-6px);
+    transition: opacity .15s, transform .35s var(--spring);
+  }
+
+  :is(.nav-link, .sidebar-new):is(:hover, :focus-visible):not(:active) .nav-label {
+    @apply opacity-100;
+    transform: translateX(0);
+  }
+}
+
+@media (max-width: 640px) {
+  html:has(.app-shell) {
+    scroll-padding-block: calc(72px + env(safe-area-inset-top)) calc(112px + env(safe-area-inset-bottom));
+  }
+
+  html:has(.menu-open) { @apply overflow-hidden; }
+
+  .app-shell { @apply block; }
 
   .sidebar {
-    display: none;
+    @apply fixed inset-y-0 left-0 z-70 h-dvh m-0 -translate-x-[105%] invisible rounded-l-none rounded-r-[26px];
+    width: min(320px, 86vw);
+    padding: calc(14px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom)) var(--gutter-left);
+    box-shadow: inset -1px 0 0 var(--line), 24px 0 60px -20px #000;
+    transition: translate .42s cubic-bezier(.2,.9,.3,1), visibility 0s .42s;
   }
 
   .menu-open .sidebar {
-    top: auto;
-    right: env(safe-area-inset-right, 0px);
-    bottom: calc(var(--tabbar-height) + var(--safe-bottom));
-    left: env(safe-area-inset-left, 0px);
-    z-index: 46;
-    display: flex;
-    width: auto;
-    height: auto;
-    max-height: 72vh;
-    max-height: min(72dvh, 34rem);
-    padding: 10px 0 8px;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    background: #0f1216;
-    border: 1px solid var(--line-soft);
-    border-bottom: 0;
-    border-radius: 20px 20px 0 0;
-    box-shadow: 0 -24px 60px rgba(0, 0, 0, 0.5);
-    outline: none;
-    animation: menu-rise 180ms ease-out;
+    @apply translate-x-0 visible;
+    transition-delay: 0s;
   }
 
-  .menu-open .sidebar-brand {
-    display: none;
+  .sidebar .close-menu { @apply inline-flex; }
+
+  .menu-backdrop { @apply block bg-[#0A060F]/62; }
+
+  .shell-inner { @apply p-0; }
+
+  .phone-header {
+    @apply flex border-b border-b-line;
+    padding: env(safe-area-inset-top) max(12px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left));
+    min-height: calc(62px + env(safe-area-inset-top));
   }
 
-  .menu-open .sidebar-nav {
-    flex: none;
-    gap: 0;
-    overflow: visible;
-  }
+  .avatar-button { @apply size-11.5; }
 
-  .menu-open .nav-link {
-    min-height: 48px;
-    padding-top: 0;
-    padding-bottom: 0;
-    color: var(--text);
-    font-size: 1rem;
-    letter-spacing: 0;
-    text-transform: none;
-  }
-
-  .menu-open .nav-link.is-active {
-    color: #fb923c;
-  }
-
-  .menu-open .sidebar-footer {
-    margin-top: 8px;
-    padding-top: 8px;
-  }
-
-  .menu-open .sidebar-account {
-    padding-top: 10px;
-    padding-bottom: 4px;
-  }
-
-  .menu-open .account-signout {
-    min-height: 44px;
-    color: var(--text);
-    font-size: 0.875rem;
-    letter-spacing: 0;
-    text-transform: none;
-  }
-
-  .menu-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 45;
-    display: block;
-    background: rgba(3, 4, 6, 0.6);
-    animation: menu-fade 180ms ease-out;
-  }
-
-  /* The page behind the open menu stays where it is. */
-  html:has(.app-shell.menu-open) {
-    overflow: hidden;
-  }
-
-  /* The top bar scrolls away with the page and only holds the brand. */
-  .topbar {
-    position: static;
-    height: auto;
-    min-height: 52px;
-    padding: 0 var(--gutter-right) 0 var(--gutter-left);
-    background: none;
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-    border-bottom: 0;
-  }
-
-  .topbar-title {
-    display: none;
-  }
-
-  .topbar-brand {
-    display: inline;
-  }
-
-  .shell-inner {
-    min-height: 0;
-    padding-top: 8px;
-    padding-bottom: calc(var(--tabbar-height) + var(--safe-bottom) + 32px);
+  .shell-inner main {
+    padding: 20px var(--gutter-right) calc(130px + env(safe-area-inset-bottom)) var(--gutter-left);
   }
 
   .tabbar {
-    position: fixed;
-    right: 0;
-    bottom: 0;
-    left: 0;
-    z-index: 50;
-    display: flex;
-    align-items: center;
-    height: calc(var(--tabbar-height) + var(--safe-bottom));
-    padding: 0 max(6px, env(safe-area-inset-right, 0px)) var(--safe-bottom) max(6px, env(safe-area-inset-left, 0px));
-    background: rgba(5, 6, 8, 0.97);
-    backdrop-filter: blur(24px);
-    -webkit-backdrop-filter: blur(24px);
-    border-top: 1px solid var(--line);
-  }
-
-  /* Shortcuts split evenly around "+", which keeps it centred however many there are. */
-  .tabbar-side {
-    display: flex;
-    flex: 1 1 0;
-    min-width: 0;
+    @apply flex border-t border-t-line;
+    padding: 8px max(2px, env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) max(2px, env(safe-area-inset-left));
   }
 
   .tab {
-    position: relative;
-    display: flex;
-    flex: 1 1 0;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 4px;
-    min-width: 0;
-    height: var(--tabbar-height);
-    padding: 0;
-    color: var(--text-muted);
-    background: none;
-    font-size: 0.6875rem;
-    font-weight: 500;
-    cursor: pointer;
+    @apply flex flex-1 flex-col items-center gap-[5px] min-h-14 min-w-0 p-0 pt-[5px] cursor-pointer;
+    @apply bg-transparent text-t2 font-medium leading-[1.1] tracking-[-.025em];
+    font-size: clamp(.625rem, 3.1vw, .8125rem);
   }
 
-  /* Same mark as the sidebar's active link, turned onto the bar's top edge. */
-  .tab.is-active {
-    color: #fb923c;
+  .tab:focus-visible { @apply -outline-offset-2 rounded-sm; }
+
+  .tab-icon {
+    @apply w-13 max-w-full rounded-sm transition-transform duration-400 ease-spring;
   }
 
-  .tab.is-active::before {
-    content: "";
-    position: absolute;
-    top: -1px;
-    left: 50%;
-    width: 28px;
-    height: 2px;
-    margin-left: -14px;
-    background: #f97316;
+  .tab.is-active { @apply text-t1 font-semibold; }
+
+  .tab.is-active .tab-icon {
+    @apply bg-lilac text-dk;
+    box-shadow: 0 3px 0 var(--lilac-e);
   }
 
-  .tab .icon {
-    width: 22px;
-    height: 22px;
-  }
-
-  .tab-label {
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  /* The one filled control in the chrome: start a new transaction from anywhere. */
-  .tab-add {
-    display: grid;
-    place-items: center;
-    width: 46px;
-    height: 46px;
-    margin: 0 8px;
-    color: var(--on-primary-container);
-    background: var(--primary-container);
-    border: 1px solid rgba(255, 181, 156, 0.2);
-    border-radius: 14px;
-  }
-
-  .tab-add:active {
-    transform: scale(0.96);
-  }
-
-  .tab-add .icon {
-    width: 24px;
-    height: 24px;
-  }
-
-  .tab:focus-visible,
-  .tab-add:focus-visible {
-    outline: 2px solid var(--primary);
-    outline-offset: 2px;
-  }
-
-}
-
-/* Very narrow phones: keep "Transactions" from truncating in the tab bar. */
-@media (max-width: 340px) {
-  .tab {
-    font-size: 0.625rem;
+  .tab:active .tab-icon {
+    transform: translateY(2px);
   }
 
   .tab-add {
-    margin: 0 2px;
+    @apply grid place-items-center flex-none size-15.5 -mt-6.5 mx-1 mb-1.5 rounded-full bg-sun text-dk;
+    @apply transition-[transform,box-shadow] duration-400 ease-spring;
+    --ring: 0 0 0 6px var(--page);
+    box-shadow: 0 5px 0 var(--sun-e), var(--ring);
   }
 
-}
+  .tab-add.is-active {
+    --ring: 0 0 0 6px var(--page), 0 0 0 9px var(--sun);
+  }
 
-@media (max-width: 900px) and (prefers-reduced-motion: reduce) {
+  .tab-add:focus-visible { @apply outline-t1 outline-offset-10; }
+
   .tab-add:active {
-    transform: none;
+    transform: translateY(4px);
+    box-shadow: 0 1px 0 var(--sun-e), var(--ring);
   }
 
-  .stack-rows > tbody > tr.row-expandable > .m-value::after {
-    transition: none;
-  }
-
-  .menu-open .sidebar,
-  .menu-backdrop {
-    animation: none;
-  }
+  .tabbar .tab-add .icon { @apply size-7 stroke-[2.6]; }
 }
