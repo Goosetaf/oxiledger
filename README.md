@@ -98,6 +98,10 @@ To run for a different platform, use the `--platform platform` flag. E.g.
 dx serve --platform desktop
 ```
 
+## Styling
+
+`dx serve` and `dx build` run Tailwind CSS v4. The flake provides the standalone CLI. Edit the theme in `assets/tailwind.css`, shared component styles in `assets/components.css` and navigation in `assets/shell.css`. Use complete utility names in Rust so Tailwind can find them. Dioxus generates `assets/styling/main.css` and bundles it with the local fonts.
+
 ## Database layer
 
 The application reads and writes data through the repository traits in `src/storage`. There is one per group of data that changes together: `users`, `sessions` (with sign-ins in progress), `accounts`, `transactions` (with their journal entries), `bank_accounts` (with their connections) and `bank_transactions`. `src/storage/diesel_store` implements them with [Diesel](https://diesel.rs/) for both SQLite and PostgreSQL, and is the only code that may use Diesel.

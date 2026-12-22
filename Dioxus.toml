@@ -1,4 +1,6 @@
 [application]
+tailwind_input = "assets/tailwind.css"
+tailwind_output = "assets/styling/main.css"
 
 [web.app]
 
