@@ -267,8 +267,10 @@ div.input { @apply bg-transparent text-t3; }
 .data-table .input,
 .data-table .select { @apply px-3; }
 
+.data-table > tr > td,
 .data-table tbody td { @apply px-3.5 py-3 border-t border-t-line align-top; }
 
+.data-table > tr:hover,
 .data-table tbody tr:hover,
 .transaction-summary-row:has(input[type="checkbox"]:checked),
 .transaction-summary-row:has(input[type="checkbox"]:checked) + .transaction-detail-row { @apply bg-s2; }
@@ -445,6 +447,7 @@ div.input { @apply bg-transparent text-t3; }
   }
 
   .data-table thead th,
+  .data-table > tr > td,
   .data-table tbody td { @apply pr-2.5 pl-2.5; }
 }
 
