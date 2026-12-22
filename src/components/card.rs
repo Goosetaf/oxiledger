@@ -1,6 +1,5 @@
 use dioxus::prelude::*;
 
-/// Reusable Card component (light glass + padding + optional title)
 #[component]
 pub fn Card(title: Option<String>, class: Option<String>, children: Element) -> Element {
     let classes = class

@@ -37,7 +37,7 @@ use views::{
 };
 
 const FAVICON: Asset = asset!("/assets/favicon.ico");
-const MAIN_CSS: Asset = asset!("/assets/styling/main.css");
+const STYLING: Asset = asset!("/assets/styling", AssetOptions::folder());
 
 /// All application routes. Auth routes are full-page; authenticated routes use the Navbar layout.
 #[derive(Debug, Clone, Routable, PartialEq)]
@@ -127,14 +127,14 @@ impl Route {
 fn App() -> Element {
     rsx! {
         document::Link { rel: "icon", href: FAVICON }
-        document::Link { rel: "stylesheet", href: MAIN_CSS }
+        document::Link { rel: "stylesheet", href: "{STYLING}/main.css" }
         // Lets the bottom bar keep clear of the iPhone home indicator
         document::Meta {
             name: "viewport",
             content: "width=device-width, initial-scale=1, viewport-fit=cover",
         }
         // Colours the phone browser's toolbar to match the app
-        document::Meta { name: "theme-color", content: "#090b0e" }
+        document::Meta { name: "theme-color", content: "#1A1125" }
         Router::<Route> {}
     }
 }
