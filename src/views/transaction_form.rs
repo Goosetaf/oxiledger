@@ -131,7 +131,7 @@ impl EntryRow {
     pub fn is_incomplete(&self, minor_unit: u32) -> bool {
         let has_account = Uuid::parse_str(&self.account_id_str).is_ok();
         let has_entry = self.journal_entry(minor_unit).is_some();
-        (self.has_original_input() && (!has_account || !has_entry)) || (has_entry && !has_account)
+        (self.has_original_input() && !has_entry) || (has_entry && !has_account)
     }
 
     pub fn original_purchase(&self, booked_currency: &str) -> Result<Option<Money>, String> {
