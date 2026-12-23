@@ -208,13 +208,23 @@ struct TransactionsResponse {
 }
 
 #[derive(Deserialize)]
-enum CreditDebitIndicator {
+enum TransactionDirection {
     #[serde(rename = "DBIT")]
     Debit,
     #[serde(rename = "CRDT")]
     Credit,
     #[serde(other)]
     Other,
+}
+
+impl TransactionDirection {
+    fn apply_sign(&self, amount: Decimal) -> Decimal {
+        match self {
+            TransactionDirection::Debit => -amount.abs(),
+            TransactionDirection::Credit => amount.abs(),
+            TransactionDirection::Other => amount,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -227,7 +237,7 @@ struct EnableBankingTransaction {
     #[serde(default)]
     instructed_amount: Option<serde_json::Value>,
     #[serde(default)]
-    credit_debit_indicator: Option<CreditDebitIndicator>,
+    credit_debit_indicator: Option<TransactionDirection>,
     #[serde(default)]
     booking_date: Option<String>,
     #[serde(default)]
@@ -256,10 +266,9 @@ impl EnableBankingTransaction {
 
     fn signed_amount(&self) -> Option<Decimal> {
         let raw = Decimal::from_str(&self.transaction_amount.amount).ok()?;
-        let signed = match self.credit_debit_indicator {
-            Some(CreditDebitIndicator::Debit) => -raw.abs(),
-            Some(CreditDebitIndicator::Credit) => raw.abs(),
-            Some(CreditDebitIndicator::Other) | None => raw,
+        let signed = match &self.credit_debit_indicator {
+            Some(direction) => direction.apply_sign(raw),
+            None => raw,
         };
         Some(signed)
     }
