@@ -42,3 +42,17 @@ web     = ["dioxus/web", "dep:web-sys"]
 desktop = ["dioxus/desktop"]
 mobile  = ["dioxus/mobile"]
 server  = ["dioxus/server", "dep:diesel", "dep:diesel_migrations", "dep:pq-sys", "dep:libsqlite3-sys", "dep:async-trait", "rust_decimal/db-diesel-postgres", "dep:argon2", "dep:axum", "dep:dioxus-server", "dep:dotenvy", "dep:tower-cookies", "dep:tokio", "dep:tokio-cron-scheduler", "dep:openidconnect", "dep:reqwest", "reqwest/rustls-tls", "dep:jsonwebtoken", "dep:urlencoding"]
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
+expect_used = "warn"
+
+# These have existing violations. Remove each line once they are fixed.
+clone_on_copy = "warn"
+needless_borrows_for_generic_args = "warn"
+needless_return = "warn"
+type_complexity = "warn"
