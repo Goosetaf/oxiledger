@@ -2041,7 +2041,7 @@ async fn changing_bank_account_currency_clears_balance_and_guards_import_races()
 #[tokio::test]
 async fn transaction_draft_and_store_reject_currency_mismatches() {
     use crate::models::transaction::CreateTransactionRequest;
-    use crate::views::transaction_new::transaction_draft;
+    use crate::pages::transaction_new::transaction_draft;
 
     on_each_database(|storage| async move {
         let id = user(&storage, "carol").await;

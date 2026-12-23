@@ -1,0 +1,134 @@
+use crate::components::{
+    auth::login_redirect_notice::LoginRedirectNotice,
+    errors::{internal_error::InternalError, status::StatusPage},
+};
+use dioxus::prelude::*;
+use dioxus::CapturedError;
+use dioxus_router::ParseRouteError;
+
+fn commit_status(status: StatusCode, message: String) {
+    #[cfg(feature = "server")]
+    {
+        dioxus::prelude::dioxus_fullstack::FullstackContext::commit_http_status(
+            status,
+            Some(message),
+        );
+    }
+}
+
+fn describe_error(error: &CapturedError) -> (StatusCode, String, String, Option<String>) {
+    if error.downcast_ref::<ParseRouteError>().is_some() {
+        return (
+            StatusCode::NOT_FOUND,
+            "Page not found".to_string(),
+            "The page you requested does not exist or may have moved.".to_string(),
+            None,
+        );
+    }
+
+    let err_text = error.to_string();
+    if err_text.contains("Failed to parse route") || err_text.contains("Route did not match") {
+        return (
+            StatusCode::NOT_FOUND,
+            "Page not found".to_string(),
+            "The page you requested does not exist or may have moved.".to_string(),
+            None,
+        );
+    }
+
+    if let Some(error) = error.downcast_ref::<HttpError>() {
+        return (
+            error.status,
+            match error.status {
+                StatusCode::UNAUTHORIZED => "Please sign in".to_string(),
+                StatusCode::NOT_FOUND => "Page not found".to_string(),
+                _ => "Something went wrong".to_string(),
+            },
+            match error.status {
+                StatusCode::UNAUTHORIZED => {
+                    "Your session is missing or expired. Redirecting you to the sign-in page."
+                        .to_string()
+                }
+                StatusCode::NOT_FOUND => {
+                    "The page you requested does not exist or may have moved.".to_string()
+                }
+                _ => "The server could not complete this request.".to_string(),
+            },
+            error.message.clone(),
+        );
+    }
+
+    if let Some(ServerFnError::ServerError { code, message, .. }) = error.downcast_ref() {
+        let status = StatusCode::from_u16(*code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+
+        return (
+            status,
+            match status {
+                StatusCode::UNAUTHORIZED => "Please sign in".to_string(),
+                StatusCode::NOT_FOUND => "Record not found".to_string(),
+                _ => "Something went wrong".to_string(),
+            },
+            match status {
+                StatusCode::UNAUTHORIZED => {
+                    "Your session is missing or expired. Redirecting you to the sign-in page."
+                        .to_string()
+                }
+                StatusCode::NOT_FOUND => "The data you asked for could not be found.".to_string(),
+                _ => "The server hit an unexpected error while rendering this page.".to_string(),
+            },
+            Some(message.clone()),
+        );
+    }
+
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Something went wrong".to_string(),
+        "The server hit an unexpected error while rendering this page.".to_string(),
+        Some(error.to_string()),
+    )
+}
+
+#[component]
+pub fn AppErrorPage(errors: ErrorContext) -> Element {
+    let Some(error) = errors.error() else {
+        return rsx! {
+            div {}
+        };
+    };
+
+    let (status, title, message, detail) = describe_error(&error);
+
+    if status == StatusCode::UNAUTHORIZED {
+        return rsx! {
+            LoginRedirectNotice { title: title.clone(), message: message.clone() }
+        };
+    }
+
+    commit_status(status, message.clone());
+
+    if status == StatusCode::NOT_FOUND {
+        return rsx! {
+            crate::pages::not_found::NotFound { segments: Vec::new() }
+        };
+    }
+
+    if status == StatusCode::INTERNAL_SERVER_ERROR {
+        return rsx! {
+            InternalError { error: errors }
+        };
+    }
+
+    let eyebrow = "Request Error".to_string();
+
+    rsx! {
+        StatusPage {
+            status_code: status.as_u16(),
+            eyebrow,
+            title,
+            message,
+            primary_route: crate::Route::Dashboard {},
+            primary_label: "Back to dashboard".to_string(),
+            detail,
+        }
+    }
+}
