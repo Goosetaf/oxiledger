@@ -1,4 +1,7 @@
-use crate::{models::account::Account, models::bank_sync::BankAccountRecord};
+use crate::{
+    components::currency_datalist::CurrencyDatalist,
+    models::{account::Account, bank_sync::BankAccountRecord},
+};
 use dioxus::prelude::*;
 use uuid::Uuid;
 
@@ -34,7 +37,7 @@ async fn update_bank_account(
     {
         use crate::{
             server::auth::{extract_context, require_auth},
-            storage::bank_accounts::BankAccountDetails,
+            storage::{bank_accounts::BankAccountDetails, currencies::validate_currency_code},
         };
 
         let (storage, cookies) = extract_context().await?;
@@ -45,9 +48,15 @@ async fn update_bank_account(
             return Err(ServerFnError::new("Bank account name cannot be empty"));
         }
 
-        let trimmed_currency = currency.trim().to_uppercase();
-        if trimmed_currency.is_empty() {
-            return Err(ServerFnError::new("Currency cannot be empty"));
+        let currency_code =
+            validate_currency_code(storage.currencies.as_ref(), &currency, "Currency")
+                .await
+                .map_err(ServerFnError::new)?;
+
+        if let Some(account_id) = internal_account_id {
+            if storage.accounts.find(user_id, account_id).await?.is_none() {
+                return Err(ServerFnError::new("Ledger account not found"));
+            }
         }
 
         let details = BankAccountDetails {
@@ -57,7 +66,7 @@ async fn update_bank_account(
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .map(str::to_string),
-            currency: trimmed_currency,
+            currency: currency_code,
             internal_account_id,
         };
 
@@ -209,11 +218,13 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
                                     id: "bank-account-currency",
                                     class: "input",
                                     r#type: "text",
+                                    list: "bank-account-currency-options",
                                     maxlength: 3,
                                     value: currency,
                                     oninput: move |e| currency.set(e.value().to_uppercase()),
                                     required: true,
                                 }
+                                CurrencyDatalist { id: "bank-account-currency-options" }
                             }
                         }
 

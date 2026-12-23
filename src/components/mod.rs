@@ -2,4 +2,5 @@
 
 pub mod button;
 pub mod card;
+pub mod currency_datalist;
 pub mod nav;

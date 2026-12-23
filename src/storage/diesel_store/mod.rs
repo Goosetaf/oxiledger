@@ -4,6 +4,7 @@ mod accounts;
 mod bank_accounts;
 mod bank_transactions;
 mod connection;
+mod currencies;
 mod migrations;
 mod schema;
 mod sessions;
@@ -35,8 +36,10 @@ pub async fn connect(database_url: &str) -> StorageResult<Storage> {
         .map_err(|err| StorageError::Other(format!("Database task failed: {err}")))??;
 
     db.run(migrations::run).await?;
+    db.run(currencies::sync_iso_catalog).await?;
 
     Ok(Storage {
+        currencies: Arc::new(currencies::CurrencyStore::new(db.clone())),
         users: Arc::new(users::UserStore::new(db.clone())),
         sessions: Arc::new(sessions::SessionStore::new(db.clone())),
         accounts: Arc::new(accounts::AccountStore::new(db.clone())),

@@ -1,0 +1,485 @@
+use chrono::NaiveDate;
+use rust_decimal::{Decimal, RoundingStrategy};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Money {
+    pub amount: i64,
+    pub currency: String,
+}
+
+impl Money {
+    pub fn new(amount: i64, currency: impl Into<String>) -> Self {
+        Self {
+            amount,
+            currency: currency.into(),
+        }
+    }
+
+    pub fn zero(currency: impl Into<String>) -> Self {
+        Self::new(0, currency)
+    }
+
+    pub fn minor_unit(&self) -> u32 {
+        minor_unit_for(&self.currency)
+    }
+
+    pub fn abs(&self) -> Self {
+        Self::new(self.amount.saturating_abs(), self.currency.clone())
+    }
+
+    pub fn checked_add(&self, other: &Self) -> Option<Self> {
+        if self.currency != other.currency {
+            return None;
+        }
+        Some(Self::new(
+            self.amount.checked_add(other.amount)?,
+            self.currency.clone(),
+        ))
+    }
+
+    pub fn checked_sub(&self, other: &Self) -> Option<Self> {
+        if self.currency != other.currency {
+            return None;
+        }
+        Some(Self::new(
+            self.amount.checked_sub(other.amount)?,
+            self.currency.clone(),
+        ))
+    }
+
+    pub fn parse(input: &str, currency: impl Into<String>) -> Result<Self, String> {
+        let currency = currency.into();
+        let amount = parse_minor(input, minor_unit_for(&currency))?;
+        Ok(Self { amount, currency })
+    }
+
+    pub fn from_decimal(amount: Decimal, currency: impl Into<String>) -> Result<Self, String> {
+        let currency = currency.into();
+        let minor = decimal_to_minor(amount, minor_unit_for(&currency))?;
+        Ok(Self::new(minor, currency))
+    }
+
+    pub fn format_amount(&self) -> String {
+        format_minor(self.amount, self.minor_unit())
+    }
+
+    pub fn implied_rate_to(&self, original: &Money) -> Option<String> {
+        format_implied_rate(self, original)
+    }
+
+    pub fn format_receipt(&self, prefix: &str, original: &Money) -> String {
+        match self.implied_rate_to(original) {
+            Some(rate) => format!("{prefix} {original} ({rate})"),
+            None => format!("{prefix} {original}"),
+        }
+    }
+}
+
+impl std::fmt::Display for Money {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.format_amount(), self.currency)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, strum::EnumString)]
+#[strum(serialize_all = "lowercase")]
+pub enum CurrencyKind {
+    Iso,
+    Custom,
+}
+
+impl CurrencyKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CurrencyKind::Iso => "iso",
+            CurrencyKind::Custom => "custom",
+        }
+    }
+}
+
+impl std::fmt::Display for CurrencyKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Currency {
+    pub code: String,
+    pub numeric_code: Option<i16>,
+    pub name: String,
+    pub minor_unit: i16,
+    pub symbol: Option<String>,
+    pub kind: CurrencyKind,
+    pub withdrawn_on: Option<NaiveDate>,
+    pub is_active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LedgerCurrencySettings {
+    pub currency: String,
+    pub locked: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IsoCurrencyDef {
+    pub code: &'static str,
+    pub numeric_code: i16,
+    pub name: &'static str,
+    pub minor_unit: i16,
+    pub symbol: Option<&'static str>,
+}
+
+const fn iso(
+    code: &'static str,
+    numeric_code: i16,
+    name: &'static str,
+    minor_unit: i16,
+    symbol: Option<&'static str>,
+) -> IsoCurrencyDef {
+    IsoCurrencyDef {
+        code,
+        numeric_code,
+        name,
+        minor_unit,
+        symbol,
+    }
+}
+
+const ISO_CURRENCIES: &[IsoCurrencyDef] = &[
+    iso("AED", 784, "UAE Dirham", 2, Some("د.إ")),
+    iso("AFN", 971, "Afghani", 2, Some("؋")),
+    iso("ALL", 8, "Lek", 2, Some("L")),
+    iso("AMD", 51, "Armenian Dram", 2, Some("֏")),
+    iso("AOA", 973, "Kwanza", 2, Some("Kz")),
+    iso("ARS", 32, "Argentine Peso", 2, Some("$")),
+    iso("AUD", 36, "Australian Dollar", 2, Some("A$")),
+    iso("AWG", 533, "Aruban Florin", 2, Some("ƒ")),
+    iso("AZN", 944, "Azerbaijan Manat", 2, Some("₼")),
+    iso("BAM", 977, "Convertible Mark", 2, Some("KM")),
+    iso("BBD", 52, "Barbados Dollar", 2, Some("$")),
+    iso("BDT", 50, "Taka", 2, Some("৳")),
+    iso("BGN", 975, "Bulgarian Lev", 2, Some("лв")),
+    iso("BHD", 48, "Bahraini Dinar", 3, Some(".د.ب")),
+    iso("BIF", 108, "Burundi Franc", 0, Some("Fr")),
+    iso("BMD", 60, "Bermudian Dollar", 2, Some("$")),
+    iso("BND", 96, "Brunei Dollar", 2, Some("$")),
+    iso("BOB", 68, "Boliviano", 2, Some("Bs.")),
+    iso("BRL", 986, "Brazilian Real", 2, Some("R$")),
+    iso("BSD", 44, "Bahamian Dollar", 2, Some("$")),
+    iso("BTN", 64, "Ngultrum", 2, Some("Nu.")),
+    iso("BWP", 72, "Pula", 2, Some("P")),
+    iso("BYN", 933, "Belarusian Ruble", 2, Some("Br")),
+    iso("BZD", 84, "Belize Dollar", 2, Some("BZ$")),
+    iso("CAD", 124, "Canadian Dollar", 2, Some("CA$")),
+    iso("CDF", 976, "Congolese Franc", 2, Some("FC")),
+    iso("CHF", 756, "Swiss Franc", 2, Some("CHF")),
+    iso("CLF", 990, "Unidad de Fomento", 4, None),
+    iso("CLP", 152, "Chilean Peso", 0, Some("$")),
+    iso("CNY", 156, "Yuan Renminbi", 2, Some("¥")),
+    iso("COP", 170, "Colombian Peso", 2, Some("$")),
+    iso("CRC", 188, "Costa Rican Colon", 2, Some("₡")),
+    iso("CUP", 192, "Cuban Peso", 2, Some("$")),
+    iso("CVE", 132, "Cabo Verde Escudo", 2, Some("$")),
+    iso("CZK", 203, "Czech Koruna", 2, Some("Kč")),
+    iso("DJF", 262, "Djibouti Franc", 0, Some("Fdj")),
+    iso("DKK", 208, "Danish Krone", 2, Some("kr")),
+    iso("DOP", 214, "Dominican Peso", 2, Some("RD$")),
+    iso("DZD", 12, "Algerian Dinar", 2, Some("د.ج")),
+    iso("EGP", 818, "Egyptian Pound", 2, Some("£")),
+    iso("ERN", 232, "Nakfa", 2, Some("Nfk")),
+    iso("ETB", 230, "Ethiopian Birr", 2, Some("Br")),
+    iso("EUR", 978, "Euro", 2, Some("€")),
+    iso("FJD", 242, "Fiji Dollar", 2, Some("$")),
+    iso("FKP", 238, "Falkland Islands Pound", 2, Some("£")),
+    iso("GBP", 826, "Pound Sterling", 2, Some("£")),
+    iso("GEL", 981, "Lari", 2, Some("₾")),
+    iso("GHS", 936, "Ghana Cedi", 2, Some("₵")),
+    iso("GIP", 292, "Gibraltar Pound", 2, Some("£")),
+    iso("GMD", 270, "Dalasi", 2, Some("D")),
+    iso("GNF", 324, "Guinean Franc", 0, Some("FG")),
+    iso("GTQ", 320, "Quetzal", 2, Some("Q")),
+    iso("GYD", 328, "Guyana Dollar", 2, Some("$")),
+    iso("HKD", 344, "Hong Kong Dollar", 2, Some("HK$")),
+    iso("HNL", 340, "Lempira", 2, Some("L")),
+    iso("HTG", 332, "Gourde", 2, Some("G")),
+    iso("HUF", 348, "Forint", 2, Some("Ft")),
+    iso("IDR", 360, "Rupiah", 2, Some("Rp")),
+    iso("ILS", 376, "New Israeli Sheqel", 2, Some("₪")),
+    iso("INR", 356, "Indian Rupee", 2, Some("₹")),
+    iso("IQD", 368, "Iraqi Dinar", 3, Some("ع.د")),
+    iso("IRR", 364, "Iranian Rial", 2, Some("﷼")),
+    iso("ISK", 352, "Iceland Krona", 0, Some("kr")),
+    iso("JMD", 388, "Jamaican Dollar", 2, Some("J$")),
+    iso("JOD", 400, "Jordanian Dinar", 3, Some("JD")),
+    iso("JPY", 392, "Yen", 0, Some("¥")),
+    iso("KES", 404, "Kenyan Shilling", 2, Some("KSh")),
+    iso("KGS", 417, "Som", 2, Some("с")),
+    iso("KHR", 116, "Riel", 2, Some("៛")),
+    iso("KMF", 174, "Comorian Franc", 0, Some("CF")),
+    iso("KPW", 408, "North Korean Won", 2, Some("₩")),
+    iso("KRW", 410, "Won", 0, Some("₩")),
+    iso("KWD", 414, "Kuwaiti Dinar", 3, Some("KD")),
+    iso("KYD", 136, "Cayman Islands Dollar", 2, Some("$")),
+    iso("KZT", 398, "Tenge", 2, Some("₸")),
+    iso("LAK", 418, "Lao Kip", 2, Some("₭")),
+    iso("LBP", 422, "Lebanese Pound", 2, Some("£")),
+    iso("LKR", 144, "Sri Lanka Rupee", 2, Some("Rs")),
+    iso("LRD", 430, "Liberian Dollar", 2, Some("$")),
+    iso("LSL", 426, "Loti", 2, Some("L")),
+    iso("LYD", 434, "Libyan Dinar", 3, Some("LD")),
+    iso("MAD", 504, "Moroccan Dirham", 2, Some("MAD")),
+    iso("MDL", 498, "Moldovan Leu", 2, Some("L")),
+    iso("MGA", 969, "Malagasy Ariary", 2, Some("Ar")),
+    iso("MKD", 807, "Denar", 2, Some("ден")),
+    iso("MMK", 104, "Kyat", 2, Some("K")),
+    iso("MNT", 496, "Tugrik", 2, Some("₮")),
+    iso("MOP", 446, "Pataca", 2, Some("MOP$")),
+    iso("MRU", 929, "Ouguiya", 2, Some("UM")),
+    iso("MUR", 480, "Mauritius Rupee", 2, Some("Rs")),
+    iso("MVR", 462, "Rufiyaa", 2, Some("Rf")),
+    iso("MWK", 454, "Malawi Kwacha", 2, Some("MK")),
+    iso("MXN", 484, "Mexican Peso", 2, Some("MX$")),
+    iso("MYR", 458, "Malaysian Ringgit", 2, Some("RM")),
+    iso("MZN", 943, "Mozambique Metical", 2, Some("MT")),
+    iso("NAD", 516, "Namibia Dollar", 2, Some("$")),
+    iso("NGN", 566, "Naira", 2, Some("₦")),
+    iso("NIO", 558, "Cordoba Oro", 2, Some("C$")),
+    iso("NOK", 578, "Norwegian Krone", 2, Some("kr")),
+    iso("NPR", 524, "Nepalese Rupee", 2, Some("Rs")),
+    iso("NZD", 554, "New Zealand Dollar", 2, Some("NZ$")),
+    iso("OMR", 512, "Rial Omani", 3, Some("﷼")),
+    iso("PAB", 590, "Balboa", 2, Some("B/.")),
+    iso("PEN", 604, "Sol", 2, Some("S/")),
+    iso("PGK", 598, "Kina", 2, Some("K")),
+    iso("PHP", 608, "Philippine Peso", 2, Some("₱")),
+    iso("PKR", 586, "Pakistan Rupee", 2, Some("Rs")),
+    iso("PLN", 985, "Zloty", 2, Some("zł")),
+    iso("PYG", 600, "Guarani", 0, Some("₲")),
+    iso("QAR", 634, "Qatari Rial", 2, Some("﷼")),
+    iso("RON", 946, "Romanian Leu", 2, Some("lei")),
+    iso("RSD", 941, "Serbian Dinar", 2, Some("din")),
+    iso("RUB", 643, "Russian Ruble", 2, Some("₽")),
+    iso("RWF", 646, "Rwanda Franc", 0, Some("FRw")),
+    iso("SAR", 682, "Saudi Riyal", 2, Some("﷼")),
+    iso("SBD", 90, "Solomon Islands Dollar", 2, Some("$")),
+    iso("SCR", 690, "Seychelles Rupee", 2, Some("Rs")),
+    iso("SDG", 938, "Sudanese Pound", 2, Some("SDG")),
+    iso("SEK", 752, "Swedish Krona", 2, Some("kr")),
+    iso("SGD", 702, "Singapore Dollar", 2, Some("S$")),
+    iso("SHP", 654, "Saint Helena Pound", 2, Some("£")),
+    iso("SLE", 925, "Leone", 2, Some("Le")),
+    iso("SOS", 706, "Somali Shilling", 2, Some("Sh")),
+    iso("SRD", 968, "Surinam Dollar", 2, Some("$")),
+    iso("SSP", 728, "South Sudanese Pound", 2, Some("£")),
+    iso("STN", 930, "Dobra", 2, Some("Db")),
+    iso("SVC", 222, "El Salvador Colon", 2, Some("₡")),
+    iso("SYP", 760, "Syrian Pound", 2, Some("£")),
+    iso("SZL", 748, "Lilangeni", 2, Some("E")),
+    iso("THB", 764, "Baht", 2, Some("฿")),
+    iso("TJS", 972, "Somoni", 2, Some("SM")),
+    iso("TMT", 934, "Turkmenistan New Manat", 2, Some("T")),
+    iso("TND", 788, "Tunisian Dinar", 3, Some("DT")),
+    iso("TOP", 776, "Pa'anga", 2, Some("T$")),
+    iso("TRY", 949, "Turkish Lira", 2, Some("₺")),
+    iso("TTD", 780, "Trinidad and Tobago Dollar", 2, Some("TT$")),
+    iso("TWD", 901, "New Taiwan Dollar", 2, Some("NT$")),
+    iso("TZS", 834, "Tanzanian Shilling", 2, Some("TSh")),
+    iso("UAH", 980, "Hryvnia", 2, Some("₴")),
+    iso("UGX", 800, "Uganda Shilling", 0, Some("USh")),
+    iso("USD", 840, "US Dollar", 2, Some("$")),
+    iso("UYU", 858, "Peso Uruguayo", 2, Some("$U")),
+    iso("UZS", 860, "Uzbekistan Sum", 2, Some("so'm")),
+    iso("VED", 926, "Bolivar Soberano", 2, Some("Bs.D")),
+    iso("VES", 928, "Bolivar Soberano", 2, Some("Bs.S")),
+    iso("VND", 704, "Dong", 0, Some("₫")),
+    iso("VUV", 548, "Vatu", 0, Some("VT")),
+    iso("WST", 882, "Tala", 2, Some("WS$")),
+    iso("XAF", 950, "CFA Franc BEAC", 0, Some("FCFA")),
+    iso("XCD", 951, "East Caribbean Dollar", 2, Some("EC$")),
+    iso("XCG", 532, "Caribbean Guilder", 2, Some("Cg")),
+    iso("XOF", 952, "CFA Franc BCEAO", 0, Some("CFA")),
+    iso("XPF", 953, "CFP Franc", 0, Some("₣")),
+    iso("YER", 886, "Yemeni Rial", 2, Some("﷼")),
+    iso("ZAR", 710, "Rand", 2, Some("R")),
+    iso("ZMW", 967, "Zambian Kwacha", 2, Some("ZK")),
+    iso("ZWG", 924, "Zimbabwe Gold", 2, Some("ZiG")),
+];
+
+pub const DEFAULT_CURRENCY: &str = "EUR";
+
+pub fn iso_currencies() -> &'static [IsoCurrencyDef] {
+    ISO_CURRENCIES
+}
+
+pub fn find_iso_currency(code: &str) -> Option<&'static IsoCurrencyDef> {
+    let normalized = normalize_currency_code(code)?;
+    ISO_CURRENCIES
+        .binary_search_by_key(&normalized.as_str(), |c| c.code)
+        .ok()
+        .map(|idx| &ISO_CURRENCIES[idx])
+}
+
+pub fn normalize_currency_code(code: &str) -> Option<String> {
+    let trimmed = code.trim();
+    if trimmed.len() != 3 || !trimmed.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+    Some(trimmed.to_ascii_uppercase())
+}
+
+pub fn minor_unit_for(code: &str) -> u32 {
+    find_iso_currency(code)
+        .map(|c| c.minor_unit as u32)
+        .unwrap_or(2)
+}
+
+fn checked_mantissa_i64(mantissa: i128) -> Result<i64, String> {
+    let minor = i64::try_from(mantissa).map_err(|_| "Amount out of range".to_string())?;
+    if minor == i64::MIN {
+        return Err("Amount out of range".to_string());
+    }
+    Ok(minor)
+}
+
+pub fn decimal_to_minor(amount: Decimal, minor_unit: u32) -> Result<i64, String> {
+    let mut scaled =
+        amount.round_dp_with_strategy(minor_unit, RoundingStrategy::MidpointAwayFromZero);
+    scaled.rescale(minor_unit);
+    checked_mantissa_i64(scaled.mantissa())
+}
+
+pub fn decimal_to_minor_exact(amount: Decimal, minor_unit: u32) -> Result<i64, String> {
+    let normalized = amount.normalize();
+    if normalized.scale() > minor_unit {
+        return Err(format!(
+            "Amount has more than {minor_unit} decimal place(s)"
+        ));
+    }
+    let mut scaled = normalized;
+    scaled.rescale(minor_unit);
+    checked_mantissa_i64(scaled.mantissa())
+}
+
+pub fn parse_minor(input: &str, minor_unit: u32) -> Result<i64, String> {
+    let trimmed = input.trim();
+    let decimal = Decimal::from_str_exact(trimmed).map_err(|_| "Invalid amount".to_string())?;
+    decimal_to_minor_exact(decimal, minor_unit)
+}
+
+pub fn format_minor(minor: i64, minor_unit: u32) -> String {
+    let decimal = Decimal::new(minor, minor_unit);
+    format!("{decimal:.prec$}", prec = minor_unit as usize)
+}
+
+pub fn format_implied_rate(booked: &Money, original: &Money) -> Option<String> {
+    if booked.amount == 0 || original.amount == 0 {
+        return None;
+    }
+    let booked_dec = Decimal::new(booked.amount, booked.minor_unit()).abs();
+    let original_dec = Decimal::new(original.amount, original.minor_unit()).abs();
+    let raw_rate = booked_dec.checked_div(original_dec)?;
+    let precision = if raw_rate >= Decimal::new(1, 2) {
+        4
+    } else if raw_rate >= Decimal::new(1, 4) {
+        6
+    } else {
+        8
+    };
+    let rate = raw_rate
+        .round_dp_with_strategy(precision, RoundingStrategy::MidpointAwayFromZero)
+        .normalize();
+    if rate.is_zero() {
+        return None;
+    }
+    Some(format!("{rate} {}/{}", booked.currency, original.currency))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn iso_catalog_is_sorted_unique_and_valid() {
+        let mut prev: Option<&str> = None;
+        for currency in ISO_CURRENCIES {
+            assert_eq!(currency.code.len(), 3);
+            assert!(currency.code.bytes().all(|b| b.is_ascii_uppercase()));
+            assert!((0..=8).contains(&currency.minor_unit));
+            if let Some(prev_code) = prev {
+                assert!(
+                    prev_code < currency.code,
+                    "ISO_CURRENCIES must be strictly sorted: {prev_code} >= {}",
+                    currency.code
+                );
+            }
+            prev = Some(currency.code);
+        }
+        assert_eq!(find_iso_currency("eur").unwrap().minor_unit, 2);
+        assert_eq!(find_iso_currency("SEK").unwrap().minor_unit, 2);
+        assert_eq!(find_iso_currency("jpy").unwrap().minor_unit, 0);
+        assert_eq!(find_iso_currency("kwd").unwrap().minor_unit, 3);
+        assert_eq!(find_iso_currency("clf").unwrap().minor_unit, 4);
+    }
+
+    #[test]
+    fn minor_unit_conversions_and_formatting_are_exact() {
+        assert_eq!(parse_minor("12.34", 2).unwrap(), 1234);
+        assert_eq!(parse_minor("-0.5", 2).unwrap(), -50);
+        assert_eq!(parse_minor("1000", 0).unwrap(), 1000);
+        assert_eq!(parse_minor("0.01", 2).unwrap(), 1);
+        assert!(parse_minor("0.009999999999999999999999999999", 2).is_err());
+        assert!(parse_minor("10.5", 0).is_err());
+        assert!(parse_minor("12.345", 2).is_err());
+        assert_eq!(parse_minor("1.234", 3).unwrap(), 1234);
+        assert!(decimal_to_minor(Decimal::from(i64::MIN), 0).is_err());
+
+        assert_eq!(format_minor(1234, 2), "12.34");
+        assert_eq!(format_minor(-50, 2), "-0.50");
+        assert_eq!(format_minor(1000, 0), "1000");
+        assert_eq!(Money::new(57500, "SEK").to_string(), "575.00 SEK");
+        assert_eq!(Money::new(1500, "JPY").to_string(), "1500 JPY");
+        assert_eq!(
+            Money::new(100, "EUR").checked_add(&Money::new(50, "EUR")),
+            Some(Money::new(150, "EUR"))
+        );
+        assert_eq!(
+            Money::new(100, "EUR").checked_add(&Money::new(50, "SEK")),
+            None
+        );
+        assert_eq!(
+            Money::new(i64::MAX, "EUR").checked_add(&Money::new(1, "EUR")),
+            None
+        );
+    }
+
+    #[test]
+    fn implied_rate_formats_cleanly() {
+        assert_eq!(
+            Money::new(57500, "SEK")
+                .implied_rate_to(&Money::new(5000, "EUR"))
+                .as_deref(),
+            Some("11.5 SEK/EUR")
+        );
+        assert_eq!(
+            Money::new(-57500, "SEK")
+                .implied_rate_to(&Money::new(-5000, "EUR"))
+                .as_deref(),
+            Some("11.5 SEK/EUR")
+        );
+        assert_eq!(
+            Money::new(185, "EUR")
+                .implied_rate_to(&Money::new(50000, "VND"))
+                .as_deref(),
+            Some("0.000037 EUR/VND")
+        );
+        assert!(Money::new(i64::MIN, "EUR")
+            .implied_rate_to(&Money::new(i64::MIN, "USD"))
+            .is_some());
+        assert_eq!(
+            Money::new(0, "SEK").implied_rate_to(&Money::new(5000, "EUR")),
+            None
+        );
+    }
+}

@@ -106,6 +106,7 @@ pub fn EditTransaction(id: Uuid) -> Element {
         }
     };
 
+    let form_currency = transaction.currency.clone();
     let txn_date = use_signal(|| transaction.date.format("%Y-%m-%d").to_string());
     let txn_desc = use_signal(|| transaction.description.clone());
     let txn_ref = use_signal(|| transaction.reference.clone().unwrap_or_default());
@@ -124,14 +125,23 @@ pub fn EditTransaction(id: Uuid) -> Element {
         list_pending_bank_transaction_prefills(date.to_string()).await
     });
 
+    let currency_for_submit = form_currency.clone();
     let handle_submit = move |e: Event<FormData>| {
         e.prevent_default();
         let nav = nav.clone();
+        let currency_for_submit = currency_for_submit.clone();
         async move {
             submitting.set(true);
             form_error.set(None);
 
-            let entries = entry_rows_to_inputs(&entry_rows());
+            let entries = match entry_rows_to_inputs(&entry_rows(), &currency_for_submit) {
+                Ok(entries) => entries,
+                Err(err) => {
+                    form_error.set(Some(err));
+                    submitting.set(false);
+                    return;
+                }
+            };
 
             let date = chrono::NaiveDate::parse_from_str(&txn_date(), "%Y-%m-%d")
                 .unwrap_or(transaction.date);
@@ -165,6 +175,7 @@ pub fn EditTransaction(id: Uuid) -> Element {
                 .to_string(),
             submit_label: "Save changes".to_string(),
             submitting_label: "Saving changes...".to_string(),
+            currency: form_currency,
             accounts,
             pending_bank_txns: pending_bank_txns_resource,
             txn_date,
