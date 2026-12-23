@@ -5,7 +5,7 @@ use crate::{
         account::Account,
         transaction::{CreateTransactionRequest, Transaction},
     },
-    pages::transaction_new::{entry_rows_to_inputs, list_pending_bank_transaction_prefills},
+    pages::transactions::new::{entry_rows_to_inputs, list_pending_bank_transaction_prefills},
 };
 use dioxus::prelude::*;
 use uuid::Uuid;
@@ -54,7 +54,7 @@ async fn update_transaction(id: Uuid, req: CreateTransactionRequest) -> Result<(
     #[cfg(feature = "server")]
     {
         use crate::{
-            pages::transaction_new::{transaction_draft, transaction_save_error},
+            pages::transactions::new::{transaction_draft, transaction_save_error},
             server::auth::{extract_context, require_auth},
         };
 

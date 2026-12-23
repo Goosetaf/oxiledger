@@ -2,7 +2,7 @@ use crate::{
     components::ui::{Notice, Page},
     models::user::CurrentUser,
     navigation::Destination,
-    pages::login_redirect::LoginRedirect,
+    pages::auth::login_redirect::LoginRedirect,
     preferences::use_preferences_provider,
     Route,
 };

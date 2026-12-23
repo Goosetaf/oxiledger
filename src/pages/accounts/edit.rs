@@ -31,7 +31,7 @@ async fn update_account(id: Uuid, req: CreateAccountRequest) -> Result<(), Serve
     #[cfg(feature = "server")]
     {
         use crate::{
-            pages::account_new::{account_draft, account_save_error},
+            pages::accounts::new::{account_draft, account_save_error},
             server::auth::{extract_context, require_auth},
         };
 

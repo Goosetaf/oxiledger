@@ -73,7 +73,7 @@ async fn setup_action(req: RegisterRequest) -> Result<(), ServerFnError> {
 
 #[component]
 pub fn Setup() -> Element {
-    let options_future = use_server_future(crate::pages::login::get_auth_options)?;
+    let options_future = use_server_future(super::login::get_auth_options)?;
 
     let AuthOptions {
         providers,

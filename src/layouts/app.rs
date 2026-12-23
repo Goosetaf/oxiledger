@@ -1,6 +1,6 @@
 use crate::{
     components::ui::{Notice, Page},
-    pages::error::AppErrorPage,
+    pages::errors::app::AppErrorPage,
     Route,
 };
 use dioxus::prelude::*;

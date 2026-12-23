@@ -16,14 +16,22 @@ mod storage;
 
 use layouts::{app::AppFrame, auth::AuthLayout, signed_in::SignedInLayout};
 use pages::{
-    account_edit::EditAccount, account_new::NewAccount, accounts::Accounts,
-    bank_account_detail::BankAccountDetail, bank_account_edit::BankAccountEdit,
-    bank_account_map::BankAccountMap, bank_account_new::NewBankAccount,
-    bank_accounts::BankAccounts, bank_connect::BankConnect, customize::Customize,
-    dashboard::Dashboard, login::Login, not_found::NotFound, oidc_callback::OidcCallback,
-    oidc_login::OidcLogin, register::Register, setup::Setup, transaction_edit::EditTransaction,
-    transaction_from_bank::NewTransactionFromBank, transaction_new::NewTransaction,
-    transactions::Transactions,
+    accounts::{edit::EditAccount, list::Accounts, new::NewAccount},
+    auth::{
+        login::Login, oidc_callback::OidcCallback, oidc_login::OidcLogin, register::Register,
+        setup::Setup,
+    },
+    bank_accounts::{
+        connect::BankConnect, detail::BankAccountDetail, edit::BankAccountEdit, list::BankAccounts,
+        map::BankAccountMap, new::NewBankAccount,
+    },
+    customize::Customize,
+    dashboard::Dashboard,
+    errors::not_found::NotFound,
+    transactions::{
+        edit::EditTransaction, from_bank::NewTransactionFromBank, list::Transactions,
+        new::NewTransaction,
+    },
 };
 
 const FAVICON: Asset = asset!("/assets/favicon.ico");
@@ -165,7 +173,7 @@ fn server_main() {
             )
             .route(
                 "/bank-sync/callback",
-                axum::routing::get(pages::bank_connect::callback::handle_callback),
+                axum::routing::get(pages::bank_accounts::connect::callback::handle_callback),
             )
             .layer(CookieManagerLayer::new())
             .layer(Extension(oidc_config))

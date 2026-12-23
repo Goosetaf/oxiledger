@@ -398,13 +398,8 @@ fn ManualBankAccountForm() -> Element {
         let name = name();
         let currency = currency();
         spawn(async move {
-            match crate::pages::bank_account_new::create_manual_bank_account(
-                name,
-                iban,
-                currency,
-                internal_account_id,
-            )
-            .await
+            match super::new::create_manual_bank_account(name, iban, currency, internal_account_id)
+                .await
             {
                 Ok(_) => {
                     let _ = nav.push(crate::Route::BankAccounts {});

@@ -1,8 +1,9 @@
+use super::login::get_auth_options;
 use crate::components::{
     auth::panel::AuthPanel,
     ui::{button, ButtonLink, Heading, Notice},
 };
-use crate::{models::user::AuthOptions, pages::login::get_auth_options};
+use crate::models::user::AuthOptions;
 use dioxus::prelude::*;
 
 /// The OIDC login selection page.

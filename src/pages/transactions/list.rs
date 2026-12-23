@@ -1,3 +1,4 @@
+use super::list_accounts_for_txn;
 use crate::components::ui::{
     button, table, Button, ButtonLink, Cell, Column, EmptyState, Metric, Metrics, Notice, Page,
     PageHeader, Row, Table, Tone,
@@ -6,7 +7,6 @@ use dioxus::prelude::*;
 use uuid::Uuid;
 
 use crate::models::{
-    account::Account,
     currency::Money,
     transaction::{EntryType, JournalEntry, Transaction},
 };
@@ -21,22 +21,6 @@ async fn list_transactions() -> Result<Vec<Transaction>, ServerFnError> {
         let user_id = require_auth(&storage, &cookies).await?;
 
         return Ok(storage.transactions.list(user_id).await?);
-    }
-
-    #[allow(unreachable_code)]
-    Ok(vec![])
-}
-
-#[get("/api/transactions/accounts")]
-pub async fn list_accounts_for_txn() -> Result<Vec<Account>, ServerFnError> {
-    #[cfg(feature = "server")]
-    {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
-
-        return Ok(storage.accounts.list_active(user_id).await?);
     }
 
     #[allow(unreachable_code)]

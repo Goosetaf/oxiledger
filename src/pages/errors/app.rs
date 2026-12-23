@@ -1,4 +1,5 @@
-use super::{login_redirect::LoginRedirect, not_found::NotFound};
+use super::not_found::NotFound;
+use crate::pages::auth::login_redirect::LoginRedirect;
 use crate::{
     components::ui::{button, ButtonLink, Notice, Page, PageTitle, Tone},
     layouts::status::StatusLayout,

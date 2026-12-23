@@ -239,7 +239,7 @@ pub async fn sync_bank_account_detail(
     force: Option<bool>,
 ) -> Result<SyncResult, ServerFnError> {
     // Delegate to the same logic used by the list page.
-    crate::pages::bank_accounts::sync_bank_account(id, force).await
+    super::list::sync_bank_account(id, force).await
 }
 
 #[post("/api/bank-accounts/:id/disconnect")]

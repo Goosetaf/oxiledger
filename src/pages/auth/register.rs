@@ -75,7 +75,7 @@ async fn register_action(req: RegisterRequest) -> Result<(), ServerFnError> {
 #[component]
 pub fn Register() -> Element {
     // Check whether registration and password login are enabled before rendering the form.
-    let options_future = use_server_future(crate::pages::login::get_auth_options)?;
+    let options_future = use_server_future(super::login::get_auth_options)?;
 
     let AuthOptions {
         password_login: password_enabled,

@@ -56,6 +56,6 @@ pub async fn create_manual_bank_account(
 #[component]
 pub fn NewBankAccount() -> Element {
     rsx! {
-        crate::pages::bank_connect::BankConnect { source_id: None }
+        super::connect::BankConnect { source_id: None }
     }
 }

@@ -2,12 +2,12 @@ use crate::components::ui::{button, Button, Notice, Page, Tone};
 use crate::{
     components::transactions::form::{EntryRow, TransactionForm},
     models::transaction::CreateTransactionRequest,
-    pages::{
-        transaction_new::{
+    pages::transactions::{
+        list_accounts_for_txn,
+        new::{
             create_transaction, entry_rows_to_inputs, get_bank_transaction_prefill,
             get_ledger_currency, pending_bank_transactions_for_date, suggest_transfer_matches,
         },
-        transactions::list_accounts_for_txn,
     },
 };
 use dioxus::prelude::*;
