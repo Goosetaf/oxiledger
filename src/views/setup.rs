@@ -1,5 +1,5 @@
 use crate::components::{
-    button::{Action, Button},
+    button::{self, Button, ButtonLink},
     card::AuthPanel,
     form::{CONTROL, FIELD, LABEL},
     layout::{Notice, Tone, HEADING},
@@ -152,9 +152,10 @@ pub fn Setup() -> Element {
             if !providers.is_empty() {
                 div { class: "flex flex-col gap-4",
                     for provider in &providers {
-                        a {
-                            href: format!("/auth/oidc/{}/start", provider.id),
-                            class: format!("{} w-full", Action::Secondary.regular()),
+                        ButtonLink {
+                            to: NavigationTarget::External(format!("/auth/oidc/{}/start", provider.id)),
+                            kind: button::Kind::Secondary,
+                            class: "w-full",
                             "Continue with {provider.name}"
                         }
                     }
@@ -224,7 +225,7 @@ pub fn Setup() -> Element {
                     }
 
                     Button {
-                        class: format!("{} w-full", Action::Primary.regular()),
+                        class: "w-full",
                         r#type: "submit",
                         disabled: submitting(),
                         if submitting() {

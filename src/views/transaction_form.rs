@@ -1,5 +1,5 @@
 use crate::components::{
-    button::{Action, Button},
+    button::{self, Button},
     card::PANEL,
     form::{CONTROL, FIELD, LABEL},
     layout::{Notice, Tone, HEADER, PAGE, TITLE},
@@ -215,10 +215,10 @@ pub fn TransactionForm(
         @max-editor:before:block @max-editor:before:mb-1.5 @max-editor:before:text-t3 \
         @max-editor:before:text-xs @max-editor:before:font-medium @max-editor:before:content-[attr(data-label)]";
 
-    let submit_button_class = if is_balanced() {
-        Action::Primary.regular()
+    let submit_kind = if is_balanced() {
+        button::Kind::Primary
     } else {
-        Action::Secondary.regular()
+        button::Kind::Secondary
     };
 
     let button_label = if submitting() {
@@ -303,8 +303,9 @@ pub fn TransactionForm(
                             }
 
                             Button {
-                                r#type: "button",
-                                class: format!("{} @max-editor:order-1", Action::Secondary.small()),
+                                kind: button::Kind::Secondary,
+                                size: button::Size::Small,
+                                class: "@max-editor:order-1",
                                 onclick: handle_add_row,
                                 "+ Add line"
                             }
@@ -491,8 +492,8 @@ pub fn TransactionForm(
 
                                         td { class: "@editor:border-t @editor:border-line @editor:p-3 @editor:align-top @max-editor:col-span-full @max-editor:row-start-4 @max-editor:self-end @max-editor:justify-self-end @max-compact:group-has-[td:nth-child(2)_select]:row-start-5",
                                             Button {
-                                                r#type: "button",
-                                                class: if row.is_locked() { Action::Warning.small() } else { Action::Danger.small() },
+                                                kind: if row.is_locked() { button::Kind::Warning } else { button::Kind::Danger },
+                                                size: button::Size::Small,
                                                 aria_label: "Remove entry row".to_string(),
                                                 onclick: move |_| handle_remove_row(index),
                                                 if row.is_locked() {
@@ -531,7 +532,7 @@ pub fn TransactionForm(
                                     }
                                 }
                                 Button {
-                                    class: submit_button_class,
+                                    kind: submit_kind,
                                     r#type: "submit",
                                     disabled: !is_balanced() || submitting() || accounts.is_empty(),
                                     "{button_label}"

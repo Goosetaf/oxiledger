@@ -1,5 +1,5 @@
 use crate::components::{
-    button::{Action, Button},
+    button::{self, Button, ButtonLink},
     layout::{Notice, Tone, CHIP, EMPTY, EMPTY_ICON, HEADER, HEADING, PAGE, TITLE},
     table::{ACTIONS, CELL, COLUMN, META, NAME, ROW, TABLE, VALUE},
 };
@@ -115,8 +115,7 @@ pub fn BankAccounts() -> Element {
                             "Connected bank accounts and their sync status."
                         }
                     }
-                    Link {
-                        class: Action::Primary.regular(),
+                    ButtonLink {
                         to: crate::Route::BankConnect {
                             source_id: None,
                         },
@@ -213,23 +212,26 @@ pub fn BankAccounts() -> Element {
                                     }
                                     td { class: "{CELL} {ACTIONS}",
                                         div { class: "flex flex-wrap items-center gap-2 tablet:justify-end",
-                                            Link {
-                                                class: Action::Secondary.small(),
+                                            ButtonLink {
+                                                kind: button::Kind::Secondary,
+                                                size: button::Size::Small,
                                                 to: crate::Route::BankAccountDetail {
                                                     id: account.id,
                                                 },
                                                 "View"
                                             }
-                                            Link {
-                                                class: Action::Secondary.small(),
+                                            ButtonLink {
+                                                kind: button::Kind::Secondary,
+                                                size: button::Size::Small,
                                                 to: crate::Route::BankAccountEdit {
                                                     id: account.id,
                                                 },
                                                 "Edit"
                                             }
                                             if account.is_manual {
-                                                Link {
-                                                    class: Action::Secondary.small(),
+                                                ButtonLink {
+                                                    kind: button::Kind::Secondary,
+                                                    size: button::Size::Small,
                                                     to: crate::Route::BankConnect {
                                                         source_id: Some(account.id),
                                                     },
@@ -237,7 +239,8 @@ pub fn BankAccounts() -> Element {
                                                 }
                                             } else {
                                                 Button {
-                                                    class: Action::Secondary.small(),
+                                                    kind: button::Kind::Secondary,
+                                                    size: button::Size::Small,
                                                     disabled: syncing() == Some(account.id),
                                                     onclick: move |_| handle_sync(account.id),
                                                     if syncing() == Some(account.id) {
@@ -247,8 +250,9 @@ pub fn BankAccounts() -> Element {
                                                     }
                                                 }
                                                 if account.is_expired() {
-                                                    Link {
-                                                        class: Action::Secondary.small(),
+                                                    ButtonLink {
+                                                        kind: button::Kind::Secondary,
+                                                        size: button::Size::Small,
                                                         to: crate::Route::BankConnect {
                                                             source_id: None,
                                                         },
@@ -257,7 +261,9 @@ pub fn BankAccounts() -> Element {
                                                 }
                                             }
                                             Button {
-                                                class: format!("{} max-tablet:ml-auto", Action::Danger.small()),
+                                                kind: button::Kind::Danger,
+                                                size: button::Size::Small,
+                                                class: "max-tablet:ml-auto",
                                                 onclick: move |_| handle_delete(account.id),
                                                 "Remove"
                                             }

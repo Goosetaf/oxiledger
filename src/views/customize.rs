@@ -1,5 +1,5 @@
 use crate::components::{
-    button::Action,
+    button::{self, Button},
     card::PANEL,
     form::LABEL,
     layout::{Notice, Tone, HEADER, HEADING, PAGE, TITLE},
@@ -34,10 +34,10 @@ pub fn Customize() -> Element {
                 section { class: "{PANEL} flex flex-col gap-4",
                     div { class: "flex items-center justify-between gap-3",
                         h2 { class: HEADING, "Navigation" }
-                        button {
-                            class: Action::Secondary.small(),
-                            r#type: "button",
-                            "aria-label": "Reset navigation",
+                        Button {
+                            kind: button::Kind::Secondary,
+                            size: button::Size::Small,
+                            aria_label: "Reset navigation",
                             disabled: navigation == NavPreferences::default(),
                             onclick: move |_| {
                                 let mut next = store.get();

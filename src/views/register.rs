@@ -1,5 +1,5 @@
 use crate::components::{
-    button::{Action, Button},
+    button::{Button, ButtonLink},
     card::AuthPanel,
     form::{CONTROL, FIELD, LABEL},
     layout::{Notice, Tone, HEADING},
@@ -113,9 +113,8 @@ pub fn Register() -> Element {
                         }
                     }
                 }
-                Link {
+                ButtonLink {
                     to: crate::Route::Login {},
-                    class: Action::Primary.regular(),
                     "Back to sign in"
                 }
             }
@@ -223,7 +222,7 @@ pub fn Register() -> Element {
                 }
 
                 Button {
-                    class: format!("{} w-full", Action::Primary.regular()),
+                    class: "w-full",
                     r#type: "submit",
                     disabled: submitting(),
                     if submitting() {

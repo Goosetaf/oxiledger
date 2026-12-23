@@ -1,5 +1,5 @@
 use crate::components::{
-    button::{Action, Button},
+    button::{self, Button, ButtonLink},
     card::{Metric, FIGURE, METRICS},
     layout::{Notice, Tone, EMPTY, EMPTY_ICON, HEADER, HEADING, PAGE, TITLE},
     table::{CHEVRON, COLUMN, EXPAND, META, NAME, ROW, TABLE, VALUE},
@@ -114,8 +114,8 @@ pub fn Transactions() -> Element {
                         }
                     }
                     // Phones use bottom bar instead
-                    Link {
-                        class: format!("{} max-tablet:hidden", Action::Primary.regular()),
+                    ButtonLink {
+                        class: "max-tablet:hidden",
                         to: crate::Route::NewTransaction {},
                         "New transaction"
                     }
@@ -246,15 +246,18 @@ pub fn Transactions() -> Element {
                                                     }
                                                 }
                                                 div { class: "flex flex-wrap items-center gap-2 tablet:justify-end",
-                                                    Link {
-                                                        class: Action::Secondary.small(),
+                                                    ButtonLink {
+                                                        kind: button::Kind::Secondary,
+                                                        size: button::Size::Small,
                                                         to: crate::Route::EditTransaction {
                                                             id: txn.id,
                                                         },
                                                         "Edit"
                                                     }
                                                     Button {
-                                                        class: format!("{} max-tablet:ml-auto", Action::Danger.small()),
+                                                        kind: button::Kind::Danger,
+                                                        size: button::Size::Small,
+                                                        class: "max-tablet:ml-auto",
                                                         onclick: move |_| handle_delete(txn.id),
                                                         "Delete"
                                                     }

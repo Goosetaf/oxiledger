@@ -1,5 +1,5 @@
 use crate::components::{
-    button::Action,
+    button::{self, Button, ButtonLink},
     card::PANEL,
     form::{CONTROL, FIELD, LABEL},
     layout::{Notice, Tone, HEADER, PAGE, TITLE},
@@ -272,15 +272,14 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
                         }
 
                         div { class: "flex flex-wrap items-center justify-end gap-3",
-                            Link {
-                                class: Action::Secondary.regular(),
+                            ButtonLink {
+                                kind: button::Kind::Secondary,
                                 to: crate::Route::BankAccountDetail {
                                     id,
                                 },
                                 "Cancel"
                             }
-                            button {
-                                class: Action::Primary.regular(),
+                            Button {
                                 r#type: "submit",
                                 disabled: submitting(),
                                 "{button_label}"

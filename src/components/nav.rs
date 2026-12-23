@@ -1,5 +1,5 @@
 use crate::components::{
-    button::Action,
+    button::ButtonLink,
     layout::{Notice, PAGE},
 };
 use crate::{
@@ -244,10 +244,10 @@ fn Shell(user: CurrentUser) -> Element {
                     }
                 }
 
-                Link {
+                ButtonLink {
                     to: Route::NewTransaction {},
-                    class: format!("{} group w-full @max-rail:px-0 @rail:px-2 focus-visible:outline-t1 focus-visible:outline-offset-8 {}",
-                        Action::Primary.regular(), if adding { "ring-2 ring-sun ring-offset-2 ring-offset-s1" } else { "" }),
+                    class: format!("group w-full @max-rail:px-0 @rail:px-2 focus-visible:outline-t1 focus-visible:outline-offset-8 {}",
+                        if adding { "ring-2 ring-sun ring-offset-2 ring-offset-s1" } else { "" }),
                     aria_label: "New transaction",
                     onclick: move |_| close_menu(menu_open),
                     Icon { class: ICON, icon: LdPlus }
