@@ -1,6 +1,6 @@
 use crate::components::{
     button::ButtonLink,
-    layout::{Notice, PAGE},
+    layout::{Notice, Page},
 };
 use crate::{
     models::user::CurrentUser, navigation::Destination, preferences::use_preferences_provider,
@@ -82,7 +82,7 @@ pub fn Navbar() -> Element {
         },
         Some(Err(err)) => Err(err.into()),
         None => rsx! {
-            div { class: PAGE,
+            Page {
                 Notice { "Checking your session..." }
             }
         },
@@ -322,7 +322,7 @@ fn Shell(user: CurrentUser) -> Element {
                     onmounted: move |event| main_element.set(Some(event.data())),
                     SuspenseBoundary {
                         fallback: |_| rsx! {
-                            div { class: PAGE,
+                            Page {
                                 Notice { "Loading page..." }
                             }
                         },

@@ -1,8 +1,8 @@
 use crate::components::{
     button::ButtonLink,
-    card::{Metric, FIGURE, METRICS},
-    layout::{EMPTY, EMPTY_ICON, HEADER, HEADING, PAGE, TITLE},
-    table::{CELL, COLUMN, NAME, ROW, TABLE, VALUE},
+    card::{self, Metric, Metrics},
+    layout::{EmptyState, Heading, Page, PageHeader},
+    table::{self, Cell, Column, Row, Table},
 };
 use crate::models::transaction::AccountBalance;
 use dioxus::prelude::*;
@@ -38,78 +38,60 @@ pub fn Dashboard() -> Element {
         .fold(Decimal::ZERO, |acc, balance| acc + balance.balance);
 
     let balance_tone = if total_balance >= Decimal::ZERO {
-        "text-pos"
+        card::Tone::Positive
     } else {
-        "text-neg"
+        card::Tone::Negative
     };
 
     rsx! {
-        div { class: PAGE,
-            div { class: "flex flex-col gap-6",
-                div { class: HEADER,
-                    div {
-                        h1 { class: TITLE, "Dashboard" }
-                        p { class: "mt-1.5 wrap-anywhere text-t2 max-tablet:hidden",
-                            "Overview of your account balances and metrics."
+        Page {
+            PageHeader {
+                title: "Dashboard",
+                subtitle: "Overview of your account balances and metrics.",
+                hide_subtitle_on_mobile: true,
+            }
+
+            Metrics {
+                Metric { label: "Active Accounts", "{active_accounts}" }
+                Metric { label: "Positive Balances", "{positive_accounts}" }
+                Metric { label: "Net Position", tone: balance_tone, "{total_balance}" }
+            }
+
+            section {
+                Heading { class: "mb-4", "Account balances" }
+
+                if balances.is_empty() {
+                    EmptyState {
+                        title: "No accounts yet",
+                        description: "Create your first account to start seeing balances here.",
+                        ButtonLink {
+                            to: crate::Route::Accounts {},
+                            "Create an account"
                         }
                     }
-                }
-
-                div { class: METRICS,
-                    Metric { label: "Active Accounts",
-                        p { class: FIGURE, "{active_accounts}" }
-                    }
-                    Metric { label: "Positive Balances",
-                        p { class: FIGURE, "{positive_accounts}" }
-                    }
-                    Metric { label: "Net Position",
-                        p { class: "{FIGURE} {balance_tone}", "{total_balance}" }
-                    }
-                }
-
-                section {
-                    div { class: HEADER,
-                        div {
-                            h2 { class: "{HEADING} mb-4", "Account balances" }
-                        }
-                    }
-
-                    if balances.is_empty() {
-                        div { class: EMPTY,
-                            div { class: EMPTY_ICON, "+" }
-                            h3 { class: HEADING, "No accounts yet" }
-                            p { class: "text-t2",
-                                "Create your first account to start seeing balances here."
-                            }
-                            ButtonLink {
-                                to: crate::Route::Accounts {},
-                                "Create an account"
+                } else {
+                    Table {
+                        thead {
+                            tr {
+                                Column { "Code" }
+                                Column { "Account" }
+                                Column { right: true, "Balance" }
                             }
                         }
-                    } else {
-                        table { class: TABLE,
-                            thead {
-                                tr {
-                                    th { class: "{COLUMN} text-left", "Code" }
-                                    th { class: "{COLUMN} text-left", "Account" }
-                                    th { class: "{COLUMN} text-right", "Balance" }
-                                }
-                            }
-                            tbody {
-                                for balance in balances {
-                                    tr { class: ROW,
-                                        td { class: "{CELL} font-figures tabular-nums font-semibold text-t2 max-tablet:min-w-11 max-tablet:text-sm",
-                                            {balance.account_code.as_deref().unwrap_or("-")}
+                        tbody {
+                            for balance in balances {
+                                Row {
+                                    Cell { kind: table::Kind::Code,
+                                        {balance.account_code.as_deref().unwrap_or("-")}
+                                    }
+                                    Cell { kind: table::Kind::Name,
+                                        div { class: "flex flex-col gap-0.5 tablet:gap-2",
+                                            span { class: "font-medium text-t1 wrap-anywhere", "{balance.account_name}" }
                                         }
-                                        td { class: "{CELL} {NAME}",
-                                            div { class: "flex flex-col gap-0.5 tablet:gap-2",
-                                                span { class: "font-medium text-t1 wrap-anywhere", "{balance.account_name}" }
-                                            }
-                                        }
-                                        td { class: "{CELL} {VALUE} text-right font-figures tabular-nums font-semibold",
-                                            span { class: if balance.balance >= Decimal::ZERO { "text-pos" } else { "text-neg" },
-                                                "{balance.balance}"
-                                            }
+                                    }
+                                    Cell { kind: table::Kind::Amount,
+                                        span { class: if balance.balance >= Decimal::ZERO { "text-pos" } else { "text-neg" },
+                                            "{balance.balance}"
                                         }
                                     }
                                 }

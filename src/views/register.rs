@@ -1,8 +1,8 @@
 use crate::components::{
     button::{Button, ButtonLink},
     card::AuthPanel,
-    form::{CONTROL, FIELD, LABEL},
-    layout::{Notice, Tone, HEADING},
+    form::{self, Field, Input},
+    layout::{self, Heading, Notice},
 };
 use dioxus::prelude::*;
 
@@ -102,7 +102,7 @@ pub fn Register() -> Element {
         return rsx! {
             AuthPanel { subtitle: "Registration unavailable",
                 div { class: "flex flex-col gap-2",
-                    h2 { class: HEADING, "Registration is disabled" }
+                    Heading { "Registration is disabled" }
                     if !registration {
                         p { class: "text-t2",
                             "Password sign-ups are closed on this instance. Contact your administrator to get access."
@@ -157,64 +157,43 @@ pub fn Register() -> Element {
         AuthPanel { subtitle: "Create your workspace",
             div { class: "flex flex-col gap-2",
                 span { class: "text-sm text-t2 font-medium", "Create Account" }
-                h2 { class: HEADING, "Open your OxiLedger workspace" }
+                Heading { "Open your OxiLedger workspace" }
                 p { class: "text-t2",
                     "Set up a local account to begin managing your books."
                 }
             }
 
             if let Some(err) = error_msg() {
-                Notice { tone: Tone::Error, "{err}" }
+                Notice { tone: layout::Tone::Error, "{err}" }
             }
 
             form { class: "flex flex-col gap-4", onsubmit: handle_submit,
-                div { class: FIELD,
-                    label {
-                        class: LABEL,
-                        r#for: "register-username",
-                        "Username"
-                    }
-                    input {
+                Field { label: "Username", r#for: "register-username",
+                    Input {
                         id: "register-username",
-                        class: CONTROL,
-                        r#type: "text",
                         placeholder: "Choose a username",
                         value: username,
-                        oninput: move |e| username.set(e.value()),
+                        oninput: move |value| username.set(value),
                         required: true,
                     }
                 }
 
-                div { class: FIELD,
-                    label {
-                        class: LABEL,
-                        r#for: "register-email",
-                        "Email"
-                    }
-                    input {
+                Field { label: "Email", r#for: "register-email",
+                    Input { kind: form::Kind::Email,
                         id: "register-email",
-                        class: CONTROL,
-                        r#type: "email",
                         placeholder: "name@company.com",
                         value: email,
-                        oninput: move |e| email.set(e.value()),
+                        oninput: move |value| email.set(value),
                         required: true,
                     }
                 }
 
-                div { class: FIELD,
-                    label {
-                        class: LABEL,
-                        r#for: "register-password",
-                        "Password"
-                    }
-                    input {
+                Field { label: "Password", r#for: "register-password",
+                    Input { kind: form::Kind::Password,
                         id: "register-password",
-                        class: CONTROL,
-                        r#type: "password",
                         placeholder: "At least 8 characters",
                         value: password,
-                        oninput: move |e| password.set(e.value()),
+                        oninput: move |value| password.set(value),
                         required: true,
                         minlength: 8,
                     }

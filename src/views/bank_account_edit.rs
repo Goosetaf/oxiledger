@@ -1,8 +1,8 @@
 use crate::components::{
     button::{self, Button, ButtonLink},
-    card::PANEL,
-    form::{CONTROL, FIELD, LABEL},
-    layout::{Notice, Tone, HEADER, PAGE, TITLE},
+    card::Card,
+    form::{Field, Input, Select},
+    layout::{self, Notice, Page, PageHeader},
 };
 use crate::{models::account::Account, models::bank_sync::BankAccountRecord};
 use dioxus::prelude::*;
@@ -85,19 +85,15 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
         Some(Ok(account)) => account,
         Some(Err(err)) => {
             return rsx! {
-                div { class: PAGE,
-                    div { class: "flex flex-col gap-6",
-                        Notice { tone: Tone::Error, "{err}" }
-                    }
+                Page {
+                    Notice { tone: layout::Tone::Error, "{err}" }
                 }
             };
         }
         None => {
             return rsx! {
-                div { class: PAGE,
-                    div { class: "flex flex-col gap-6",
-                        Notice { "Loading bank account..." }
-                    }
+                Page {
+                    Notice { "Loading bank account..." }
                 }
             };
         }
@@ -171,119 +167,86 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
     };
 
     rsx! {
-        div { class: PAGE,
-            div { class: "flex flex-col gap-6",
-                div { class: HEADER,
-                    div {
-                        h1 { class: TITLE, "Edit bank account" }
-                        p { class: "mt-1.5 wrap-anywhere text-t2",
-                            "Update the imported bank account details and linked ledger account."
-                        }
-                    }
+        Page {
+            PageHeader {
+                title: "Edit bank account",
+                subtitle: "Update the imported bank account details and linked ledger account.",
+            }
+
+            Card {
+                if let Some(err) = form_error() {
+                    Notice { tone: layout::Tone::Error, "{err}" }
                 }
 
-                section { class: "{PANEL} flex flex-col gap-4",
-                    if let Some(err) = form_error() {
-                        Notice { tone: Tone::Error, "{err}" }
-                    }
-
-                    form { class: "flex flex-col gap-4", onsubmit: handle_submit,
-                        div { class: "grid gap-4 tablet:grid-cols-2",
-                            div { class: FIELD,
-                                label {
-                                    class: LABEL,
-                                    r#for: "bank-account-name",
-                                    "Name"
-                                }
-                                input {
-                                    id: "bank-account-name",
-                                    class: CONTROL,
-                                    r#type: "text",
-                                    value: name,
-                                    oninput: move |e| name.set(e.value()),
-                                    required: true,
-                                }
-                            }
-
-                            div { class: FIELD,
-                                label {
-                                    class: LABEL,
-                                    r#for: "bank-account-currency",
-                                    "Currency"
-                                }
-                                input {
-                                    id: "bank-account-currency",
-                                    class: CONTROL,
-                                    r#type: "text",
-                                    maxlength: 3,
-                                    value: currency,
-                                    oninput: move |e| currency.set(e.value().to_uppercase()),
-                                    required: true,
-                                }
+                form { class: "flex flex-col gap-4", onsubmit: handle_submit,
+                    div { class: "grid gap-4 tablet:grid-cols-2",
+                        Field { label: "Name", r#for: "bank-account-name",
+                            Input {
+                                id: "bank-account-name",
+                                value: name,
+                                oninput: move |value| name.set(value),
+                                required: true,
                             }
                         }
 
-                        div { class: "grid gap-4 tablet:grid-cols-2",
-                            div { class: FIELD,
-                                label {
-                                    class: LABEL,
-                                    r#for: "bank-account-iban",
-                                    "IBAN"
-                                }
-                                input {
-                                    id: "bank-account-iban",
-                                    class: CONTROL,
-                                    r#type: "text",
-                                    value: iban,
-                                    oninput: move |e| iban.set(e.value()),
-                                }
+                        Field { label: "Currency", r#for: "bank-account-currency",
+                            Input {
+                                id: "bank-account-currency",
+                                maxlength: 3,
+                                value: currency,
+                                oninput: move |value: String| currency.set(value.to_uppercase()),
+                                required: true,
                             }
+                        }
+                    }
 
-                            div { class: FIELD,
-                                label {
-                                    class: LABEL,
-                                    r#for: "bank-account-linked-account",
-                                    "Linked ledger account"
+                    div { class: "grid gap-4 tablet:grid-cols-2",
+                        Field { label: "IBAN", r#for: "bank-account-iban",
+                            Input {
+                                id: "bank-account-iban",
+                                value: iban,
+                                oninput: move |value| iban.set(value),
+                            }
+                        }
+
+                        Field { label: "Linked ledger account", r#for: "bank-account-linked-account",
+                            Select {
+                                id: "bank-account-linked-account",
+                                value: internal_account_id,
+                                onchange: move |value| internal_account_id.set(value),
+                                option {
+                                    value: "",
+                                    selected: internal_account_id().is_empty(),
+                                    "No linked account"
                                 }
-                                select {
-                                    id: "bank-account-linked-account",
-                                    class: CONTROL,
-                                    value: internal_account_id,
-                                    onchange: move |e| internal_account_id.set(e.value()),
+                                for account in internal_accounts.iter() {
                                     option {
-                                        value: "",
-                                        selected: internal_account_id().is_empty(),
-                                        "No linked account"
-                                    }
-                                    for account in internal_accounts.iter() {
-                                        option {
-                                            value: "{account.id}",
-                                            selected: internal_account_id() == account.id.to_string(),
-                                            {
-                                                match account.code.as_deref() {
-                                                    Some(code) => format!("{} - {}", code, account.name),
-                                                    None => account.name.clone(),
-                                                }
+                                        value: "{account.id}",
+                                        selected: internal_account_id() == account.id.to_string(),
+                                        {
+                                            match account.code.as_deref() {
+                                                Some(code) => format!("{} - {}", code, account.name),
+                                                None => account.name.clone(),
                                             }
                                         }
                                     }
                                 }
                             }
                         }
+                    }
 
-                        div { class: "flex flex-wrap items-center justify-end gap-3",
-                            ButtonLink {
-                                kind: button::Kind::Secondary,
-                                to: crate::Route::BankAccountDetail {
-                                    id,
-                                },
-                                "Cancel"
-                            }
-                            Button {
-                                r#type: "submit",
-                                disabled: submitting(),
-                                "{button_label}"
-                            }
+                    div { class: "flex flex-wrap items-center justify-end gap-3",
+                        ButtonLink {
+                            kind: button::Kind::Secondary,
+                            to: crate::Route::BankAccountDetail {
+                                id,
+                            },
+                            "Cancel"
+                        }
+                        Button {
+                            r#type: "submit",
+                            disabled: submitting(),
+                            "{button_label}"
                         }
                     }
                 }
