@@ -43,10 +43,35 @@ pub struct ProviderTransaction {
     pub amount: Decimal,
     /// Currency code.
     pub currency: String,
+    pub original_amount: Option<Decimal>,
+    pub original_currency: Option<String>,
     /// Human-readable description / remittance information.
     pub description: String,
     /// Optional reference number.
     pub reference: Option<String>,
+}
+
+pub(crate) fn parse_original_purchase(
+    booked_amount: Decimal,
+    booked_currency: &str,
+    original_amount: &str,
+    original_currency: &str,
+) -> (Option<Decimal>, Option<String>) {
+    if booked_amount.is_zero() || original_currency.eq_ignore_ascii_case(booked_currency) {
+        return (None, None);
+    }
+    let Ok(raw) = original_amount.parse::<Decimal>() else {
+        return (None, None);
+    };
+    if raw.is_zero() {
+        return (None, None);
+    }
+    let signed = if booked_amount.is_sign_negative() {
+        -raw.abs()
+    } else {
+        raw.abs()
+    };
+    (Some(signed), Some(original_currency.to_string()))
 }
 
 // ── Provider trait ─────────────────────────────────────────────────────────────

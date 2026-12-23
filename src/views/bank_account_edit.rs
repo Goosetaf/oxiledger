@@ -1,6 +1,7 @@
 use crate::components::{
     button::{self, Button, ButtonLink},
     card::Card,
+    currency_datalist::CurrencyInput,
     form::{Field, Input, Select},
     layout::{self, Notice, Page, PageHeader},
 };
@@ -40,7 +41,7 @@ async fn update_bank_account(
     {
         use crate::{
             server::auth::{extract_context, require_auth},
-            storage::bank_accounts::BankAccountDetails,
+            storage::{bank_accounts::BankAccountDetails, currencies::validate_currency_code},
         };
 
         let (storage, cookies) = extract_context().await?;
@@ -51,9 +52,15 @@ async fn update_bank_account(
             return Err(ServerFnError::new("Bank account name cannot be empty"));
         }
 
-        let trimmed_currency = currency.trim().to_uppercase();
-        if trimmed_currency.is_empty() {
-            return Err(ServerFnError::new("Currency cannot be empty"));
+        let currency_code =
+            validate_currency_code(storage.currencies.as_ref(), &currency, "Currency")
+                .await
+                .map_err(ServerFnError::new)?;
+
+        if let Some(account_id) = internal_account_id {
+            if storage.accounts.find(user_id, account_id).await?.is_none() {
+                return Err(ServerFnError::new("Ledger account not found"));
+            }
         }
 
         let details = BankAccountDetails {
@@ -63,7 +70,7 @@ async fn update_bank_account(
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .map(str::to_string),
-            currency: trimmed_currency,
+            currency: currency_code,
             internal_account_id,
         };
 
@@ -102,7 +109,7 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
     let internal_accounts: Vec<Account> = internal_accounts_resource.read().clone();
     let mut name = use_signal(|| account.name.clone().unwrap_or_default());
     let mut iban = use_signal(|| account.iban.clone().unwrap_or_default());
-    let mut currency = use_signal(|| account.currency.clone());
+    let currency = use_signal(|| account.currency.clone());
     let mut internal_account_id = use_signal(|| {
         account
             .internal_account_id
@@ -190,13 +197,7 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
                         }
 
                         Field { label: "Currency", r#for: "bank-account-currency",
-                            Input {
-                                id: "bank-account-currency",
-                                maxlength: 3,
-                                value: currency,
-                                oninput: move |value: String| currency.set(value.to_uppercase()),
-                                required: true,
-                            }
+                            CurrencyInput { id: "bank-account-currency", value: currency }
                         }
                     }
 

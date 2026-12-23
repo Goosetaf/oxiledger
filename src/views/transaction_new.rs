@@ -4,6 +4,7 @@ use crate::components::{
 };
 use crate::{
     models::bank_sync::BankTransactionPrefill,
+    models::currency::{minor_unit_for, Money},
     models::transaction::{CreateTransactionRequest, JournalEntryInput},
     views::{
         transaction_form::{EntryRow, TransactionForm},
@@ -23,6 +24,8 @@ pub(crate) async fn transaction_draft(
     user_id: Uuid,
     current_transaction_id: Option<Uuid>,
 ) -> Result<TransactionDraft, ServerFnError> {
+    use crate::storage::currencies::validate_currency_code;
+
     if req.entries.len() < 2 {
         return Err(ServerFnError::new(
             "A transaction requires at least two journal entry lines",
@@ -35,7 +38,24 @@ pub(crate) async fn transaction_draft(
         ));
     }
 
-    validate_linked_bank_transactions(storage, &req, user_id, current_transaction_id).await?;
+    let ledger_currency = storage.currencies.for_user(user_id).await?;
+    for entry in &req.entries {
+        if entry.amount.currency != ledger_currency {
+            return Err(ServerFnError::new(format!(
+                "Entry currency ({}) does not match ledger currency ({ledger_currency})",
+                entry.amount.currency
+            )));
+        }
+    }
+
+    validate_linked_bank_transactions(
+        storage,
+        &req,
+        user_id,
+        &ledger_currency,
+        current_transaction_id,
+    )
+    .await?;
 
     let non_empty = |value: Option<String>| {
         value
@@ -45,28 +65,51 @@ pub(crate) async fn transaction_draft(
             .map(str::to_string)
     };
 
+    let mut entries = Vec::with_capacity(req.entries.len());
+    for entry in req.entries {
+        let original = match entry.original {
+            None => None,
+            Some(orig) => {
+                if orig.amount <= 0 {
+                    return Err(ServerFnError::new(
+                        "Original amount must be greater than zero",
+                    ));
+                }
+                let normalized = validate_currency_code(
+                    storage.currencies.as_ref(),
+                    &orig.currency,
+                    "Original currency",
+                )
+                .await
+                .map_err(ServerFnError::new)?;
+                if normalized == ledger_currency {
+                    return Err(ServerFnError::new(
+                        "Original currency must differ from the ledger currency",
+                    ));
+                }
+                Some(Money::new(orig.amount, normalized))
+            }
+        };
+
+        entries.push(JournalEntryInput {
+            memo: non_empty(entry.memo),
+            original,
+            ..entry
+        });
+    }
+
     Ok(TransactionDraft {
         date: req.date,
         description: req.description.trim().to_string(),
         reference: non_empty(req.reference),
-        entries: req
-            .entries
-            .into_iter()
-            .map(|entry| JournalEntryInput {
-                memo: non_empty(entry.memo),
-                ..entry
-            })
-            .collect(),
+        entries,
     })
 }
 
 #[cfg(feature = "server")]
 pub(crate) fn transaction_save_error(err: StorageError) -> ServerFnError {
     match err {
-        // Another request linked the bank transaction after it was checked.
-        StorageError::Conflict(_) => {
-            ServerFnError::new("One or more bank transactions are already linked elsewhere")
-        }
+        StorageError::Conflict(msg) => ServerFnError::new(msg),
         other => other.into(),
     }
 }
@@ -76,10 +119,10 @@ async fn validate_linked_bank_transactions(
     storage: &Storage,
     req: &CreateTransactionRequest,
     user_id: Uuid,
+    ledger_currency: &str,
     current_transaction_id: Option<Uuid>,
 ) -> Result<(), ServerFnError> {
     use crate::models::transaction::EntryType;
-    use rust_decimal::Decimal;
     use std::collections::{HashMap, HashSet};
 
     let mut entry_by_bank_txn = HashMap::new();
@@ -119,6 +162,13 @@ async fn validate_linked_bank_transactions(
             continue;
         };
 
+        if row.amount.currency != ledger_currency {
+            return Err(ServerFnError::new(format!(
+                "Linked bank transaction currency ({}) does not match ledger currency ({ledger_currency})",
+                row.amount.currency
+            )));
+        }
+
         if row.date != req.date {
             return Err(ServerFnError::new(
                 "Linked bank transactions must have the same date as the journal transaction",
@@ -133,14 +183,21 @@ async fn validate_linked_bank_transactions(
             }
         }
 
-        let expected_entry_type = if row.amount >= Decimal::ZERO {
+        let expected_entry_type = if row.amount.amount >= 0 {
             EntryType::Debit
         } else {
             EntryType::Credit
         };
-        let expected_amount = row.amount.abs();
+        let Some(expected_amount) = row.amount.amount.checked_abs() else {
+            return Err(ServerFnError::new(
+                "Linked bank transaction amount is out of range",
+            ));
+        };
 
-        if entry.entry_type != expected_entry_type || entry.amount != expected_amount {
+        if entry.entry_type != expected_entry_type
+            || entry.amount.amount != expected_amount
+            || entry.amount.currency != row.amount.currency
+        {
             return Err(ServerFnError::new(
                 "A linked bank transaction line must match the imported amount and direction",
             ));
@@ -160,24 +217,54 @@ async fn validate_linked_bank_transactions(
     Ok(())
 }
 
-pub(crate) fn entry_rows_to_inputs(rows: &[EntryRow]) -> Vec<JournalEntryInput> {
-    rows.iter()
-        .filter_map(|row| {
-            let account_id = Uuid::parse_str(&row.account_id_str).ok()?;
-            let (entry_type, amount) = row.journal_entry()?;
-            Some(JournalEntryInput {
-                account_id,
-                entry_type,
-                amount,
-                memo: if row.memo.trim().is_empty() {
-                    None
-                } else {
-                    Some(row.memo.clone())
-                },
-                bank_transaction_id: row.locked_bank_transaction_id,
-            })
-        })
-        .collect()
+pub(crate) fn entry_rows_to_inputs(
+    rows: &[EntryRow],
+    currency: &str,
+) -> Result<Vec<JournalEntryInput>, String> {
+    let minor_unit = minor_unit_for(currency);
+    let mut inputs = Vec::new();
+    for row in rows {
+        if row.has_conflicting_amounts(minor_unit) {
+            return Err("An entry line cannot have both a debit and a credit amount".to_string());
+        }
+        if row.has_invalid_amount(minor_unit) {
+            return Err("One or more entry lines have an invalid amount".to_string());
+        }
+
+        let account_id = Uuid::parse_str(&row.account_id_str).ok();
+        let entry = row.journal_entry(minor_unit);
+        let original = row.original_purchase(currency)?;
+
+        match (account_id, entry) {
+            (Some(account_id), Some((entry_type, amount))) => {
+                inputs.push(JournalEntryInput {
+                    account_id,
+                    entry_type,
+                    amount: Money::new(amount, currency),
+                    original,
+                    memo: if row.memo.trim().is_empty() {
+                        None
+                    } else {
+                        Some(row.memo.clone())
+                    },
+                    bank_transaction_id: row.locked_bank_transaction_id,
+                });
+            }
+            _ if original.is_some() || row.has_original_input() => {
+                return Err(
+                    "An entry line with original receipt details must have an account and a booked amount"
+                        .to_string(),
+                );
+            }
+            (None, Some(_)) => {
+                return Err(
+                    "Every entry line with an amount must have an account selected".to_string(),
+                );
+            }
+            _ => continue,
+        }
+    }
+    Ok(inputs)
 }
 
 fn pending_bank_transactions_for_date(
@@ -190,6 +277,22 @@ fn pending_bank_transactions_for_date(
 
 fn transfer_description(from_account: &str, to_account: &str) -> String {
     format!("Transfer: {} -> {}", from_account, to_account)
+}
+
+#[get("/api/transactions/currency")]
+pub async fn get_ledger_currency() -> Result<String, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        use crate::server::auth::{extract_context, require_auth};
+
+        let (storage, cookies) = extract_context().await?;
+        let user_id = require_auth(&storage, &cookies).await?;
+
+        return Ok(storage.currencies.for_user(user_id).await?);
+    }
+
+    #[allow(unreachable_code)]
+    Err(ServerFnError::new("Server only"))
 }
 
 #[post("/api/transactions")]
@@ -291,6 +394,7 @@ pub async fn suggest_transfer_matches(
 pub fn NewTransaction() -> Element {
     let nav = use_navigator();
     let accounts = use_loader(list_accounts_for_txn)?.read().clone();
+    let ledger_currency = use_loader(get_ledger_currency)?.read().clone();
 
     let txn_date = use_signal(|| chrono::Local::now().format("%Y-%m-%d").to_string());
     let txn_desc = use_signal(String::new);
@@ -301,14 +405,23 @@ pub fn NewTransaction() -> Element {
     let pending_bank_txns_resource =
         use_resource(move || pending_bank_transactions_for_date(&txn_date()));
 
+    let currency_for_submit = ledger_currency.clone();
     let handle_submit = move |e: Event<FormData>| {
         e.prevent_default();
         let nav = nav.clone();
+        let currency_for_submit = currency_for_submit.clone();
         async move {
             submitting.set(true);
             form_error.set(None);
 
-            let entries = entry_rows_to_inputs(&entry_rows());
+            let entries = match entry_rows_to_inputs(&entry_rows(), &currency_for_submit) {
+                Ok(entries) => entries,
+                Err(err) => {
+                    form_error.set(Some(err));
+                    submitting.set(false);
+                    return;
+                }
+            };
 
             let date = chrono::NaiveDate::parse_from_str(&txn_date(), "%Y-%m-%d")
                 .unwrap_or_else(|_| chrono::Local::now().date_naive());
@@ -342,6 +455,7 @@ pub fn NewTransaction() -> Element {
                 .to_string(),
             submit_label: "Save transaction".to_string(),
             submitting_label: "Saving transaction...".to_string(),
+            currency: ledger_currency,
             accounts,
             pending_bank_txns: pending_bank_txns_resource,
             txn_date,
@@ -361,8 +475,8 @@ pub fn NewTransaction() -> Element {
 pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
     let nav = use_navigator();
     let accounts = use_loader(list_accounts_for_txn)?.read().clone();
+    let ledger_currency = use_loader(get_ledger_currency)?.read().clone();
 
-    // Load the prefill data from the server.
     let prefill_resource = use_server_future(move || get_bank_transaction_prefill(bank_txn_id))?;
 
     let prefill = match prefill_resource() {
@@ -383,25 +497,18 @@ pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
         }
     };
 
-    // Determine the locked bank entry row direction:
-    // positive amount → inflow → debit to bank account (debit row)
-    // negative amount → outflow → credit from bank account (credit row)
-    let (debit_str, credit_str) = if prefill.amount >= rust_decimal::Decimal::ZERO {
-        (prefill.amount.abs().to_string(), String::new())
-    } else {
-        (String::new(), prefill.amount.abs().to_string())
-    };
+    if prefill.amount.currency != ledger_currency {
+        return rsx! {
+            Page {
+                Notice { tone: layout::Tone::Error,
+                    "This bank transaction is in {prefill.amount.currency}, which does not match your ledger currency ({ledger_currency})."
+                }
+            }
+        };
+    }
 
-    let locked_row = EntryRow {
-        account_id_str: prefill
-            .internal_account_id
-            .map(|id| id.to_string())
-            .unwrap_or_default(),
-        memo: prefill.description.clone(),
-        debit_amount_str: debit_str,
-        credit_amount_str: credit_str,
-        locked_bank_transaction_id: Some(prefill.bank_transaction_id),
-    };
+    let form_currency = ledger_currency;
+    let locked_row = EntryRow::from_bank_prefill(&prefill);
 
     let txn_date = use_signal(|| prefill.date.format("%Y-%m-%d").to_string());
     let mut txn_desc = use_signal(|| prefill.description.clone());
@@ -424,14 +531,23 @@ pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
         .filter(|suggestion| !selected_bank_txn_ids.contains(&suggestion.bank_transaction_id))
         .collect();
 
+    let currency_for_submit = form_currency.clone();
     let handle_submit = move |e: Event<FormData>| {
         e.prevent_default();
         let nav = nav.clone();
+        let currency_for_submit = currency_for_submit.clone();
         async move {
             submitting.set(true);
             form_error.set(None);
 
-            let entries = entry_rows_to_inputs(&entry_rows());
+            let entries = match entry_rows_to_inputs(&entry_rows(), &currency_for_submit) {
+                Ok(entries) => entries,
+                Err(err) => {
+                    form_error.set(Some(err));
+                    submitting.set(false);
+                    return;
+                }
+            };
 
             let date = chrono::NaiveDate::parse_from_str(&txn_date(), "%Y-%m-%d")
                 .unwrap_or_else(|_| chrono::Local::now().date_naive());
@@ -467,7 +583,7 @@ pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
                             div { class: "flex flex-col gap-2",
                                 strong { "Possible internal transfer" }
                                 span { class: "text-t2",
-                                    "Match {suggestion.internal_account_name.as_deref().unwrap_or(\"Unknown account\")} {suggestion.amount} {suggestion.currency} on {suggestion.date}"
+                                    "Match {suggestion.internal_account_name.as_deref().unwrap_or(\"Unknown account\")} {suggestion.amount} on {suggestion.date}"
                                 }
                             }
                             Button {
@@ -477,13 +593,7 @@ pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
                                     let source_account_name = source_account_name.clone();
                                     let suggestion = suggestion.clone();
                                     move |_| {
-                                        let (debit_amount_str, credit_amount_str) = if suggestion.amount
-                                            >= rust_decimal::Decimal::ZERO
-                                        {
-                                            (suggestion.amount.abs().to_string(), String::new())
-                                        } else {
-                                            (String::new(), suggestion.amount.abs().to_string())
-                                        };
+                                        let prefilled = EntryRow::from_bank_prefill(&suggestion);
                                         let mut rows = entry_rows.write();
                                         if let Some(blank_row) = rows
                                             .iter_mut()
@@ -492,29 +602,12 @@ pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
                                                     && row.memo.trim().is_empty()
                                                     && row.debit_amount_str.trim().is_empty()
                                                     && row.credit_amount_str.trim().is_empty()
+                                                    && !row.has_original_input()
                                             })
                                         {
-                                            blank_row.account_id_str = suggestion
-                                                .internal_account_id
-                                                .map(|id| id.to_string())
-                                                .unwrap_or_default();
-                                            blank_row.memo = suggestion.description.clone();
-                                            blank_row.debit_amount_str = debit_amount_str;
-                                            blank_row.credit_amount_str = credit_amount_str;
-                                            blank_row.locked_bank_transaction_id = Some(
-                                                suggestion.bank_transaction_id,
-                                            );
+                                            *blank_row = prefilled;
                                         } else {
-                                            rows.push(EntryRow {
-                                                account_id_str: suggestion
-                                                    .internal_account_id
-                                                    .map(|id| id.to_string())
-                                                    .unwrap_or_default(),
-                                                memo: suggestion.description.clone(),
-                                                debit_amount_str,
-                                                credit_amount_str,
-                                                locked_bank_transaction_id: Some(suggestion.bank_transaction_id),
-                                            });
+                                            rows.push(prefilled);
                                         }
                                         txn_desc
                                             .set(
@@ -541,6 +634,7 @@ pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
                     .to_string(),
                 submit_label: "Save transaction".to_string(),
                 submitting_label: "Saving transaction...".to_string(),
+                currency: form_currency,
                 accounts,
                 pending_bank_txns: pending_bank_txns_resource,
                 txn_date,
@@ -552,5 +646,58 @@ pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
                 onsubmit: handle_submit,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn complete_row(account_id: Uuid, debit: &str, credit: &str) -> EntryRow {
+        let mut row = EntryRow::new();
+        row.account_id_str = account_id.to_string();
+        row.debit_amount_str = debit.to_string();
+        row.credit_amount_str = credit.to_string();
+        row
+    }
+
+    #[test]
+    fn entry_rows_to_inputs_ignores_blank_rows_and_rejects_incomplete_receipt_rows() {
+        let cash = Uuid::new_v4();
+        let food = Uuid::new_v4();
+        let balanced = vec![
+            complete_row(food, "10.00", ""),
+            complete_row(cash, "", "10.00"),
+            EntryRow::new(),
+        ];
+
+        assert!(!balanced.iter().any(|r| r.is_incomplete(2)));
+        let parsed = entry_rows_to_inputs(&balanced, "EUR").unwrap();
+        assert_eq!(parsed.len(), 2);
+
+        // Third row has valid original receipt metadata (10 USD) but no account or booked amount.
+        let mut orphan_receipt = EntryRow::new();
+        orphan_receipt.original_amount_str = "10".to_string();
+        orphan_receipt.original_currency = "USD".to_string();
+        assert!(orphan_receipt.is_incomplete(2));
+
+        let with_orphan_receipt = vec![
+            complete_row(food, "10.00", ""),
+            complete_row(cash, "", "10.00"),
+            orphan_receipt,
+        ];
+        assert!(entry_rows_to_inputs(&with_orphan_receipt, "EUR").is_err());
+
+        // Third row has a booked amount but no account selected.
+        let mut missing_account = EntryRow::new();
+        missing_account.debit_amount_str = "5.00".to_string();
+        assert!(missing_account.is_incomplete(2));
+
+        let with_missing_account = vec![
+            complete_row(food, "10.00", ""),
+            complete_row(cash, "", "10.00"),
+            missing_account,
+        ];
+        assert!(entry_rows_to_inputs(&with_missing_account, "EUR").is_err());
     }
 }

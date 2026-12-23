@@ -33,6 +33,7 @@ pub struct ProviderSession {
 pub struct SyncableBankAccount {
     pub id: Uuid,
     pub user_id: Uuid,
+    pub currency: String,
     pub is_manual: bool,
     pub provider_account_uid: Option<String>,
     pub last_synced_at: Option<DateTime<Utc>>,
@@ -43,6 +44,9 @@ pub struct SyncableBankAccount {
 pub struct SyncCandidate {
     pub id: Uuid,
     pub last_synced_at: Option<DateTime<Utc>>,
+    pub connection_id: Uuid,
+    pub provider_session_id: String,
+    pub provider_account_uid: String,
 }
 
 #[derive(Debug, Clone)]

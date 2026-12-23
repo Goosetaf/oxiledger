@@ -1,0 +1,31 @@
+name: Lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.94.0 --profile minimal --component clippy --target wasm32-unknown-unknown
+          rustup default 1.94.0
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Lint server
+        run: cargo clippy --locked --all-targets --no-default-features --features server
+
+      - name: Lint web
+        run: cargo clippy --locked --all-targets --target wasm32-unknown-unknown

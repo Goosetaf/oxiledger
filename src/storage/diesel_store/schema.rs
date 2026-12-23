@@ -5,6 +5,22 @@ diesel::table! {
     use diesel::sql_types::*;
     use crate::storage::diesel_store::types::*;
 
+    currencies (code) {
+        code -> Text,
+        numeric_code -> Nullable<SmallInt>,
+        name -> Text,
+        minor_unit -> SmallInt,
+        symbol -> Nullable<Text>,
+        kind -> DbCurrencyKind,
+        withdrawn_on -> Nullable<Date>,
+        is_active -> Bool,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+    use crate::storage::diesel_store::types::*;
+
     users (id) {
         id -> DbUuid,
         username -> Text,
@@ -12,6 +28,7 @@ diesel::table! {
         password_hash -> Nullable<Text>,
         oidc_provider -> Nullable<Text>,
         oidc_subject -> Nullable<Text>,
+        currency -> Text,
         preferences -> DbJson,
         created_at -> DbTimestamp,
         updated_at -> DbTimestamp,
@@ -88,7 +105,9 @@ diesel::table! {
         transaction_id -> DbUuid,
         account_id -> DbUuid,
         entry_type -> DbEntryType,
-        amount -> DbMoney,
+        amount -> DbMinorUnits,
+        original_amount -> Nullable<DbMinorUnits>,
+        original_currency -> Nullable<Text>,
         memo -> Nullable<Text>,
         bank_transaction_id -> Nullable<DbUuid>,
         created_at -> DbTimestamp,
@@ -127,7 +146,7 @@ diesel::table! {
         name -> Nullable<Text>,
         currency -> Text,
         is_manual -> Bool,
-        balance -> Nullable<DbMoney>,
+        balance -> Nullable<DbMinorUnits>,
         last_synced_at -> Nullable<DbTimestamp>,
         created_at -> DbTimestamp,
     }
@@ -143,12 +162,13 @@ diesel::table! {
         user_id -> DbUuid,
         external_id -> Text,
         date -> Date,
-        amount -> DbMoney,
+        amount -> DbMinorUnits,
         currency -> Text,
+        original_amount -> Nullable<DbMinorUnits>,
+        original_currency -> Nullable<Text>,
         description -> Text,
         reference -> Nullable<Text>,
         status -> Text,
-        linked_journal_entry_id -> Nullable<DbUuid>,
         imported_at -> DbTimestamp,
     }
 }
@@ -171,13 +191,22 @@ diesel::table! {
     }
 }
 
+diesel::joinable!(accounts -> users (user_id));
+diesel::joinable!(transactions -> users (user_id));
 diesel::joinable!(journal_entries -> transactions (transaction_id));
 diesel::joinable!(journal_entries -> accounts (account_id));
+diesel::joinable!(journal_entries -> bank_transactions (bank_transaction_id));
 diesel::joinable!(bank_accounts -> bank_connections (bank_connection_id));
 diesel::joinable!(bank_accounts -> accounts (internal_account_id));
 diesel::joinable!(bank_transactions -> bank_accounts (bank_account_id));
 
+diesel::allow_columns_to_appear_in_same_group_by_clause!(
+    journal_entries::account_id,
+    users::currency,
+);
+
 diesel::allow_tables_to_appear_in_same_query!(
+    currencies,
     users,
     sessions,
     oidc_states,

@@ -382,6 +382,8 @@ struct GoCardlessTransaction {
     entry_reference: Option<String>,
     #[serde(rename = "transactionAmount")]
     transaction_amount: AmountValue,
+    #[serde(default, rename = "currencyExchange")]
+    currency_exchange: Option<serde_json::Value>,
     #[serde(default, rename = "bookingDate")]
     booking_date: Option<String>,
     #[serde(default, rename = "valueDate")]
@@ -409,6 +411,29 @@ impl GoCardlessTransaction {
             .as_deref()
             .or(self.value_date.as_deref())
             .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+    }
+
+    fn original_purchase(&self, booked_amount: Decimal) -> (Option<Decimal>, Option<String>) {
+        let Some(exchange) = self.currency_exchange.as_ref() else {
+            return (None, None);
+        };
+        let instructed = match exchange {
+            serde_json::Value::Array(items) => items.iter().find_map(|v| v.get("instructedAmount")),
+            serde_json::Value::Object(_) => exchange.get("instructedAmount"),
+            _ => None,
+        };
+        let Some(instructed) = instructed else {
+            return (None, None);
+        };
+        let Ok(instructed) = serde_json::from_value::<AmountValue>(instructed.clone()) else {
+            return (None, None);
+        };
+        super::provider::parse_original_purchase(
+            booked_amount,
+            &self.transaction_amount.currency,
+            &instructed.amount,
+            &instructed.currency,
+        )
     }
 
     fn description(&self) -> String {
@@ -560,11 +585,14 @@ impl BankSyncProvider for GoCardlessProvider {
                 continue;
             };
 
+            let (original_amount, original_currency) = txn.original_purchase(amount);
             results.push(ProviderTransaction {
                 external_id,
                 date,
                 amount,
                 currency: txn.transaction_amount.currency.clone(),
+                original_amount,
+                original_currency,
                 description: txn.description(),
                 reference: txn.end_to_end_id,
             });
