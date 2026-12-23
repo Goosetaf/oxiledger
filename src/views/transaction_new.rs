@@ -1,5 +1,8 @@
+use crate::components::{
+    button::{Action, Button},
+    layout::{Notice, Tone, PAGE},
+};
 use crate::{
-    components::button::Button,
     models::bank_sync::BankTransactionPrefill,
     models::transaction::{CreateTransactionRequest, JournalEntryInput},
     views::{
@@ -366,18 +369,18 @@ pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
         Some(Ok(p)) => p,
         Some(Err(err)) => {
             return rsx! {
-                div { class: "app-container",
-                    div { class: "page-stack",
-                        div { class: "message message-error", "Failed to load bank transaction: {err}" }
+                div { class: PAGE,
+                    div { class: "flex flex-col gap-6",
+                        Notice { tone: Tone::Error, "Failed to load bank transaction: {err}" }
                     }
                 }
             };
         }
         None => {
             return rsx! {
-                div { class: "app-container",
-                    div { class: "page-stack",
-                        div { class: "message message-info", "Loading bank transaction..." }
+                div { class: PAGE,
+                    div { class: "flex flex-col gap-6",
+                        Notice { "Loading bank transaction..." }
                     }
                 }
             };
@@ -460,18 +463,18 @@ pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
     };
 
     rsx! {
-        div { class: "page-stack",
+        div { class: "flex flex-col gap-6",
             for suggestion in transfer_suggestions {
-                div { class: "app-container message message-info",
-                    div { class: "actions-row",
-                        div { class: "stack-sm",
+                Notice { class: PAGE,
+                    div { class: "flex flex-wrap items-center gap-3",
+                        div { class: "flex flex-col gap-2",
                             strong { "Possible internal transfer" }
-                            span { class: "supporting-text",
+                            span { class: "text-t2",
                                 "Match {suggestion.internal_account_name.as_deref().unwrap_or(\"Unknown account\")} {suggestion.amount} {suggestion.currency} on {suggestion.date}"
                             }
                         }
                         Button {
-                            class: "btn btn-secondary btn-sm".to_string(),
+                            class: Action::Secondary.small(),
                             onclick: {
                                 let source_account_name = source_account_name.clone();
                                 let suggestion = suggestion.clone();

@@ -1,3 +1,4 @@
+use crate::components::layout::{Notice, Tone, PAGE};
 use crate::{
     models::{
         account::Account,
@@ -88,18 +89,18 @@ pub fn EditTransaction(id: Uuid) -> Element {
         Some(Ok(transaction)) => transaction,
         Some(Err(err)) => {
             return rsx! {
-                div { class: "app-container",
-                    div { class: "page-stack",
-                        div { class: "message message-error", "{err}" }
+                div { class: PAGE,
+                    div { class: "flex flex-col gap-6",
+                        Notice { tone: Tone::Error, "{err}" }
                     }
                 }
             };
         }
         None => {
             return rsx! {
-                div { class: "app-container",
-                    div { class: "page-stack",
-                        div { class: "message message-info", "Loading transaction..." }
+                div { class: PAGE,
+                    div { class: "flex flex-col gap-6",
+                        Notice { "Loading transaction..." }
                     }
                 }
             };

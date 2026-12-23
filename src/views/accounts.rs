@@ -1,4 +1,9 @@
-use crate::components::button::Button;
+use crate::components::{
+    button::{Action, Button},
+    card::{Metric, FIGURE, METRICS},
+    layout::{Notice, Tone, CHIP, EMPTY, EMPTY_ICON, HEADER, HEADING, PAGE, TITLE},
+    table::{ACTIONS, CELL, CHEVRON, COLUMN, EXPAND, META, NAME, ROW, TABLE, VALUE},
+};
 use dioxus::prelude::*;
 use uuid::Uuid;
 
@@ -94,83 +99,81 @@ pub fn Accounts() -> Element {
     let inactive_accounts = total_accounts.saturating_sub(active_accounts);
 
     rsx! {
-        div { class: "app-container",
-            div { class: "page-stack",
-                div { class: "section-header",
+        div { class: PAGE,
+            div { class: "flex flex-col gap-6",
+                div { class: HEADER,
                     div {
-                        h1 { class: "section-title", "Accounts" }
-                        p { class: "section-subtitle hide-on-mobile",
+                        h1 { class: TITLE, "Accounts" }
+                        p { class: "mt-1.5 wrap-anywhere text-t2 max-tablet:hidden",
                             "Manage your ledger accounts and their statuses."
                         }
                     }
                     Link {
-                        class: "btn btn-primary",
+                        class: Action::Primary.regular(),
                         to: crate::Route::NewAccount {},
                         "New account"
                     }
                 }
 
-                div { class: "metric-grid hide-on-mobile",
-                    article { class: "metric-card",
-                        p { class: "metric-label", "Total accounts" }
-                        p { class: "metric-value", "{total_accounts}" }
+                div { class: "{METRICS} max-tablet:hidden",
+                    Metric { label: "Total accounts",
+                        p { class: FIGURE, "{total_accounts}" }
                     }
-                    article { class: "metric-card",
-                        p { class: "metric-label", "Active accounts" }
-                        p { class: "metric-value", "{active_accounts}" }
+                    Metric { label: "Active accounts",
+                        p { class: FIGURE, "{active_accounts}" }
                     }
-                    article { class: "metric-card",
-                        p { class: "metric-label", "Inactive accounts" }
-                        p { class: "metric-value", "{inactive_accounts}" }
+                    Metric { label: "Inactive accounts",
+                        p { class: FIGURE, "{inactive_accounts}" }
                     }
                 }
 
                 if let Some(err) = action_error() {
-                    div { class: "message message-error", "{err}" }
+                    Notice { tone: Tone::Error, "{err}" }
                 }
 
                 if accounts.is_empty() {
-                    div { class: "empty-state",
-                        div { class: "empty-icon", "+" }
-                        h3 { class: "section-title", "No accounts created yet" }
-                        p { class: "supporting-text",
+                    div { class: EMPTY,
+                        div { class: EMPTY_ICON, "+" }
+                        h3 { class: HEADING, "No accounts created yet" }
+                        p { class: "text-t2",
                             "Create your first ledger account to start recording activity."
                         }
                     }
                 } else {
-                    table { class: "glass-card data-table stack-rows",
+                    table { class: TABLE,
                         thead {
                             tr {
-                                th { "Code" }
-                                th { "Name" }
-                                th { "Type" }
-                                th { "Normal" }
-                                th { "Status" }
-                                th { class: "col-right", "Action" }
+                                th { class: "{COLUMN} text-left", "Code" }
+                                th { class: "{COLUMN} text-left", "Name" }
+                                th { class: "{COLUMN} text-left", "Type" }
+                                th { class: "{COLUMN} text-left", "Normal" }
+                                th { class: "{COLUMN} text-left", "Status" }
+                                th { class: "{COLUMN} text-right", "Action" }
                             }
                         }
                         tbody {
                             for account in accounts {
-                                tr { class: "row-expandable",
-                                    td { class: "mono muted m-lead",
+                                tr { class: "{ROW} group max-tablet:pr-10 max-tablet:has-checked:bg-s2",
+                                    td { class: "{CELL} font-figures tabular-nums font-semibold text-t2 max-tablet:min-w-11 max-tablet:text-sm",
                                         {account.code.as_deref().unwrap_or("-")}
                                     }
-                                    td { class: "m-title",
-                                        div { class: "stack-sm",
+                                    td { class: "{CELL} {NAME}",
+                                        div { class: "flex flex-col gap-0.5 tablet:gap-2",
                                             label {
-                                                class: "label-strong row-toggle-label",
+                                                class: "{EXPAND} font-medium wrap-anywhere",
                                                 r#for: format!("account-{}-toggle", account.id),
                                                 "{account.name}"
                                             }
                                             if let Some(description) = account.description.clone() {
-                                                span { class: "tiny-text", "{description}" }
+                                                span { class: "text-sm text-t3", "{description}" }
                                             }
                                         }
                                     }
-                                    td { class: "muted m-meta", "{account.account_type}" }
-                                    td { class: "muted m-hide", "{account.normal_balance}" }
-                                    td { class: "m-value",
-                                        span { class: if account.is_active { "chip chip-positive" } else { "chip chip-warning" },
+                                    td { class: "{CELL} {META} tablet:text-t2 max-tablet:ml-13.5", "{account.account_type}" }
+                                    td { class: "{CELL} text-t2 max-tablet:hidden", "{account.normal_balance}" }
+                                    td { class: "{CELL} {VALUE} {CHEVRON}",
+                                        span { class: "{CHIP}",
+                                            class: if account.is_active { "bg-positive-soft text-pos" } else { "bg-warning-soft text-warn" },
                                             if account.is_active {
                                                 "Active"
                                             } else {
@@ -179,23 +182,23 @@ pub fn Accounts() -> Element {
                                         }
                                         input {
                                             id: format!("account-{}-toggle", account.id),
-                                            class: "row-toggle",
+
                                             r#type: "checkbox",
                                             r#autocomplete: "off",
                                             hidden: true,
                                         }
                                     }
-                                    td { class: "col-right m-actions",
-                                        div { class: "actions-row justify-end",
+                                    td { class: "{CELL} {ACTIONS} max-tablet:relative max-tablet:z-1 max-tablet:hidden max-tablet:group-has-checked:block",
+                                        div { class: "flex flex-wrap items-center gap-2 tablet:justify-end",
                                             Link {
-                                                class: "btn btn-secondary btn-sm",
+                                                class: Action::Secondary.small(),
                                                 to: crate::Route::EditAccount {
                                                     id: account.id,
                                                 },
                                                 "Edit"
                                             }
                                             Button {
-                                                class: "btn btn-secondary btn-sm".to_string(),
+                                                class: Action::Secondary.small(),
                                                 onclick: move |_| handle_toggle(account.id),
                                                 if account.is_active {
                                                     "Deactivate"
@@ -204,7 +207,7 @@ pub fn Accounts() -> Element {
                                                 }
                                             }
                                             Button {
-                                                class: "btn btn-danger btn-sm".to_string(),
+                                                class: format!("{} max-tablet:ml-auto", Action::Danger.small()),
                                                 onclick: move |_| handle_delete(account.id),
                                                 "Delete"
                                             }

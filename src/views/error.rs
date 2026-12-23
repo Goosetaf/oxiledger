@@ -1,3 +1,7 @@
+use crate::components::{
+    button::Action,
+    layout::{Notice, Tone, PAGE, TITLE},
+};
 use dioxus::prelude::*;
 use dioxus::CapturedError;
 use dioxus_router::ParseRouteError;
@@ -121,14 +125,14 @@ pub fn LoginRedirectNotice(title: String, message: String) -> Element {
     commit_redirect(&Route::Login {});
 
     rsx! {
-        div { class: "status-shell",
-            div { class: "status-panel",
-                span { class: "eyebrow", "Authentication Required" }
-                div { class: "status-code", "302" }
-                h1 { class: "section-title", "{title}" }
-                p { class: "supporting-text", "{message}" }
-                div { class: "status-actions",
-                    Link { to: crate::Route::Login {}, class: "btn btn-primary", "Go to login" }
+        div { class: "grid min-h-screen place-items-center px-4 py-8",
+            div { class: "flex w-full max-w-3xl flex-col items-center gap-4 rounded-card bg-s1 p-8 text-center",
+                span { class: "text-sm text-t2 font-medium", "Authentication Required" }
+                div { class: "font-figures text-6xl sm:text-8xl font-bold text-sun tracking-tighter", "302" }
+                h1 { class: TITLE, "{title}" }
+                p { class: "text-t2", "{message}" }
+                div { class: "flex flex-wrap justify-center gap-3",
+                    Link { to: crate::Route::Login {}, class: Action::Primary.regular(), "Go to login" }
                 }
             }
         }
@@ -159,20 +163,20 @@ pub fn StatusPage(
     detail: Option<String>,
 ) -> Element {
     rsx! {
-        div { class: "status-shell",
-            div { class: "status-panel",
-                span { class: "eyebrow", "{eyebrow}" }
-                div { class: "status-code", "{status_code}" }
-                h1 { class: "section-title", "{title}" }
-                p { class: "supporting-text", "{message}" }
+        div { class: "grid min-h-screen place-items-center px-4 py-8",
+            div { class: "flex w-full max-w-3xl flex-col items-center gap-4 rounded-card bg-s1 p-8 text-center",
+                span { class: "text-sm text-t2 font-medium", "{eyebrow}" }
+                div { class: "font-figures text-6xl sm:text-8xl font-bold text-sun tracking-tighter", "{status_code}" }
+                h1 { class: TITLE, "{title}" }
+                p { class: "text-t2", "{message}" }
                 if let Some(detail) = detail.filter(|value| !value.trim().is_empty()) {
-                    pre { class: "status-detail", "{detail}" }
+                    pre { class: "rounded-md bg-s2 p-4 text-left font-mono text-sm text-t3 whitespace-pre-wrap wrap-anywhere", "{detail}" }
                 }
-                div { class: "status-actions",
-                    Link { to: primary_route, class: "btn btn-primary", "{primary_label}" }
+                div { class: "flex flex-wrap justify-center gap-3",
+                    Link { to: primary_route, class: Action::Primary.regular(), "{primary_label}" }
                     Link {
                         to: crate::Route::Login {},
-                        class: "btn btn-secondary",
+                        class: Action::Secondary.regular(),
                         "Sign in"
                     }
                 }
@@ -186,20 +190,20 @@ pub fn InternalError(error: ErrorContext) -> Element {
     let _ = error;
 
     rsx! {
-        div { class: "app-container",
-            div { class: "page-stack",
-                div { class: "message message-error",
+        div { class: PAGE,
+            div { class: "flex flex-col gap-6",
+                Notice { tone: Tone::Error,
                     div {
-                        div { style: "font-size: 2rem; font-weight: 800; margin-bottom: 4px;",
+                        div { class: "mb-1 text-3xl font-extrabold",
                             "500"
                         }
-                        div { style: "font-weight: 600; margin-bottom: 8px;", "Something went wrong" }
-                        div { style: "opacity: 0.7; font-size: 0.875rem; margin-bottom: 16px;",
+                        div { class: "mb-2 font-semibold", "Something went wrong" }
+                        div { class: "mb-4 text-sm opacity-70",
                             "An unexpected error occurred. Please try again or return to the dashboard."
                         }
                         Link {
                             to: Route::Dashboard {},
-                            style: "text-decoration: underline; font-size: 0.875rem;",
+                            class: "text-sm underline",
                             "Go back to the dashboard"
                         }
                     }

@@ -1,3 +1,4 @@
+use crate::components::layout::{Notice, Tone, PAGE};
 use dioxus::prelude::*;
 
 use crate::Route;
@@ -23,26 +24,26 @@ pub fn NotFound(segments: Vec<String>) -> Element {
     commit_not_found_status(path.as_deref().unwrap_or("unknown path"));
 
     rsx! {
-        div { class: "app-container",
-            div { class: "page-stack",
-                div { class: "message message-error",
+        div { class: PAGE,
+            div { class: "flex flex-col gap-6",
+                Notice { tone: Tone::Error,
                     div {
-                        div { style: "font-size: 2rem; font-weight: 800; margin-bottom: 4px;",
+                        div { class: "mb-1 text-3xl font-extrabold",
                             "404"
                         }
-                        div { style: "font-weight: 600; margin-bottom: 8px;", "Page not found" }
+                        div { class: "mb-2 font-semibold", "Page not found" }
                         if let Some(path) = path {
-                            div { style: "opacity: 0.7; font-size: 0.875rem; margin-bottom: 16px;",
+                            div { class: "mb-4 text-sm opacity-70",
                                 "The path \"{path}\" doesn't exist."
                             }
                         } else {
-                            div { style: "opacity: 0.7; font-size: 0.875rem; margin-bottom: 16px;",
+                            div { class: "mb-4 text-sm opacity-70",
                                 "The page you requested doesn't exist."
                             }
                         }
                         Link {
                             to: Route::Dashboard {},
-                            style: "text-decoration: underline; font-size: 0.875rem;",
+                            class: "text-sm underline",
                             "Go back to the dashboard"
                         }
                     }

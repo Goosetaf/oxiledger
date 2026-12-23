@@ -1,8 +1,4 @@
-@layer theme, base, components, utilities;
-@import "tailwindcss/theme.css" layer(theme);
-@import "tailwindcss/utilities.css" layer(utilities) source(none);
-@import "./components.css" layer(components);
-@import "./shell.css" layer(components);
+@import "tailwindcss" source(none);
 @source "../src";
 
 @font-face {
@@ -25,7 +21,34 @@
   --radius-sm: 12px;
   --radius-md: 14px;
   --radius-lg: 16px;
-  --radius-card: 26px;
+  --radius-card: 1.5rem;
+  --breakpoint-tablet: 56.25rem;
+  --breakpoint-wide: 68.75rem;
+  --breakpoint-narrow: 22.5rem;
+  --text-tab: 0.625rem;
+  --container-editor: 55rem;
+  --container-compact: 22.5rem;
+  --container-rail: 8rem;
+  --breakpoint-phone: 40.0625rem;
+  --color-avatar: #CDB2FF;
+  --spacing-gutter-left: max(1rem, env(safe-area-inset-left));
+  --spacing-gutter-right: max(1rem, env(safe-area-inset-right));
+  --spacing-safe-top: env(safe-area-inset-top);
+  --spacing-safe-start: calc(1rem + env(safe-area-inset-top));
+  --spacing-safe-end: calc(1rem + env(safe-area-inset-bottom));
+  --spacing-safe-tabs: calc(0.625rem + env(safe-area-inset-bottom));
+  --spacing-safe-content: calc(8rem + env(safe-area-inset-bottom));
+  --shadow-button: 0 4px 0 #120B1A;
+  --shadow-pressed: 0 1px 0 #120B1A;
+  --color-danger: #FF9DB3;
+  --color-danger-edge: #CF5F7B;
+  --color-line-hover: #54426A;
+  --background-image-prism: conic-gradient(from 248deg,
+    rgb(255 255 255 / 55%), #FF6F8E 3%, #FFB36B 6%, #F2EC74 9%, #74EDA4 12%,
+    #63CBFF 15%, #9A8CFF 18%, rgb(255 255 255 / 55%) 22%, rgb(255 255 255 / 20%) 36%,
+    rgb(255 255 255 / 55%) 50%, #9A8CFF 53%, #63CBFF 56%, #74EDA4 59%, #F2EC74 62%,
+    #FFB36B 65%, #FF6F8E 68%, rgb(255 255 255 / 55%) 72%, rgb(255 255 255 / 20%) 86%,
+    rgb(255 255 255 / 55%));
   --radius-full: 9999px;
   --shadow-raised: 0 36px 72px -36px rgba(5, 2, 9, .95), 0 14px 28px -14px rgba(5, 2, 9, .7);
   --ease-spring: var(--spring);
@@ -58,7 +81,6 @@
   --negative-soft: color-mix(in srgb, var(--neg) 12%, var(--s1));
   --warning-soft: color-mix(in srgb, var(--warn) 12%, var(--s1));
 
-  --content-max: 1240px;
   color-scheme: dark;
 }
 
@@ -86,16 +108,29 @@
 }
 
 @layer base {
-  *, ::before, ::after { @apply box-border border-0 border-solid; }
-  html { @apply min-h-full bg-page; }
-  body { @apply m-0 min-h-screen bg-page font-body text-base text-t1 antialiased accent-sun; }
-  a { @apply text-inherit no-underline; }
-  button, input, select, textarea { font: inherit; }
-  button { border: 0; }
-  img, svg { @apply block max-w-full; }
-  table { @apply w-full border-collapse; }
-  [hidden] { display: none !important; }
-  :focus-visible { @apply outline-3 outline-solid outline-sun outline-offset-3; }
+  body {
+    min-height: 100vh;
+    background: var(--page);
+    color: var(--t1);
+    font-family: var(--font-body);
+    accent-color: var(--sun);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  @media (width < theme(--breakpoint-phone)) {
+    html {
+      scroll-padding-block: calc(4.5rem + env(safe-area-inset-top)) calc(7rem + env(safe-area-inset-bottom));
+    }
+  }
+
+  html:has([aria-controls="primary-navigation"][aria-expanded="true"]) {
+    overflow: hidden;
+  }
+
+  :focus-visible {
+    outline: 3px solid var(--sun);
+    outline-offset: 3px;
+  }
 
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {

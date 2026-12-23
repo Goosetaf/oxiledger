@@ -1,4 +1,10 @@
-use crate::{components::button::Button, models::account::AccountType};
+use crate::components::{
+    button::{Action, Button},
+    card::PANEL,
+    form::{CONTROL, FIELD, LABEL},
+    layout::{Notice, Tone, HEADER, PAGE, TITLE},
+};
+use crate::models::account::AccountType;
 use dioxus::prelude::*;
 
 #[component]
@@ -22,51 +28,51 @@ pub fn AccountForm(
     };
 
     rsx! {
-        div { class: "app-container",
-            div { class: "page-stack",
-                div { class: "section-header",
+        div { class: PAGE,
+            div { class: "flex flex-col gap-6",
+                div { class: HEADER,
                     div {
-                        h1 { class: "section-title", "{heading}" }
-                        p { class: "section-subtitle", "{subtitle}" }
+                        h1 { class: TITLE, "{heading}" }
+                        p { class: "mt-1.5 wrap-anywhere text-t2", "{subtitle}" }
                     }
                 }
 
-                section { class: "section-card",
+                section { class: "{PANEL} flex flex-col gap-4",
                     if let Some(err) = form_error() {
-                        div { class: "message message-error", "{err}" }
+                        Notice { tone: Tone::Error, "{err}" }
                     }
 
                     form {
-                        class: "stack-lg",
+                        class: "flex flex-col gap-4",
                         onsubmit: move |event| onsubmit.call(event),
-                        div { class: "form-grid two-up",
-                            div { class: "field-block",
+                        div { class: "grid gap-4 tablet:grid-cols-2",
+                            div { class: FIELD,
                                 label {
-                                    class: "field-label",
+                                    class: LABEL,
                                     r#for: "account-code",
                                     "Code"
                                 }
                                 input {
                                     id: "account-code",
-                                    class: "input",
+                                    class: CONTROL,
                                     r#type: "text",
                                     r#autocomplete: "off",
                                     placeholder: "1000",
                                     value: code,
                                     oninput: move |e| code.set(e.value()),
                                 }
-                                span { class: "field-note", "Optional, but useful for clean reporting." }
+                                span { class: "text-sm text-t3", "Optional, but useful for clean reporting." }
                             }
 
-                            div { class: "field-block",
+                            div { class: FIELD,
                                 label {
-                                    class: "field-label",
+                                    class: LABEL,
                                     r#for: "account-name",
                                     "Name"
                                 }
                                 input {
                                     id: "account-name",
-                                    class: "input",
+                                    class: CONTROL,
                                     r#type: "text",
                                     r#autocomplete: "off",
                                     placeholder: "Cash",
@@ -77,16 +83,16 @@ pub fn AccountForm(
                             }
                         }
 
-                        div { class: "form-grid two-up",
-                            div { class: "field-block",
+                        div { class: "grid gap-4 tablet:grid-cols-2",
+                            div { class: FIELD,
                                 label {
-                                    class: "field-label",
+                                    class: LABEL,
                                     r#for: "account-type",
                                     "Type"
                                 }
                                 select {
                                     id: "account-type",
-                                    class: "select",
+                                    class: CONTROL,
                                     r#autocomplete: "off",
                                     onchange: move |e| {
                                         account_type
@@ -129,25 +135,24 @@ pub fn AccountForm(
                                 }
                             }
 
-                            div { class: "field-block",
-                                label { class: "field-label", "Default normal balance" }
+                            div { class: FIELD,
+                                label { class: LABEL, "Default normal balance" }
                                 div {
-                                    class: "input",
-                                    style: "display:flex; align-items:center;",
+                                    class: "flex min-h-12 items-center rounded-md border-2 border-line px-3 text-t3",
                                     "{account_type().default_normal_balance()}"
                                 }
                             }
                         }
 
-                        div { class: "field-block",
+                        div { class: FIELD,
                             label {
-                                class: "field-label",
+                                class: LABEL,
                                 r#for: "account-description",
                                 "Description"
                             }
                             textarea {
                                 id: "account-description",
-                                class: "textarea",
+                                class: "{CONTROL} min-h-24 resize-y py-3",
                                 r#autocomplete: "off",
                                 placeholder: "Add a quick note about the account's purpose",
                                 value: description,
@@ -155,9 +160,9 @@ pub fn AccountForm(
                             }
                         }
 
-                        div { class: "actions-row justify-end",
+                        div { class: "flex flex-wrap items-center justify-end gap-3",
                             Button {
-                                class: "btn btn-primary".to_string(),
+                                class: Action::Primary.regular(),
                                 r#type: "submit",
                                 disabled: submitting(),
                                 "{button_label}"

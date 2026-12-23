@@ -1,3 +1,4 @@
+use crate::components::layout::{Notice, PAGE};
 use dioxus::prelude::*;
 use uuid::Uuid;
 
@@ -148,8 +149,8 @@ fn AppFrame() -> Element {
             },
             SuspenseBoundary {
                 fallback: |_| rsx! {
-                    div { class: "app-container",
-                        div { class: "message message-info", "Loading page..." }
+                    div { class: PAGE,
+                        Notice { "Loading page..." }
                     }
                 },
                 Outlet::<Route> {}

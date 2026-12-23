@@ -1,10 +1,14 @@
-use crate::{
-    components::button::Button,
-    models::{
-        account::Account,
-        bank_sync::BankTransactionPrefill,
-        transaction::{EntryType, JournalEntry},
-    },
+use crate::components::{
+    button::{Action, Button},
+    card::PANEL,
+    form::{CONTROL, FIELD, LABEL},
+    layout::{Notice, Tone, HEADER, PAGE, TITLE},
+    table::COLUMN,
+};
+use crate::models::{
+    account::Account,
+    bank_sync::BankTransactionPrefill,
+    transaction::{EntryType, JournalEntry},
 };
 use dioxus::prelude::*;
 use rust_decimal::Decimal;
@@ -207,10 +211,14 @@ pub fn TransactionForm(
         }
     };
 
+    const ENTRY_CELL: &str = "min-w-0 @editor:border-t @editor:border-line @editor:p-3 @editor:align-top \
+        @max-editor:before:block @max-editor:before:mb-1.5 @max-editor:before:text-t3 \
+        @max-editor:before:text-xs @max-editor:before:font-medium @max-editor:before:content-[attr(data-label)]";
+
     let submit_button_class = if is_balanced() {
-        "btn btn-primary"
+        Action::Primary.regular()
     } else {
-        "btn btn-secondary"
+        Action::Secondary.regular()
     };
 
     let button_label = if submitting() {
@@ -220,38 +228,38 @@ pub fn TransactionForm(
     };
 
     rsx! {
-        div { class: "app-container",
-            div { class: "page-stack",
-                div { class: "section-header",
+        div { class: PAGE,
+            div { class: "flex flex-col gap-6",
+                div { class: HEADER,
                     div {
-                        h1 { class: "section-title", "{heading}" }
-                        p { class: "section-subtitle", "{subtitle}" }
+                        h1 { class: TITLE, "{heading}" }
+                        p { class: "mt-1.5 wrap-anywhere text-t2", "{subtitle}" }
                     }
                 }
 
-                section { class: "editor-shell",
+                section { class: "{PANEL} @container",
                     if accounts.is_empty() {
-                        div { class: "message message-info",
+                        Notice {
                             "You need at least one account before posting a transaction."
                         }
                     } else {
                         form {
-                            class: "stack-lg",
+                            class: "flex flex-col gap-4",
                             onsubmit: move |event| onsubmit.call(event),
                             if let Some(err) = form_error() {
-                                div { class: "message message-error", "{err}" }
+                                Notice { tone: Tone::Error, "{err}" }
                             }
 
-                            div { class: "form-grid three-up",
-                                div { class: "field-block",
+                            div { class: "grid gap-4 wide:grid-cols-3",
+                                div { class: FIELD,
                                     label {
-                                        class: "field-label",
+                                        class: LABEL,
                                         r#for: "txn-date",
                                         "Date"
                                     }
                                     input {
                                         id: "txn-date",
-                                        class: "input",
+                                        class: "{CONTROL} max-tablet:appearance-none max-tablet:[&::-webkit-date-and-time-value]:text-left",
                                         r#type: "date",
                                         r#autocomplete: "off",
                                         value: txn_date,
@@ -259,15 +267,15 @@ pub fn TransactionForm(
                                         required: true,
                                     }
                                 }
-                                div { class: "field-block",
+                                div { class: FIELD,
                                     label {
-                                        class: "field-label",
+                                        class: LABEL,
                                         r#for: "txn-description",
                                         "Description"
                                     }
                                     input {
                                         id: "txn-description",
-                                        class: "input",
+                                        class: CONTROL,
                                         r#type: "text",
                                         r#autocomplete: "off",
                                         placeholder: "Monthly office rent",
@@ -276,15 +284,15 @@ pub fn TransactionForm(
                                         required: true,
                                     }
                                 }
-                                div { class: "field-block",
+                                div { class: FIELD,
                                     label {
-                                        class: "field-label",
+                                        class: LABEL,
                                         r#for: "txn-reference",
                                         "Reference"
                                     }
                                     input {
                                         id: "txn-reference",
-                                        class: "input",
+                                        class: CONTROL,
                                         r#type: "text",
                                         r#autocomplete: "off",
                                         placeholder: "Optional external reference",
@@ -296,29 +304,30 @@ pub fn TransactionForm(
 
                             Button {
                                 r#type: "button",
-                                class: "btn btn-secondary btn-sm entry-add".to_string(),
+                                class: format!("{} @max-editor:order-1", Action::Secondary.small()),
                                 onclick: handle_add_row,
                                 "+ Add line"
                             }
 
-                            table { class: "data-table entry-table",
-                                thead {
+                            table { class: "w-full border-separate border-spacing-0 @max-editor:block @max-editor:[&>tbody]:block",
+                                thead { class: "@max-editor:hidden",
                                     tr {
-                                        th { "Account" }
-                                        th { "Bank txn" }
-                                        th { "Memo" }
-                                        th { "Debit" }
-                                        th { "Credit" }
-                                        th { class: "col-actions", "Actions" }
+                                        th { class: "{COLUMN} text-left", "Account" }
+                                        th { class: "{COLUMN} text-left", "Bank txn" }
+                                        th { class: "{COLUMN} text-left", "Memo" }
+                                        th { class: "{COLUMN} text-left", "Debit" }
+                                        th { class: "{COLUMN} text-left", "Credit" }
+                                        th { class: "{COLUMN} text-left", "Actions" }
                                     }
                                 }
                                 for (index , row) in rows.iter().cloned().enumerate() {
-                                    tr { class: if row.is_locked() { "entry-row-locked" } else { "" },
+                                    tr { class: "group @max-editor:grid @max-editor:grid-cols-2 @max-editor:gap-3 @max-editor:rounded-lg @max-editor:p-3 @max-editor:not-last:mb-3",
+                                        class: if row.is_locked() { "bg-warning-soft" } else { "@max-editor:bg-s2" },
                                         td {
-                                            class: "entry-account",
+                                            class: "{ENTRY_CELL} @max-editor:col-span-full @max-editor:row-start-1",
                                             "data-label": "Account",
                                             select {
-                                                class: "select",
+                                                class: CONTROL,
                                                 r#autocomplete: "off",
                                                 disabled: row.is_locked(),
                                                 aria_label: "Account",
@@ -344,23 +353,23 @@ pub fn TransactionForm(
                                         }
 
                                         td {
-                                            class: "entry-bank",
+                                            class: "{ENTRY_CELL} @max-editor:col-span-full @max-editor:row-start-4 @max-editor:pr-26 @max-compact:has-[select]:pr-0",
                                             "data-label": "Bank transaction",
                                             {
                                                 let available_bank_txns = available_bank_txns_by_row[index].clone();
                                                 let options = available_bank_txns.clone();
                                                 rsx! {
                                                     if row.is_locked() {
-                                                        span { class: "tiny-text muted", "Linked" }
+                                                        span { class: "text-sm text-t3", "Linked" }
                                                     } else if pending_bank_txn_state.is_none() {
-                                                        span { class: "tiny-text muted", "Loading..." }
+                                                        span { class: "text-sm text-t3", "Loading..." }
                                                     } else if pending_bank_txn_state.as_ref().is_some_and(Result::is_err) {
-                                                        span { class: "tiny-text text-negative", "Lookup failed" }
+                                                        span { class: "text-sm text-neg", "Lookup failed" }
                                                     } else if available_bank_txns.is_empty() {
-                                                        span { class: "tiny-text muted", "No same-date matches" }
+                                                        span { class: "text-sm text-t3", "No same-date matches" }
                                                     } else {
                                                         select {
-                                                            class: "select",
+                                                            class: CONTROL,
                                                             aria_label: "Bank transaction",
                                                             r#autocomplete: "off",
                                                             onchange: move |e| {
@@ -407,10 +416,10 @@ pub fn TransactionForm(
                                         }
 
                                         td {
-                                            class: "entry-memo",
+                                            class: "{ENTRY_CELL} @max-editor:col-span-full @max-editor:row-start-3 @max-editor:before:hidden",
                                             "data-label": "Memo",
                                             input {
-                                                class: "input",
+                                                class: CONTROL,
                                                 r#type: "text",
                                                 r#autocomplete: "off",
                                                 placeholder: "Optional note",
@@ -427,10 +436,10 @@ pub fn TransactionForm(
                                         }
 
                                         td {
-                                            class: "entry-debit",
+                                            class: "{ENTRY_CELL} @max-editor:row-start-2 @max-editor:col-start-1",
                                             "data-label": "Debit",
                                             input {
-                                                class: "input",
+                                                class: "{CONTROL} text-right font-figures tabular-nums",
                                                 r#type: "text",
                                                 r#autocomplete: "off",
                                                 inputmode: "decimal",
@@ -454,10 +463,10 @@ pub fn TransactionForm(
                                         }
 
                                         td {
-                                            class: "entry-credit",
+                                            class: "{ENTRY_CELL} @max-editor:row-start-2 @max-editor:col-start-2",
                                             "data-label": "Credit",
                                             input {
-                                                class: "input",
+                                                class: "{CONTROL} text-right font-figures tabular-nums",
                                                 r#type: "text",
                                                 r#autocomplete: "off",
                                                 inputmode: "decimal",
@@ -480,10 +489,10 @@ pub fn TransactionForm(
                                             }
                                         }
 
-                                        td { class: "align-end entry-remove",
+                                        td { class: "@editor:border-t @editor:border-line @editor:p-3 @editor:align-top @max-editor:col-span-full @max-editor:row-start-4 @max-editor:self-end @max-editor:justify-self-end @max-compact:group-has-[td:nth-child(2)_select]:row-start-5",
                                             Button {
                                                 r#type: "button",
-                                                class: if row.is_locked() { "btn btn-warning btn-sm".to_string() } else { "btn btn-danger btn-sm".to_string() },
+                                                class: if row.is_locked() { Action::Warning.small() } else { Action::Danger.small() },
                                                 aria_label: "Remove entry row".to_string(),
                                                 onclick: move |_| handle_remove_row(index),
                                                 if row.is_locked() {
@@ -497,19 +506,20 @@ pub fn TransactionForm(
                                 }
                             }
 
-                            div { class: "composer-summary",
-                                div { class: "summary-metrics",
-                                    div { class: "summary-pill",
-                                        span { class: "summary-pill-label", "Debits" }
-                                        span { class: "summary-pill-value mono", "{debit_total}" }
+                            div { class: "flex flex-wrap gap-3 @max-editor:order-2 @max-editor:flex-col @editor:items-center @editor:justify-between",
+                                div { class: "grid grid-cols-2 gap-2 @editor:flex @editor:flex-wrap",
+                                    div { class: "rounded-sm bg-s2 px-3 py-2",
+                                        span { class: "block mb-1 text-sm font-medium text-t2", "Debits" }
+                                        span { class: "font-figures font-bold tabular-nums", "{debit_total}" }
                                     }
-                                    div { class: "summary-pill",
-                                        span { class: "summary-pill-label", "Credits" }
-                                        span { class: "summary-pill-value mono", "{credit_total}" }
+                                    div { class: "rounded-sm bg-s2 px-3 py-2",
+                                        span { class: "block mb-1 text-sm font-medium text-t2", "Credits" }
+                                        span { class: "font-figures font-bold tabular-nums", "{credit_total}" }
                                     }
-                                    div { class: if is_balanced() { "summary-pill chip-positive" } else { "summary-pill chip-negative" },
-                                        span { class: "summary-pill-label", "Status" }
-                                        span { class: "summary-pill-value",
+                                    div { class: "col-span-full rounded-sm px-3 py-2",
+                                        class: if is_balanced() { "bg-positive-soft text-pos" } else { "bg-negative-soft text-neg" },
+                                        span { class: "block mb-1 text-sm font-medium text-t2", "Status" }
+                                        span { class: "font-bold",
                                             if has_conflicting_rows() {
                                                 "One side per line"
                                             } else if is_balanced() {
@@ -521,7 +531,7 @@ pub fn TransactionForm(
                                     }
                                 }
                                 Button {
-                                    class: submit_button_class.to_string(),
+                                    class: submit_button_class,
                                     r#type: "submit",
                                     disabled: !is_balanced() || submitting() || accounts.is_empty(),
                                     "{button_label}"

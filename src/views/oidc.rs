@@ -1,3 +1,8 @@
+use crate::components::{
+    button::Action,
+    card::AuthPanel,
+    layout::{Notice, HEADING},
+};
 use crate::{models::user::AuthOptions, views::login::get_auth_options};
 use dioxus::prelude::*;
 
@@ -18,9 +23,9 @@ pub fn OidcLogin() -> Element {
         Some(Err(e)) => return Err(e.into()),
         None => {
             return rsx! {
-                div { class: "auth-shell",
-                    div { class: "auth-shell-inner",
-                        div { class: "message message-info", "Loading..." }
+                div { class: "grid min-h-screen place-items-center px-4 py-6",
+                    div { class: "min-w-0 w-full max-w-xl",
+                        Notice { "Loading..." }
                     }
                 }
             };
@@ -28,59 +33,38 @@ pub fn OidcLogin() -> Element {
     };
 
     rsx! {
-        div { class: "auth-shell",
-            div { class: "auth-shell-inner",
-                section { class: "auth-panel auth-panel-single",
-                    div { class: "auth-panel-header",
-                        div { class: "auth-brand",
-                            div { class: "auth-brand-mark",
-                                img {
-                                    src: asset!("/assets/header.svg"),
-                                    alt: "OxiLedger logo",
-                                }
-                            }
-                            div { class: "brand-copy",
-                                span { class: "brand-title", "OxiLedger" }
-                                span { class: "brand-subtitle", "Single sign-on" }
-                            }
+        AuthPanel { subtitle: "Single sign-on",
+            div { class: "flex flex-col gap-2",
+                span { class: "text-sm text-t2 font-medium", "Single Sign-On" }
+                h2 { class: HEADING, "Sign in with your organisation" }
+                p { class: "text-t2",
+                    "Choose your identity provider below to continue."
+                }
+            }
+
+            if providers.is_empty() {
+                Notice {
+                    "No identity providers are configured. Contact your administrator."
+                }
+            } else {
+                div { class: "flex flex-col gap-4",
+                    for provider in &providers {
+                        a {
+                            href: format!("/auth/oidc/{}/start", provider.id),
+                            class: format!("{} w-full", Action::Secondary.regular()),
+                            "Sign in with {provider.name}"
                         }
                     }
+                }
+            }
 
-                    div { class: "auth-panel-body",
-                        div { class: "auth-copy",
-                            span { class: "eyebrow", "Single Sign-On" }
-                            h2 { class: "section-title", "Sign in with your organisation" }
-                            p { class: "supporting-text",
-                                "Choose your identity provider below to continue."
-                            }
-                        }
-
-                        if providers.is_empty() {
-                            div { class: "message message-info",
-                                "No identity providers are configured. Contact your administrator."
-                            }
-                        } else {
-                            div { class: "auth-stack",
-                                for provider in &providers {
-                                    a {
-                                        href: format!("/auth/oidc/{}/start", provider.id),
-                                        class: "btn btn-secondary btn-block",
-                                        "Sign in with {provider.name}"
-                                    }
-                                }
-                            }
-                        }
-
-                        if password_enabled {
-                            p { class: "auth-footnote",
-                                "Or "
-                                Link {
-                                    to: crate::Route::Login {},
-                                    class: "auth-link",
-                                    "sign in with your local account"
-                                }
-                            }
-                        }
+            if password_enabled {
+                p { class: "text-sm text-t3",
+                    "Or "
+                    Link {
+                        to: crate::Route::Login {},
+                        class: "font-bold text-sun",
+                        "sign in with your local account"
                     }
                 }
             }
@@ -96,42 +80,21 @@ pub fn OidcLogin() -> Element {
 #[component]
 pub fn OidcCallback() -> Element {
     rsx! {
-        div { class: "auth-shell",
-            div { class: "auth-shell-inner",
-                section { class: "auth-panel auth-panel-single",
-                    div { class: "auth-panel-header",
-                        div { class: "auth-brand",
-                            div { class: "auth-brand-mark",
-                                img {
-                                    src: asset!("/assets/header.svg"),
-                                    alt: "OxiLedger logo",
-                                }
-                            }
-                            div { class: "brand-copy",
-                                span { class: "brand-title", "OxiLedger" }
-                                span { class: "brand-subtitle", "Completing sign-in" }
-                            }
-                        }
-                    }
-
-                    div { class: "auth-panel-body",
-                        div { class: "auth-copy",
-                            span { class: "eyebrow", "Redirecting" }
-                            h2 { class: "section-title", "Completing sign-in..." }
-                            p { class: "supporting-text",
-                                "Please wait while we verify your identity and create your session."
-                            }
-                        }
-
-                        div { class: "message message-info", "Finalising authentication..." }
-
-                        Link {
-                            to: crate::Route::Login {},
-                            class: "btn btn-secondary",
-                            "Back to sign in"
-                        }
-                    }
+        AuthPanel { subtitle: "Completing sign-in",
+            div { class: "flex flex-col gap-2",
+                span { class: "text-sm text-t2 font-medium", "Redirecting" }
+                h2 { class: HEADING, "Completing sign-in..." }
+                p { class: "text-t2",
+                    "Please wait while we verify your identity and create your session."
                 }
+            }
+
+            Notice { "Finalising authentication..." }
+
+            Link {
+                to: crate::Route::Login {},
+                class: Action::Secondary.regular(),
+                "Back to sign in"
             }
         }
     }

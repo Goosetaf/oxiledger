@@ -1,3 +1,9 @@
+use crate::components::{
+    button::Action,
+    card::PANEL,
+    form::{CONTROL, FIELD, LABEL},
+    layout::{Notice, Tone, HEADER, PAGE, TITLE},
+};
 use crate::{models::account::Account, models::bank_sync::BankAccountRecord};
 use dioxus::prelude::*;
 use uuid::Uuid;
@@ -79,18 +85,18 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
         Some(Ok(account)) => account,
         Some(Err(err)) => {
             return rsx! {
-                div { class: "app-container",
-                    div { class: "page-stack",
-                        div { class: "message message-error", "{err}" }
+                div { class: PAGE,
+                    div { class: "flex flex-col gap-6",
+                        Notice { tone: Tone::Error, "{err}" }
                     }
                 }
             };
         }
         None => {
             return rsx! {
-                div { class: "app-container",
-                    div { class: "page-stack",
-                        div { class: "message message-info", "Loading bank account..." }
+                div { class: PAGE,
+                    div { class: "flex flex-col gap-6",
+                        Notice { "Loading bank account..." }
                     }
                 }
             };
@@ -165,33 +171,33 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
     };
 
     rsx! {
-        div { class: "app-container",
-            div { class: "page-stack",
-                div { class: "section-header",
+        div { class: PAGE,
+            div { class: "flex flex-col gap-6",
+                div { class: HEADER,
                     div {
-                        h1 { class: "section-title", "Edit bank account" }
-                        p { class: "section-subtitle",
+                        h1 { class: TITLE, "Edit bank account" }
+                        p { class: "mt-1.5 wrap-anywhere text-t2",
                             "Update the imported bank account details and linked ledger account."
                         }
                     }
                 }
 
-                section { class: "section-card",
+                section { class: "{PANEL} flex flex-col gap-4",
                     if let Some(err) = form_error() {
-                        div { class: "message message-error", "{err}" }
+                        Notice { tone: Tone::Error, "{err}" }
                     }
 
-                    form { class: "stack-lg", onsubmit: handle_submit,
-                        div { class: "form-grid two-up",
-                            div { class: "field-block",
+                    form { class: "flex flex-col gap-4", onsubmit: handle_submit,
+                        div { class: "grid gap-4 tablet:grid-cols-2",
+                            div { class: FIELD,
                                 label {
-                                    class: "field-label",
+                                    class: LABEL,
                                     r#for: "bank-account-name",
                                     "Name"
                                 }
                                 input {
                                     id: "bank-account-name",
-                                    class: "input",
+                                    class: CONTROL,
                                     r#type: "text",
                                     value: name,
                                     oninput: move |e| name.set(e.value()),
@@ -199,15 +205,15 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
                                 }
                             }
 
-                            div { class: "field-block",
+                            div { class: FIELD,
                                 label {
-                                    class: "field-label",
+                                    class: LABEL,
                                     r#for: "bank-account-currency",
                                     "Currency"
                                 }
                                 input {
                                     id: "bank-account-currency",
-                                    class: "input",
+                                    class: CONTROL,
                                     r#type: "text",
                                     maxlength: 3,
                                     value: currency,
@@ -217,31 +223,31 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
                             }
                         }
 
-                        div { class: "form-grid two-up",
-                            div { class: "field-block",
+                        div { class: "grid gap-4 tablet:grid-cols-2",
+                            div { class: FIELD,
                                 label {
-                                    class: "field-label",
+                                    class: LABEL,
                                     r#for: "bank-account-iban",
                                     "IBAN"
                                 }
                                 input {
                                     id: "bank-account-iban",
-                                    class: "input",
+                                    class: CONTROL,
                                     r#type: "text",
                                     value: iban,
                                     oninput: move |e| iban.set(e.value()),
                                 }
                             }
 
-                            div { class: "field-block",
+                            div { class: FIELD,
                                 label {
-                                    class: "field-label",
+                                    class: LABEL,
                                     r#for: "bank-account-linked-account",
                                     "Linked ledger account"
                                 }
                                 select {
                                     id: "bank-account-linked-account",
-                                    class: "select",
+                                    class: CONTROL,
                                     value: internal_account_id,
                                     onchange: move |e| internal_account_id.set(e.value()),
                                     option {
@@ -265,16 +271,16 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
                             }
                         }
 
-                        div { class: "actions-row justify-end",
+                        div { class: "flex flex-wrap items-center justify-end gap-3",
                             Link {
-                                class: "btn btn-secondary",
+                                class: Action::Secondary.regular(),
                                 to: crate::Route::BankAccountDetail {
                                     id,
                                 },
                                 "Cancel"
                             }
                             button {
-                                class: "btn btn-primary",
+                                class: Action::Primary.regular(),
                                 r#type: "submit",
                                 disabled: submitting(),
                                 "{button_label}"

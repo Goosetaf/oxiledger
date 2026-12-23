@@ -1,4 +1,9 @@
-use crate::components::button::Button;
+use crate::components::{
+    button::{Action, Button},
+    card::AuthPanel,
+    form::{CONTROL, FIELD, LABEL},
+    layout::{Notice, Tone, HEADING},
+};
 use crate::views::error::Redirect;
 use dioxus::prelude::*;
 
@@ -115,9 +120,9 @@ pub fn Login() -> Element {
         Some(Err(e)) => return Err(e.into()),
         None => {
             return rsx! {
-                div { class: "auth-shell",
-                    div { class: "auth-shell-inner",
-                        div { class: "message message-info", "Loading..." }
+                div { class: "grid min-h-screen place-items-center px-4 py-6",
+                    div { class: "min-w-0 w-full max-w-xl",
+                        Notice { "Loading..." }
                     }
                 }
             };
@@ -162,122 +167,101 @@ pub fn Login() -> Element {
     };
 
     rsx! {
-        div { class: "auth-shell",
-            div { class: "auth-shell-inner",
-                div { class: "auth-panel auth-panel-single",
-                    div { class: "auth-panel-header",
-                        div { class: "auth-brand",
-                            div { class: "auth-brand-mark",
-                                img {
-                                    src: asset!("/assets/header.svg"),
-                                    alt: "OxiLedger logo",
-                                }
-                            }
-                            div { class: "brand-copy",
-                                span { class: "brand-title", "OxiLedger" }
-                                span { class: "brand-subtitle", "Sign in to continue" }
-                            }
+        AuthPanel { subtitle: "Sign in to continue",
+            div { class: "flex flex-col gap-2",
+                span { class: "text-sm text-t2 font-medium", "Welcome Back" }
+                h2 { class: HEADING, "Sign in to your workspace" }
+                if password_enabled {
+                    p { class: "text-t2",
+                        "Use your local account credentials to continue."
+                    }
+                } else {
+                    p { class: "text-t2",
+                        "Use your organisation's single sign-on to continue."
+                    }
+                }
+            }
+
+            if let Some(err) = error_msg() {
+                Notice { tone: Tone::Error, "{err}" }
+            }
+
+            // OIDC provider buttons (shown when providers exist)
+            if !providers.is_empty() {
+                div { class: "flex flex-col gap-4",
+                    for provider in &providers {
+                        a {
+                            href: format!("/auth/oidc/{}/start", provider.id),
+                            class: format!("{} w-full", Action::Secondary.regular()),
+                            "Sign in with {provider.name}"
+                        }
+                    }
+                }
+            }
+
+            // Divider only when both methods are visible
+            if password_enabled && !providers.is_empty() {
+                div { class: "text-center text-t3",
+                    span { "or" }
+                }
+            }
+
+            // Classic username + password form
+            if password_enabled {
+                form { class: "flex flex-col gap-4", onsubmit: handle_submit,
+                    div { class: FIELD,
+                        label {
+                            class: LABEL,
+                            r#for: "username",
+                            "Username"
+                        }
+                        input {
+                            id: "username",
+                            class: CONTROL,
+                            r#type: "text",
+                            placeholder: "Enter your username",
+                            value: username,
+                            oninput: move |e| username.set(e.value()),
+                            required: true,
                         }
                     }
 
-                    section { class: "auth-panel-body",
-                        div { class: "auth-copy",
-                            span { class: "eyebrow", "Welcome Back" }
-                            h2 { class: "section-title", "Sign in to your workspace" }
-                            if password_enabled {
-                                p { class: "supporting-text",
-                                    "Use your local account credentials to continue."
-                                }
-                            } else {
-                                p { class: "supporting-text",
-                                    "Use your organisation's single sign-on to continue."
-                                }
-                            }
+                    div { class: FIELD,
+                        label {
+                            class: LABEL,
+                            r#for: "password",
+                            "Password"
                         }
-
-                        if let Some(err) = error_msg() {
-                            div { class: "message message-error", "{err}" }
+                        input {
+                            id: "password",
+                            class: CONTROL,
+                            r#type: "password",
+                            placeholder: "Enter your password",
+                            value: password,
+                            oninput: move |e| password.set(e.value()),
+                            required: true,
                         }
+                    }
 
-                        // OIDC provider buttons (shown when providers exist)
-                        if !providers.is_empty() {
-                            div { class: "auth-stack",
-                                for provider in &providers {
-                                    a {
-                                        href: format!("/auth/oidc/{}/start", provider.id),
-                                        class: "btn btn-secondary btn-block",
-                                        "Sign in with {provider.name}"
-                                    }
-                                }
-                            }
+                    Button {
+                        class: format!("{} w-full", Action::Primary.regular()),
+                        r#type: "submit",
+                        disabled: submitting(),
+                        if submitting() {
+                            "Signing in..."
+                        } else {
+                            "Sign in"
                         }
+                    }
+                }
 
-                        // Divider only when both methods are visible
-                        if password_enabled && !providers.is_empty() {
-                            div { class: "auth-divider",
-                                span { "or" }
-                            }
-                        }
-
-                        // Classic username + password form
-                        if password_enabled {
-                            form { class: "auth-stack", onsubmit: handle_submit,
-                                div { class: "field-block",
-                                    label {
-                                        class: "field-label",
-                                        r#for: "username",
-                                        "Username"
-                                    }
-                                    input {
-                                        id: "username",
-                                        class: "input",
-                                        r#type: "text",
-                                        placeholder: "Enter your username",
-                                        value: username,
-                                        oninput: move |e| username.set(e.value()),
-                                        required: true,
-                                    }
-                                }
-
-                                div { class: "field-block",
-                                    label {
-                                        class: "field-label",
-                                        r#for: "password",
-                                        "Password"
-                                    }
-                                    input {
-                                        id: "password",
-                                        class: "input",
-                                        r#type: "password",
-                                        placeholder: "Enter your password",
-                                        value: password,
-                                        oninput: move |e| password.set(e.value()),
-                                        required: true,
-                                    }
-                                }
-
-                                Button {
-                                    class: "btn btn-primary btn-block".to_string(),
-                                    r#type: "submit",
-                                    disabled: submitting(),
-                                    if submitting() {
-                                        "Signing in..."
-                                    } else {
-                                        "Sign in"
-                                    }
-                                }
-                            }
-
-                            if registration {
-                                p { class: "auth-footnote",
-                                    "Need access? "
-                                    Link {
-                                        to: crate::Route::Register {},
-                                        class: "auth-link",
-                                        "Create an account"
-                                    }
-                                }
-                            }
+                if registration {
+                    p { class: "text-sm text-t3",
+                        "Need access? "
+                        Link {
+                            to: crate::Route::Register {},
+                            class: "font-bold text-sun",
+                            "Create an account"
                         }
                     }
                 }

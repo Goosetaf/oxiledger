@@ -17,7 +17,7 @@ pub enum Destination {
 fn nav_icon(paths: Element) -> Element {
     rsx! {
         svg {
-            class: "icon",
+            class: "size-5.5 shrink-0",
             view_box: "0 0 24 24",
             fill: "none",
             stroke: "currentColor",
