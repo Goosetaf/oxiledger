@@ -13,9 +13,6 @@ pub struct TransactionDraft {
     pub entries: Vec<JournalEntryInput>,
 }
 
-/// An entry that names a bank transaction links it, and removing the entry returns it to
-/// pending. A write fails with a conflict unless the named bank transaction is pending or
-/// already linked to the transaction being saved.
 #[async_trait]
 pub trait TransactionRepository: Send + Sync {
     async fn list(&self, user_id: Uuid) -> StorageResult<Vec<Transaction>>;

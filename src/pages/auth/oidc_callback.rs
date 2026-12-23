@@ -4,11 +4,6 @@ use crate::components::{
 };
 use dioxus::prelude::*;
 
-/// Transitional page shown while the OIDC callback is being processed.
-///
-/// In practice the browser is redirected server-side directly to `/` after a
-/// successful callback, so users should only see this page briefly or if
-/// something went wrong before the axum handler ran.
 #[component]
 pub fn OidcCallback() -> Element {
     rsx! {

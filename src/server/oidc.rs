@@ -21,8 +21,6 @@ use crate::storage::{
     Storage, StorageResult,
 };
 
-// ── Config types ─────────────────────────────────────────────────────────────
-
 fn build_http_client() -> Result<reqwest::Client, reqwest::Error> {
     reqwest::ClientBuilder::new()
         .redirect(reqwest::redirect::Policy::none())
@@ -37,7 +35,6 @@ pub struct GroupsClaim {
 
 impl AdditionalClaims for GroupsClaim {}
 
-/// Provider metadata fields that openidconnect's core set does not model.
 #[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
 struct ProviderMetadataAdditional {
     #[serde(default)]
@@ -46,7 +43,6 @@ struct ProviderMetadataAdditional {
 
 impl AdditionalProviderMetadata for ProviderMetadataAdditional {}
 
-/// Provider metadata plus the RFC 9207 `iss` support flag.
 type OidcProviderMetadata = ProviderMetadata<
     ProviderMetadataAdditional,
     CoreAuthDisplay,
@@ -62,8 +58,6 @@ type OidcProviderMetadata = ProviderMetadata<
     CoreSubjectIdentifierType,
 >;
 
-/// Whether an authorization response's `iss` names the expected provider.
-/// RFC 9207 §2.4 requires simple string comparison.
 fn issuer_matches(expected: &str, actual: &str) -> bool {
     expected == actual
 }
@@ -79,7 +73,6 @@ type OidcTokenResponse = StandardTokenResponse<
     CoreTokenType,
 >;
 
-/// Like `CoreClient`, but ID tokens carry the `groups` claim.
 type StoredOidcClient = Client<
     GroupsClaim,
     CoreAuthDisplay,
@@ -100,48 +93,36 @@ type StoredOidcClient = Client<
     EndpointMaybeSet,
 >;
 
-/// `OIDC_N_ALLOWED_GROUPS`, where `*` means anyone.
 #[derive(Clone)]
 pub enum AllowedGroups {
     Anyone,
     Only(Vec<String>),
 }
 
-/// A single fully-configured OIDC provider (secrets included — server only).
 #[derive(Clone)]
 pub struct OidcProvider {
-    /// Stable string ID derived from the env-var index, e.g. `"1"`, `"2"`.
     pub id: String,
-    /// Display name shown on the login button.
     pub name: String,
     issuer: IssuerUrl,
     client_id: ClientId,
     client_secret: ClientSecret,
     redirect_uri: RedirectUrl,
-    /// Discovered state, cached across sign-ins. The client's signing keys go
-    /// stale when the provider rotates them, so a failed verification
-    /// re-discovers and replaces it.
     state: Arc<RwLock<ProviderState>>,
-    /// When `true`, anyone this provider signs in gets an account on their first sign-in.
     pub allow_registration: bool,
-    /// Who may sign in through this provider, checked on every sign-in.
     pub allowed_groups: AllowedGroups,
 }
 
 #[derive(Clone)]
 struct ProviderState {
     client: StoredOidcClient,
-    /// Whether the provider advertised `authorization_response_iss_parameter_supported`.
     requires_iss: bool,
 }
 
 impl OidcProvider {
-    /// The cached state, cloned so no lock is held across await points.
     fn state(&self) -> ProviderState {
         self.state.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Re-discovers the provider, caches the resulting state, and returns it.
     async fn refresh(&self, http_client: &reqwest::Client) -> Result<ProviderState, String> {
         let metadata = OidcProviderMetadata::discover_async(self.issuer.clone(), http_client)
             .await
@@ -173,18 +154,14 @@ fn build_state(
     }
 }
 
-/// App-level OIDC configuration shared across requests via `Arc`.
 #[derive(Clone, Default)]
 pub struct OidcConfig {
     pub providers: Vec<OidcProvider>,
-    /// When `true`, the `/api/auth/login` endpoint and the login form are disabled.
     pub disable_password_login: bool,
-    /// When `true`, anyone can create a password account. OIDC has its own per-provider setting.
     pub allow_registration: bool,
 }
 
 impl OidcConfig {
-    /// Returns a minimal [`OidcProviderInfo`] list safe to send to the client.
     pub fn provider_infos(&self) -> Vec<crate::models::oidc::OidcProviderInfo> {
         self.providers
             .iter()
@@ -195,13 +172,10 @@ impl OidcConfig {
             .collect()
     }
 
-    /// Find a provider by its ID string.
     pub fn find(&self, id: &str) -> Option<&OidcProvider> {
         self.providers.iter().find(|p| p.id == id)
     }
 }
-
-// ── Config loading ────────────────────────────────────────────────────────────
 
 fn env_var_is_true(name: &str) -> bool {
     std::env::var(name)
@@ -209,9 +183,6 @@ fn env_var_is_true(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Load all OIDC providers from environment variables and perform OIDC discovery
-/// for each.  Providers without a complete set of required vars are skipped with
-/// a warning; a gap in numbering stops the scan.
 pub async fn load_config() -> OidcConfig {
     let disable_password_login = env_var_is_true("DISABLE_PASSWORD_LOGIN");
     let allow_registration = env_var_is_true("ALLOW_REGISTRATION");
@@ -236,7 +207,7 @@ pub async fn load_config() -> OidcConfig {
 
         let issuer = match std::env::var(format!("{prefix}ISSUER")) {
             Ok(v) => v,
-            Err(_) => break, // gap → stop scanning
+            Err(_) => break,
         };
 
         let client_id = match std::env::var(format!("{prefix}CLIENT_ID")) {
@@ -289,7 +260,6 @@ pub async fn load_config() -> OidcConfig {
             AllowedGroups::Only(groups)
         };
 
-        // Perform OIDC discovery (fetches /.well-known/openid-configuration).
         let issuer_url = match IssuerUrl::new(issuer.clone()) {
             Ok(u) => u,
             Err(e) => {
@@ -345,12 +315,6 @@ pub async fn load_config() -> OidcConfig {
     }
 }
 
-// ── Axum handlers ─────────────────────────────────────────────────────────────
-
-/// `GET /auth/oidc/:provider_id/start`
-///
-/// Generates a PKCE challenge + CSRF state, persists them in `oidc_states`,
-/// then redirects the browser to the provider's authorization endpoint.
 pub async fn handle_start(
     axum::extract::Path(provider_id): axum::extract::Path<String>,
     axum::extract::Extension(storage): axum::extract::Extension<Storage>,
@@ -416,11 +380,6 @@ pub async fn handle_start(
     axum::response::Redirect::temporary(auth_url.as_str()).into_response()
 }
 
-/// `GET /auth/oidc/callback?code=...&state=...`
-///
-/// Validates the CSRF state, exchanges the authorization code for tokens, extracts
-/// identity claims, checks the user's groups and that the identity may have an account,
-/// upserts the user row, creates a session, and redirects to `/`.
 pub async fn handle_callback(
     axum::extract::Query(params): axum::extract::Query<CallbackParams>,
     axum::extract::Extension(storage): axum::extract::Extension<Storage>,
@@ -441,7 +400,6 @@ pub async fn handle_callback(
         }
     };
 
-    // 1. Look up + consume the state row (validates CSRF + retrieves PKCE verifier).
     let state_row = storage.sessions.consume_oidc_state(&params.state).await;
 
     let state_row = match state_row {
@@ -476,8 +434,6 @@ pub async fn handle_callback(
 
     let mut state = provider.state();
 
-    // RFC 9207 §2.4: providers that advertise support must send `iss` on all
-    // authorization responses (including errors), and it must match the expected issuer.
     match params.iss {
         Some(iss) => {
             if !issuer_matches(provider.issuer.as_str(), &iss) {
@@ -500,8 +456,6 @@ pub async fn handle_callback(
         None => {}
     }
 
-    // The provider answers with `error` instead of `code` when it rejects or the
-    // user cancels (RFC 6749 §4.1.2.1).
     if let Some(error) = params.error {
         eprintln!(
             "[oidc] Provider returned error `{error}`: {}",
@@ -528,7 +482,6 @@ pub async fn handle_callback(
         }
     };
 
-    // 2. Exchange authorization code for tokens.
     let code = AuthorizationCode::new(code);
     let pkce_verifier = PkceCodeVerifier::new(state_row.pkce_verifier);
     let nonce = Nonce::new(state_row.nonce);
@@ -562,8 +515,6 @@ pub async fn handle_callback(
         }
     };
 
-    // 3. Verify and decode the ID token. The cached keys only go stale when the
-    // provider rotates them, so a failed verification is the signal to re-discover.
     let id_token = match token_response.id_token() {
         Some(t) => t,
         None => {
@@ -610,7 +561,6 @@ pub async fn handle_callback(
         }
     };
 
-    // 4. Extract identity claims.
     let subject = claims.subject().to_string();
     let identity = OidcIdentity {
         provider: provider.id.clone(),
@@ -622,13 +572,11 @@ pub async fn handle_callback(
         .map(|e| e.to_string())
         .unwrap_or_else(|| format!("{subject}@unknown"));
 
-    // preferred_username → fallback to email prefix.
     let username: String = claims
         .preferred_username()
         .map(|u| u.to_string())
         .unwrap_or_else(|| email.split('@').next().unwrap_or(&subject).to_string());
 
-    // 5. Providers limited to some groups only let their members in, on every sign-in.
     if let AllowedGroups::Only(allowed) = &provider.allowed_groups {
         let groups = user_groups(&state.client, &token_response, claims, &http_client).await;
         if !groups.iter().any(|g| allowed.contains(g)) {
@@ -640,7 +588,6 @@ pub async fn handle_callback(
         }
     }
 
-    // 6. Unless registration is open, require an existing account or an empty instance to set up.
     if !provider.allow_registration {
         match has_account_or_set_up(&storage, &username, &email, &identity).await {
             Ok(true) => {}
@@ -662,7 +609,6 @@ pub async fn handle_callback(
         }
     }
 
-    // 7. Upsert the user row.
     let user_id: Uuid = match storage
         .users
         .upsert_oidc(&username, &email, &identity)
@@ -670,8 +616,6 @@ pub async fn handle_callback(
     {
         Ok(id) => id,
         Err(e) => {
-            // The username might collide with an existing local user.
-            // Re-try with a suffixed username derived from the subject.
             eprintln!("[oidc] User upsert failed (possibly duplicate username): {e}");
             let fallback_username = format!("{username}_{}", &subject[..8.min(subject.len())]);
             match storage
@@ -692,7 +636,6 @@ pub async fn handle_callback(
         }
     };
 
-    // 8. Create a local session cookie (same mechanism as password login).
     let token = match crate::server::auth::create_session(&storage, user_id).await {
         Ok(t) => t,
         Err(e) => {
@@ -708,13 +651,12 @@ pub async fn handle_callback(
     let mut cookie = tower_cookies::Cookie::new(crate::server::auth::SESSION_COOKIE, token);
     cookie.set_http_only(true);
     cookie.set_path("/");
-    cookie.set_same_site(tower_cookies::cookie::SameSite::Lax); // Lax required for cross-site redirect
+    cookie.set_same_site(tower_cookies::cookie::SameSite::Lax);
     cookies.add(cookie);
 
     axum::response::Redirect::temporary("/").into_response()
 }
 
-/// The user's groups from the ID token, falling back to the user info endpoint.
 async fn user_groups(
     client: &StoredOidcClient,
     token_response: &OidcTokenResponse,
@@ -731,7 +673,6 @@ async fn user_groups(
         Some(claims.subject().clone()),
     ) {
         Ok(r) => r,
-        // The provider has no user info endpoint.
         Err(_) => return Vec::new(),
     };
 
@@ -747,7 +688,6 @@ async fn user_groups(
     }
 }
 
-/// Whether the identity has an account, creating it as the first user on an empty instance.
 async fn has_account_or_set_up(
     storage: &Storage,
     username: &str,
@@ -771,16 +711,13 @@ async fn has_account_or_set_up(
     Ok(created.is_some())
 }
 
-/// Query parameters received on the OIDC callback URL.
 #[derive(serde::Deserialize)]
 pub struct CallbackParams {
     pub state: String,
     pub code: Option<String>,
-    /// Present instead of `code` when the provider rejects the request or the user cancels.
     pub error: Option<String>,
     pub error_description: Option<String>,
     pub error_uri: Option<String>,
-    /// The provider's issuer, when it implements RFC 9207.
     pub iss: Option<String>,
 }
 

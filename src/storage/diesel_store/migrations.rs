@@ -25,7 +25,6 @@ struct ForeignKeyViolationRow {
 pub fn run(conn: &mut DbConnection) -> StorageResult<()> {
     match conn {
         DbConnection::Postgres(pg) => {
-            // Keeps instances that start together from migrating at the same time.
             pg.batch_execute(&format!("SELECT pg_advisory_lock({MIGRATION_LOCK})"))?;
             let migrated = adopt_sqlx_history(pg).and_then(|()| {
                 pg.run_pending_migrations(POSTGRES)
@@ -35,8 +34,6 @@ pub fn run(conn: &mut DbConnection) -> StorageResult<()> {
             pg.batch_execute(&format!("SELECT pg_advisory_unlock({MIGRATION_LOCK})"))?;
             migrated
         }
-        // SQLite requires foreign_keys = OFF outside the transaction when migrations rebuild
-        // referenced tables; PRAGMA foreign_key_check verifies integrity before committing.
         DbConnection::Sqlite(sqlite) => {
             if !sqlite.has_pending_migration(SQLITE).map_err(failed)? {
                 return Ok(());
@@ -68,8 +65,6 @@ fn failed(err: Box<dyn std::error::Error + Send + Sync>) -> StorageError {
     StorageError::Other(format!("Failed to run database migrations: {err}"))
 }
 
-/// Databases created before the move to Diesel recorded their migrations in sqlx's table.
-/// Copies that record over, so those migrations are not run a second time.
 fn adopt_sqlx_history(pg: &mut PgConnection) -> StorageResult<()> {
     pg.batch_execute(
         r#"
@@ -208,16 +203,11 @@ mod tests {
         let jpy_pos_delta_d1 = uuid::Uuid::new_v4();
         let jpy_pos_delta_d2 = uuid::Uuid::new_v4();
         let jpy_pos_delta_c = uuid::Uuid::new_v4();
-        // EUR linked credit 0.008 (80) with two 0.004 (40) debits -> bank debit rounds to -1c,
-        // journal credit adjusts to -2c to stay balanced, so the stale link must be unlinked.
         let eur_diverge_txn = uuid::Uuid::new_v4();
         let eur_diverge_d1 = uuid::Uuid::new_v4();
         let eur_diverge_d2 = uuid::Uuid::new_v4();
         let eur_diverge_c = uuid::Uuid::new_v4();
         let eur_diverge_bank_txn = uuid::Uuid::new_v4();
-        // Debits 0.506 + 0.506 (51c + 51c = 102c) vs linked credit 1.000 (100c) + unlinked
-        // credit 0.012 (1c): delta = +1c must be absorbed by the unlinked credit so the
-        // linked credit stays at 100c and keeps its bank link.
         let eur_prefer_unlinked_txn = uuid::Uuid::new_v4();
         let eur_prefer_d1 = uuid::Uuid::new_v4();
         let eur_prefer_d2 = uuid::Uuid::new_v4();
@@ -240,11 +230,6 @@ mod tests {
             )
             .unwrap();
 
-            // v1 SQLite stored amounts scaled by 10,000 (e.g. 12.34 EUR = 123400, 1500 JPY = 15000000).
-            // Also test sub-minor-unit legacy rounding (0.40 JPY = 4000 -> clamped to 1 JPY),
-            // split-line rounding balance preservation (both negative and positive deltas),
-            // preference for unlinked entries during balance adjustment, unlinking diverged bank links,
-            // and duplicate legacy bank_transactions.linked_journal_entry_id cleanup.
             let seed = format!(
                 "INSERT INTO users (id, username, email, password_hash, created_at, updated_at) VALUES
                     ('{eur_user}', 'eur_user', 'eur@example.com', 'hash', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
@@ -296,7 +281,6 @@ mod tests {
         }
 
         let storage = Storage::connect(&url).await.unwrap();
-        // Reconnecting when already up to date succeeds cleanly.
         let _storage_again = Storage::connect(&url).await.unwrap();
 
         assert_eq!(storage.currencies.for_user(eur_user).await.unwrap(), "EUR");
@@ -320,7 +304,6 @@ mod tests {
         assert_eq!(jpy_ba.currency, "JPY");
         assert_eq!(jpy_ba.balance, Some(Money::new(2500, "JPY")));
 
-        // Verify split-line rounded transactions stayed strictly balanced (debits == credits).
         for (owner, split_txn_id) in [
             (jpy_user, jpy_neg_delta_txn),
             (jpy_user, jpy_pos_delta_txn),
@@ -349,7 +332,6 @@ mod tests {
             assert!(txn.entries.iter().all(|e| e.amount.amount > 0));
         }
 
-        // 1234 + 2 + 102 = 1338 cents across the three balanced EUR transactions.
         assert_eq!(
             storage.accounts.balance(eur_user, eur_food).await.unwrap(),
             1338
@@ -358,7 +340,6 @@ mod tests {
             storage.accounts.balance(eur_user, eur_cash).await.unwrap(),
             -1338
         );
-        // 1500 + 1 + 3 + 4 = 1508 JPY across all four balanced JPY transactions.
         assert_eq!(
             storage.accounts.balance(jpy_user, jpy_food).await.unwrap(),
             1508
@@ -383,7 +364,6 @@ mod tests {
         assert_eq!(linked.amount, Money::new(1234, "EUR"));
         assert_eq!(linked.bank_transaction_id, Some(eur_bank_txn));
 
-        // Diverged linked credit (2c journal vs 1c bank) must have been unlinked.
         let diverged = storage
             .transactions
             .find(eur_user, eur_diverge_txn)
@@ -398,7 +378,6 @@ mod tests {
         assert_eq!(diverged_credit.amount, Money::new(2, "EUR"));
         assert_eq!(diverged_credit.bank_transaction_id, None);
 
-        // When an unlinked credit is available, it absorbs the residual so the linked credit stays intact.
         let preferred = storage
             .transactions
             .find(eur_user, eur_prefer_unlinked_txn)
@@ -419,7 +398,6 @@ mod tests {
         assert_eq!(kept_linked.bank_transaction_id, Some(eur_prefer_bank_txn));
         assert_eq!(absorbed_unlinked.amount, Money::new(2, "EUR"));
 
-        // Duplicate legacy link and diverged bank link must both be reset to pending.
         let eur_pending_ids: Vec<uuid::Uuid> = storage
             .bank_transactions
             .list_pending(eur_user, eur_bank)

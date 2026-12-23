@@ -72,7 +72,6 @@ fn load_accounts(
     }
 
     let mut accounts: Vec<Account> = query.load(conn)?.into_iter().map(Account::from).collect();
-    // The stored type sorts by name on SQLite and by declaration order on Postgres.
     accounts.sort_by_key(|account| type_rank(account.account_type));
     Ok(accounts)
 }

@@ -58,7 +58,6 @@ pub async fn get_bank_account_balance(
         };
         let internal_balance = Money::new(internal_amount, internal_balance_currency);
 
-        // Manual accounts have no live balance from a provider.
         if account.is_manual {
             return Ok(BankAccountBalanceComparison {
                 bank_account_id: id,
@@ -238,7 +237,6 @@ pub async fn sync_bank_account_detail(
     id: Uuid,
     force: Option<bool>,
 ) -> Result<SyncResult, ServerFnError> {
-    // Delegate to the same logic used by the list page.
     super::list::sync_bank_account(id, force).await
 }
 
@@ -288,8 +286,6 @@ pub async fn disconnect_bank_account(id: Uuid) -> Result<(), ServerFnError> {
 
     Ok(())
 }
-
-// ── UI ───────────────────────────────────────────────────────────────────────
 
 #[component]
 pub fn BankAccountDetail(id: Uuid) -> Element {
@@ -554,7 +550,6 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                 Notice { tone: Tone::Success, "{msg}" }
             }
 
-            // Balance comparison.
             match balance_resource() {
                 None => rsx! {
                     Notice { "Loading balance..." }
@@ -590,7 +585,6 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                 },
             }
 
-            // Manual transaction form.
             if is_manual {
                 div { class: "flex flex-wrap items-center gap-3",
                     Button {
@@ -665,7 +659,6 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                 }
             }
 
-            // Filter tabs.
             div { class: "grid grid-cols-3 gap-1.5 tablet:flex tablet:gap-3 max-tablet:*:px-1 max-tablet:*:text-xs",
                 Button {
                     kind: if filter == "pending" { button::Kind::Primary } else { button::Kind::Secondary },
@@ -687,7 +680,6 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                 }
             }
 
-            // Transaction list.
             if txns_resource().is_none() {
                 Notice { "Loading transactions..." }
             } else if filtered_txns.is_empty() {

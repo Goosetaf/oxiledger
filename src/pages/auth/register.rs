@@ -18,7 +18,6 @@ async fn register_action(req: RegisterRequest) -> Result<(), ServerFnError> {
 
         let (storage, cookies) = auth::extract_context().await?;
 
-        // Block registration when it's closed or password login is disabled.
         {
             use dioxus::prelude::dioxus_fullstack::FullstackContext;
             let config = FullstackContext::current()
@@ -74,7 +73,6 @@ async fn register_action(req: RegisterRequest) -> Result<(), ServerFnError> {
 
 #[component]
 pub fn Register() -> Element {
-    // Check whether registration and password login are enabled before rendering the form.
     let options_future = use_server_future(super::login::get_auth_options)?;
 
     let AuthOptions {
@@ -87,7 +85,6 @@ pub fn Register() -> Element {
         None => return rsx! { Notice { "Loading..." } },
     };
 
-    // If registration is closed or needs SSO, explain instead of showing the form.
     if !registration || !password_enabled {
         return rsx! {
             AuthPanel { subtitle: "Registration unavailable",

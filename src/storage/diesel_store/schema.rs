@@ -1,6 +1,3 @@
-//! Written by hand, because the column types are the portable ones from `types`. Keep it in
-//! step with the migrations of both databases.
-
 diesel::table! {
     use diesel::sql_types::*;
     use crate::storage::diesel_store::types::*;

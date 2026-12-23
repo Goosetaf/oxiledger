@@ -48,9 +48,6 @@ enum Route {
             Register {},
             #[route("/setup")]
             Setup {},
-            // OIDC routes — OidcLogin lists configured providers.
-            // /auth/oidc/:id/start and /auth/oidc/callback are native axum handlers
-            // registered in server_main; they redirect the browser and never reach here.
             #[route("/auth/oidc/login")]
             OidcLogin {},
             #[route("/auth/oidc/callback")]
@@ -73,7 +70,6 @@ enum Route {
             NewTransactionFromBank { bank_txn_id: Uuid },
             #[route("/transactions/:id/edit")]
             EditTransaction { id: Uuid },
-            // Bank sync routes
             #[route("/bank-accounts")]
             BankAccounts {},
             #[route("/bank-accounts/new")]
@@ -125,12 +121,10 @@ fn App() -> Element {
     rsx! {
         document::Link { rel: "icon", href: FAVICON }
         document::Link { rel: "stylesheet", href: "{STYLING}/main.css" }
-        // Lets the bottom bar keep clear of the iPhone home indicator
         document::Meta {
             name: "viewport",
             content: "width=device-width, initial-scale=1, viewport-fit=cover",
         }
-        // Colours the phone browser's toolbar to match the app
         document::Meta { name: "theme-color", content: "#1A1125" }
         Router::<Route> {}
     }

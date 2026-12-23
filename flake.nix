@@ -58,6 +58,7 @@
 
         packages = with pkgs; [
           rustToolchain
+          ast-grep
           pkg-config
           dioxus-cli
           curl

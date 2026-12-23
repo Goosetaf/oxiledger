@@ -8,13 +8,8 @@ while read -r _ local_sha _ _; do
 done
 $pushes_commits || exit 0
 
-lint='
-  cargo clippy --locked --all-targets --no-default-features --features server &&
-  cargo clippy --locked --all-targets --target wasm32-unknown-unknown
-'
-
-if command -v cargo >/dev/null; then
-  sh -c "$lint"
+if command -v cargo >/dev/null && command -v ast-grep >/dev/null; then
+  exec ./scripts/lint
 else
-  nix develop --command sh -c "$lint"
+  exec nix develop --command ./scripts/lint
 fi

@@ -129,14 +129,11 @@ impl UserRepository for UserStore {
         let row = NewUserRow::from(user);
         self.db
             .run(move |conn| {
-                // Skips the lock once set up. The check under the lock is what makes this safe.
                 if any_users(conn)? {
                     return Ok(None);
                 }
 
                 write_transaction(conn, |conn| {
-                    // Makes concurrent callers wait their turn. On SQLite, the write
-                    // transaction itself does that.
                     if let DbConnection::Postgres(pg) = conn {
                         diesel::sql_query("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE")
                             .execute(pg)?;

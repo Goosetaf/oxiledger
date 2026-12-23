@@ -1,0 +1,38 @@
+id: rust-comment-link
+valid:
+  - '// https://github.com/org/repo/issues/42'
+  - '/// [upstream](http://example.org/issue)'
+  - 'fn f() { let s = r#"// text /* text */"#; }'
+  - |
+    /* Workaround
+       See https://example.org/issue */
+invalid:
+  - 'fn f() {} // trailing'
+  - '/// documentation'
+  - '//! module docs'
+  - |
+    rsx! {
+        // note
+        div { "hello" }
+    }
+  - '/* outer /* nested */ */'
+  - 'fn f() { let url = "https://example.org"; } // trailing'
+  - '// http://localhost:8000'
+  - '// http://127.0.0.1'
+  - '// https://'
+  - |
+    // https://example.org
+    // separate
+---
+id: css-comment-link
+valid:
+  - '/*! MIT License | https://tailwindcss.com */'
+  - 'a { content: "/* text */"; }'
+invalid:
+  - 'a { color: red; /* note */ }'
+---
+id: html-comment-link
+valid:
+  - '<!-- https://example.org -->'
+invalid:
+  - '<svg><!-- note --></svg>'

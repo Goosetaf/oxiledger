@@ -60,10 +60,8 @@ pub fn use_preferences() -> PreferencesStore {
     use_context()
 }
 
-/// Call from a component that outlives page changes, so saves are not cut short.
 pub fn use_preferences_provider(initial: Preferences) -> PreferencesStore {
     let mut current = use_signal(|| initial.clone());
-    // Last saved value, which a failed save reverts to
     let mut saved = use_signal(|| initial);
     let mut save_error = use_signal(|| None::<String>);
     let mut saving = use_signal(|| false);

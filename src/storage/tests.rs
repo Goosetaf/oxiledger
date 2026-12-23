@@ -1651,7 +1651,6 @@ async fn currencies_catalog_is_seeded_and_user_currency_is_persisted() {
 
         assert!(storage.currencies.find("ZZZ").await.unwrap().is_none());
 
-        // New user defaults to EUR and initializes once from their first bank account.
         let id = user(&storage, "ada").await;
         assert_eq!(
             storage.currencies.for_user(id).await.unwrap(),
@@ -1663,7 +1662,6 @@ async fn currencies_catalog_is_seeded_and_user_currency_is_persisted() {
         storage.bank_accounts.create_manual(id, sek).await.unwrap();
         assert_eq!(storage.currencies.for_user(id).await.unwrap(), "SEK");
 
-        // Adding more bank accounts in other currencies must NOT re-infer or mutate user currency.
         for label in ["USD Card 1", "USD Card 2"] {
             let mut usd = bank_details(label, None);
             usd.currency = "USD".to_string();
@@ -1671,7 +1669,6 @@ async fn currencies_catalog_is_seeded_and_user_currency_is_persisted() {
         }
         assert_eq!(storage.currencies.for_user(id).await.unwrap(), "SEK");
 
-        // A user who already posted a transaction in EUR keeps EUR even when adding a JPY bank account.
         let bob = user(&storage, "bob").await;
         let cash = account(&storage, bob, "Cash", AccountType::Asset).await;
         let food = account(&storage, bob, "Food", AccountType::Expense).await;
@@ -1699,7 +1696,6 @@ async fn currencies_catalog_is_seeded_and_user_currency_is_persisted() {
             .unwrap();
         assert_eq!(storage.currencies.for_user(bob).await.unwrap(), "EUR");
 
-        // A user with no bank accounts can explicitly choose their ledger currency until posting.
         let carol = user(&storage, "carol").await;
         let settings = storage.currencies.user_settings(carol).await.unwrap();
         assert_eq!(settings.currency, DEFAULT_CURRENCY);
@@ -1794,7 +1790,6 @@ async fn original_receipt_metadata_persists_and_transfer_matches_require_same_cu
             .await
             .unwrap();
 
-        // Opposite magnitude in a different currency must NOT match as an internal transfer.
         storage
             .bank_transactions
             .import(
@@ -1903,7 +1898,6 @@ async fn changing_bank_account_currency_clears_balance_and_guards_import_races()
             .await
             .unwrap();
 
-        // Holding the sync cursor leaves last_synced_at untouched while still importing valid rows.
         let held = storage
             .bank_transactions
             .import(
@@ -1991,7 +1985,6 @@ async fn changing_bank_account_currency_clears_balance_and_guards_import_races()
         assert_eq!(updated.currency, "JPY");
         assert_eq!(updated.balance, None);
 
-        // Stale sync expecting EUR must fail with Conflict without overwriting balance, cursor, or inserting rows.
         let stale_err = storage
             .bank_transactions
             .import(
@@ -2138,7 +2131,6 @@ async fn transaction_draft_and_store_reject_currency_mismatches() {
             .await
             .is_err());
 
-        // Stale draft in EUR against a SEK user must be rejected by both draft validation and storage.
         let wrong_entry_currency = CreateTransactionRequest {
             date: day(12),
             description: "Stale currency".to_string(),
@@ -2181,7 +2173,6 @@ async fn another_users_account_cannot_be_posted_to() {
         let bob_cash = account(&storage, bob, "Bob Cash", AccountType::Asset).await;
         let bob_food = account(&storage, bob, "Bob Food", AccountType::Expense).await;
 
-        // Bob cannot create a transaction referencing Alice's account.
         let create_err = storage
             .transactions
             .create(
@@ -2198,7 +2189,6 @@ async fn another_users_account_cannot_be_posted_to() {
             .await;
         assert!(matches!(create_err, Err(StorageError::Conflict(_))));
 
-        // Bob also cannot edit an existing transaction to point at Alice's account.
         let bob_txn = storage
             .transactions
             .create(
@@ -2231,7 +2221,6 @@ async fn another_users_account_cannot_be_posted_to() {
             .await;
         assert!(matches!(update_err, Err(StorageError::Conflict(_))));
 
-        // Alice's dashboard balances remain zero.
         let alice_balances = storage.accounts.balances(alice).await.unwrap();
         assert_eq!(alice_balances.len(), 1);
         assert_eq!(alice_balances[0].balance, Money::new(0, "EUR"));

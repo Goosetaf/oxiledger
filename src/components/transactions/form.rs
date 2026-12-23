@@ -21,9 +21,6 @@ pub struct EntryRow {
     pub credit_amount_str: String,
     pub original_amount_str: String,
     pub original_currency: String,
-    /// When `Some`, this row is locked — it came from an imported bank transaction
-    /// and cannot be edited by the user. It can only be removed (with confirmation),
-    /// which unlinks the bank transaction and resets it to `pending`.
     pub locked_bank_transaction_id: Option<Uuid>,
 }
 
@@ -292,19 +289,15 @@ pub fn TransactionForm(
         let is_locked = rows.get(index).map(|r| r.is_locked()).unwrap_or(false);
         drop(rows);
         if is_locked {
-            // Locked rows require confirmation before unlinking.
             let confirmed = web_sys_confirm(
                 "This row is linked to a bank transaction. Removing it will unlink the bank transaction and reset it to pending. Continue?",
             );
             if !confirmed {
                 return;
             }
-            // Reset to a blank unlocked row rather than removing it, so the
-            // form always keeps at least two lines available.
             let mut rows = entry_rows.write();
             rows[index] = EntryRow::new();
         } else {
-            // Unlocked rows are physically removed only when more than 2 exist.
             let mut rows = entry_rows.write();
             if rows.len() > 2 {
                 rows.remove(index);
@@ -687,8 +680,6 @@ pub fn TransactionForm(
     }
 }
 
-/// Show a browser confirm dialog; returns `true` if the user clicked OK.
-/// Returns `true` unconditionally outside the web feature (e.g. SSR).
 fn web_sys_confirm(message: &str) -> bool {
     #[cfg(feature = "web")]
     {

@@ -161,7 +161,6 @@ fn load_summaries(
             bank_connections::access_valid_until.nullable(),
             bank_accounts::last_synced_at,
         ))
-        // NULL sorts first on SQLite and last on Postgres.
         .order((
             bank_name.is_null(),
             bank_name,
@@ -427,7 +426,6 @@ impl BankAccountRepository for BankAccountStore {
                 };
 
                 match attempt() {
-                    // A concurrent request added the account first, so the retry updates it.
                     Err(StorageError::UniqueViolation(_)) => attempt(),
                     result => result,
                 }

@@ -10,7 +10,6 @@ use crate::models::user::{AuthOptions, RegisterRequest};
 #[cfg(feature = "server")]
 use tower_cookies::Cookie;
 
-/// Creates the first account on an instance with no users, and signs it in.
 #[post("/api/auth/setup")]
 async fn setup_action(req: RegisterRequest) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
@@ -20,7 +19,6 @@ async fn setup_action(req: RegisterRequest) -> Result<(), ServerFnError> {
 
         let (storage, cookies) = auth::extract_context().await?;
 
-        // With password login disabled, the first account comes from SSO instead.
         {
             use dioxus::prelude::dioxus_fullstack::FullstackContext;
             if let Some(ctx) = FullstackContext::current() {
@@ -38,7 +36,6 @@ async fn setup_action(req: RegisterRequest) -> Result<(), ServerFnError> {
             return Err(ServerFnError::new("Password must be at least 8 characters"));
         }
 
-        // Saves hashing a password that cannot be used. `create_first` checks again.
         if !auth::needs_setup(&storage).await? {
             return Err(ServerFnError::new("This instance is already set up"));
         }
@@ -86,7 +83,6 @@ pub fn Setup() -> Element {
         None => return rsx! { Notice { "Loading..." } },
     };
 
-    // Once the first account exists, setup is over.
     if !needs_setup {
         return rsx! {
             Redirect { to: crate::Route::Login {} }
@@ -138,7 +134,6 @@ pub fn Setup() -> Element {
                 Notice { tone: Tone::Error, "{err}" }
             }
 
-            // Signing in through a provider creates the first account from it
             if !providers.is_empty() {
                 div { class: "flex flex-col gap-4",
                     for provider in &providers {
@@ -152,7 +147,6 @@ pub fn Setup() -> Element {
                 }
             }
 
-            // Divider only when both methods are visible
             if password_enabled && !providers.is_empty() {
                 div { class: "text-center text-t3",
                     span { "or" }

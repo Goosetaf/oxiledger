@@ -106,9 +106,6 @@ pub fn user_currency(conn: &mut DbConnection, user_id: Uuid) -> QueryResult<Stri
         .unwrap_or_else(|| DEFAULT_CURRENCY.to_string()))
 }
 
-/// Reads the user's ledger currency inside a posting transaction, taking a
-/// shared row lock on Postgres so a concurrent first bank account cannot
-/// change `users.currency` before the transaction commits.
 pub fn user_currency_for_posting(conn: &mut DbConnection, user_id: Uuid) -> QueryResult<String> {
     if let DbConnection::Postgres(pg) = conn {
         return Ok(users::table
@@ -131,8 +128,6 @@ fn has_transactions(conn: &mut DbConnection, user_id: Uuid) -> QueryResult<bool>
     .get_result(conn)
 }
 
-/// Adopts the currency of a user's first bank account when they have no
-/// transactions or existing bank accounts yet, leaving historical postings intact.
 pub fn maybe_initialize_user_currency(
     conn: &mut DbConnection,
     user_id: Uuid,

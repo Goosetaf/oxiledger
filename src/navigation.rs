@@ -260,8 +260,6 @@ impl From<StoredNavPreferences> for NavPreferences {
     }
 }
 
-/// Skips names this build does not know, for example after a rollback or a removed destination.
-/// A plain `Vec<Destination>` would fail on them instead, resetting the user's whole navigation.
 fn known_destinations<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<Destination>, D::Error> {
@@ -274,7 +272,6 @@ fn known_destinations<'de, D: Deserializer<'de>>(
         .collect())
 }
 
-/// Like `known_destinations`, but tells shortcuts that were never saved apart from an empty list.
 fn known_destinations_if_present<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Vec<Destination>>, D::Error> {
@@ -310,7 +307,6 @@ mod tests {
 
     #[test]
     fn stored_names_never_change() {
-        // Saved preferences hold these names, so add new ones and only change one with an alias
         for (destination, name) in [
             (Dashboard, "dashboard"),
             (Transactions, "transactions"),
@@ -334,12 +330,10 @@ mod tests {
         let mut preferences = NavPreferences::default();
         let shortcuts = preferences.shortcuts().to_vec();
 
-        // Reordering the sidebar leaves the tab bar alone.
         preferences.move_later(Dashboard);
         preferences.move_earlier(BankAccounts);
         assert_eq!(preferences.shortcuts(), shortcuts);
 
-        // And the tab bar can hold something from further down the list.
         preferences.set_shortcut(0, Some(BankAccounts));
         assert_eq!(preferences.shortcuts()[0], BankAccounts);
         assert_eq!(preferences.shortcuts().len(), SHORTCUT_SLOTS);
@@ -351,19 +345,15 @@ mod tests {
         let [first, second, third] = [Dashboard, Transactions, Accounts];
         assert_eq!(preferences.shortcuts(), [first, second, third]);
 
-        // Choosing one that already has a slot swaps the two.
         preferences.set_shortcut(0, Some(third));
         assert_eq!(preferences.shortcuts(), [third, second, first]);
 
-        // Emptying a slot closes the gap.
         preferences.set_shortcut(0, None);
         assert_eq!(preferences.shortcuts(), [second, first]);
 
-        // A slot past the end means the first free one.
         preferences.set_shortcut(2, Some(third));
         assert_eq!(preferences.shortcuts(), [second, first, third]);
 
-        // There are only so many slots, and hidden destinations get none.
         preferences.set_shortcut(SHORTCUT_SLOTS, Some(BankAccounts));
         preferences.hide(BankAccounts);
         preferences.set_shortcut(0, Some(BankAccounts));
@@ -377,7 +367,6 @@ mod tests {
         preferences.hide(Transactions);
         assert_eq!(preferences.shortcuts(), [Dashboard, Accounts]);
 
-        // Showing it again does not put it back in the tab bar.
         preferences.show(Transactions);
         assert_eq!(preferences.shortcuts(), [Dashboard, Accounts]);
     }
@@ -394,7 +383,6 @@ mod tests {
         preferences.move_earlier(first);
         assert_eq!(preferences.shown(), Destination::ALL);
 
-        // Nothing moves past the ends
         preferences.move_earlier(first);
         preferences.move_later(last);
         assert_eq!(preferences.shown(), Destination::ALL);
@@ -408,13 +396,11 @@ mod tests {
         assert_eq!(preferences.shown(), all_except(&[Transactions]));
         assert_eq!(preferences.hidden(), [Transactions]);
 
-        // Hidden destinations cannot be moved or hidden again.
         preferences.move_earlier(Transactions);
         preferences.hide(Transactions);
         assert_eq!(preferences.shown(), all_except(&[Transactions]));
         assert_eq!(preferences.hidden(), [Transactions]);
 
-        // Showing one again puts it after everything already shown.
         preferences.show(Transactions);
         assert_eq!(preferences.shown().last(), Some(&Transactions));
         assert_eq!(preferences.shown().len(), Destination::ALL.len());
@@ -439,7 +425,6 @@ mod tests {
 
     #[test]
     fn a_destination_added_after_saving_appears_last() {
-        // Saved when only these two existed.
         let preferences = read(json!({ "shown": ["transactions", "dashboard"] }));
 
         let mut expected = vec![Transactions, Dashboard];
@@ -450,7 +435,6 @@ mod tests {
 
     #[test]
     fn a_destination_added_after_saving_takes_no_shortcut_slot() {
-        // Saved with one slot deliberately left free.
         let preferences = read(json!({
             "shown": ["transactions", "dashboard"],
             "shortcuts": ["dashboard", "transactions"],
@@ -478,13 +462,11 @@ mod tests {
             "hidden": ["transactions", "transactions", "another_retired_page"],
         }));
 
-        // Unknown names and repeats are dropped, and hidden wins over shown.
         let mut expected = vec![Accounts, Dashboard];
         expected.extend(all_except(&[Accounts, Dashboard, Transactions]));
         assert_eq!(preferences.shown(), expected);
         assert_eq!(preferences.hidden(), [Transactions]);
 
-        // Shortcuts get the same repair, and cannot point at something hidden.
         let preferences = read(json!({
             "hidden": ["transactions"],
             "shortcuts": ["transactions", "accounts", "retired_page", "accounts", "dashboard"],

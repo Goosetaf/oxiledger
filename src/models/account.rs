@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// Standard chart-of-accounts categories for double-entry bookkeeping.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, strum::EnumString)]
 pub enum AccountType {
     Asset,
@@ -12,7 +11,6 @@ pub enum AccountType {
 }
 
 impl AccountType {
-    /// Returns the conventional normal balance side for the account type.
     pub fn default_normal_balance(self) -> NormalBalance {
         match self {
             AccountType::Asset | AccountType::Expense => NormalBalance::Debit,
@@ -39,7 +37,6 @@ impl std::fmt::Display for AccountType {
     }
 }
 
-/// Whether the account normally carries a debit or credit balance.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, strum::EnumString)]
 pub enum NormalBalance {
     Debit,
@@ -61,7 +58,6 @@ impl std::fmt::Display for NormalBalance {
     }
 }
 
-/// A chart-of-accounts entry belonging to a user.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Account {
     pub id: Uuid,
@@ -74,7 +70,6 @@ pub struct Account {
     pub is_active: bool,
 }
 
-/// Request body for creating a new account.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CreateAccountRequest {
     pub name: String,
