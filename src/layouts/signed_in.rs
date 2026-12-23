@@ -1,10 +1,10 @@
 use crate::{
     components::{
-        auth::login_redirect_notice::LoginRedirectNotice,
         navigation::shell::Shell,
         ui::{Notice, Page},
     },
     models::user::CurrentUser,
+    pages::login_redirect::LoginRedirect,
     Route,
 };
 use dioxus::prelude::*;
@@ -40,7 +40,7 @@ pub fn SignedInLayout() -> Element {
             Shell { user, Outlet::<Route> {} }
         },
         Some(Ok(None)) => rsx! {
-            LoginRedirectNotice {
+            LoginRedirect {
                 title: "Please sign in".to_string(),
                 message: "You need an active session to view this page.".to_string(),
             }

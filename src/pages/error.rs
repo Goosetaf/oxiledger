@@ -1,6 +1,8 @@
-use crate::components::{
-    auth::login_redirect_notice::LoginRedirectNotice,
-    errors::{internal_error::InternalError, status::StatusPage},
+use super::{login_redirect::LoginRedirect, not_found::NotFound};
+use crate::{
+    components::ui::{button, ButtonLink, Notice, Page, PageTitle, Tone},
+    layouts::status::StatusLayout,
+    Route,
 };
 use dioxus::prelude::*;
 use dioxus::CapturedError;
@@ -100,7 +102,7 @@ pub fn AppErrorPage(errors: ErrorContext) -> Element {
 
     if status == StatusCode::UNAUTHORIZED {
         return rsx! {
-            LoginRedirectNotice { title: title.clone(), message: message.clone() }
+            LoginRedirect { title, message }
         };
     }
 
@@ -108,27 +110,44 @@ pub fn AppErrorPage(errors: ErrorContext) -> Element {
 
     if status == StatusCode::NOT_FOUND {
         return rsx! {
-            crate::pages::not_found::NotFound { segments: Vec::new() }
+            NotFound { segments: Vec::new() }
         };
     }
 
     if status == StatusCode::INTERNAL_SERVER_ERROR {
         return rsx! {
-            InternalError { error: errors }
+            Page {
+                Notice { tone: Tone::Error,
+                    div {
+                        div { class: "mb-1 text-3xl font-extrabold", "500" }
+                        div { class: "mb-2 font-semibold", "Something went wrong" }
+                        div { class: "mb-4 text-sm opacity-70",
+                            "An unexpected error occurred. Please try again or return to the dashboard."
+                        }
+                        Link {
+                            to: Route::Dashboard {},
+                            class: "text-sm underline",
+                            "Go back to the dashboard"
+                        }
+                    }
+                }
+            }
         };
     }
 
-    let eyebrow = "Request Error".to_string();
-
     rsx! {
-        StatusPage {
-            status_code: status.as_u16(),
-            eyebrow,
-            title,
-            message,
-            primary_route: crate::Route::Dashboard {},
-            primary_label: "Back to dashboard".to_string(),
-            detail,
+        StatusLayout {
+            span { class: "text-sm text-t2 font-medium", "Request Error" }
+            div { class: "font-figures text-6xl sm:text-8xl font-bold text-sun tracking-tighter", "{status.as_u16()}" }
+            PageTitle { "{title}" }
+            p { class: "text-t2", "{message}" }
+            if let Some(detail) = detail.filter(|value| !value.trim().is_empty()) {
+                pre { class: "rounded-md bg-s2 p-4 text-left font-mono text-sm text-t3 whitespace-pre-wrap wrap-anywhere", "{detail}" }
+            }
+            div { class: "flex flex-wrap justify-center gap-3",
+                ButtonLink { to: Route::Dashboard {}, "Back to dashboard" }
+                ButtonLink { to: Route::Login {}, kind: button::Kind::Secondary, "Sign in" }
+            }
         }
     }
 }

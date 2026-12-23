@@ -1,7 +1,7 @@
 use crate::Route;
 use dioxus::prelude::*;
 
-pub(super) fn commit_redirect(to: &Route) {
+fn commit_redirect(to: &Route) {
     #[cfg(feature = "server")]
     {
         use dioxus::prelude::dioxus_fullstack::{

@@ -11,6 +11,7 @@ pub mod customize;
 pub mod dashboard;
 pub mod error;
 pub mod login;
+pub mod login_redirect;
 pub mod not_found;
 pub mod oidc_callback;
 pub mod oidc_login;
