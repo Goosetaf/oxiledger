@@ -1,7 +1,7 @@
 use crate::components::{
     button::ButtonLink,
-    card::{self, Metric, Metrics},
     layout::{EmptyState, Heading, Page, PageHeader},
+    metrics::{self, Metric, Metrics},
     table::{self, Cell, Column, Row, Table},
 };
 use crate::models::{
@@ -50,9 +50,9 @@ pub fn Dashboard() -> Element {
         .unwrap_or_else(|| "Overflow".to_string());
 
     let balance_tone = if total_balance.is_some_and(|total| total.amount >= 0) {
-        card::Tone::Positive
+        metrics::Tone::Positive
     } else {
-        card::Tone::Negative
+        metrics::Tone::Negative
     };
 
     rsx! {

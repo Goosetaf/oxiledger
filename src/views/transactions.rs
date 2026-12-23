@@ -1,7 +1,7 @@
 use crate::components::{
     button::{self, Button, ButtonLink},
-    card::{Metric, Metrics},
     layout::{self, EmptyState, Notice, Page, PageHeader},
+    metrics::{Metric, Metrics},
     table::{self, Cell, Column, Row, Table},
 };
 use dioxus::prelude::*;

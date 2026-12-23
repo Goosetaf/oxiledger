@@ -1,8 +1,8 @@
 use crate::components::{
     button::{self, Button, ButtonLink},
-    card::{self, Metric, Metrics},
     form::{self, Field, Input},
     layout::{self, EmptyState, Notice, Page, PageHeader},
+    metrics::{self, Metric, Metrics},
     table::{self, Cell, Column, Row, Table},
 };
 use crate::models::bank_sync::{
@@ -577,17 +577,17 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                                 "{balance}"
                             }
                         } else {
-                            Metric { label: "Bank balance", tone: card::Tone::Muted, "Unavailable" }
+                            Metric { label: "Bank balance", tone: metrics::Tone::Muted, "Unavailable" }
                         }
                         if let Some(ref diff) = cmp.difference {
                             Metric {
                                 label: "Difference",
-                                tone: if diff.amount == 0 { card::Tone::Positive } else { card::Tone::Negative },
+                                tone: if diff.amount == 0 { metrics::Tone::Positive } else { metrics::Tone::Negative },
                                 caption: if diff.amount == 0 { "Balanced" } else { "Bank vs. ledger mismatch" },
                                 "{diff}"
                             }
                         } else {
-                            Metric { label: "Difference", tone: card::Tone::Muted, "-" }
+                            Metric { label: "Difference", tone: metrics::Tone::Muted, "-" }
                         }
                     }
                 },
