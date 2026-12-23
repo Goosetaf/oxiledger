@@ -4,9 +4,11 @@ use crate::components::{
     layout::{EmptyState, Heading, Page, PageHeader},
     table::{self, Cell, Column, Row, Table},
 };
-use crate::models::transaction::AccountBalance;
+use crate::models::{
+    currency::{Money, DEFAULT_CURRENCY},
+    transaction::AccountBalance,
+};
 use dioxus::prelude::*;
-use rust_decimal::Decimal;
 
 #[get("/api/dashboard/balances")]
 async fn get_account_balances() -> Result<Vec<AccountBalance>, ServerFnError> {
@@ -31,13 +33,23 @@ pub fn Dashboard() -> Element {
     let active_accounts = balances.len();
     let positive_accounts = balances
         .iter()
-        .filter(|balance| balance.balance >= Decimal::ZERO)
+        .filter(|balance| balance.balance.amount >= 0)
         .count();
+    let display_currency = balances
+        .first()
+        .map(|balance| balance.balance.currency.as_str())
+        .unwrap_or(DEFAULT_CURRENCY);
     let total_balance = balances
         .iter()
-        .fold(Decimal::ZERO, |acc, balance| acc + balance.balance);
+        .try_fold(Money::zero(display_currency), |acc, balance| {
+            acc.checked_add(&balance.balance)
+        });
+    let formatted_total = total_balance
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| "Overflow".to_string());
 
-    let balance_tone = if total_balance >= Decimal::ZERO {
+    let balance_tone = if total_balance.is_some_and(|total| total.amount >= 0) {
         card::Tone::Positive
     } else {
         card::Tone::Negative
@@ -54,7 +66,7 @@ pub fn Dashboard() -> Element {
             Metrics {
                 Metric { label: "Active Accounts", "{active_accounts}" }
                 Metric { label: "Positive Balances", "{positive_accounts}" }
-                Metric { label: "Net Position", tone: balance_tone, "{total_balance}" }
+                Metric { label: "Net Position", tone: balance_tone, "{formatted_total}" }
             }
 
             section {
@@ -90,7 +102,7 @@ pub fn Dashboard() -> Element {
                                         }
                                     }
                                     Cell { kind: table::Kind::Amount,
-                                        span { class: if balance.balance >= Decimal::ZERO { "text-pos" } else { "text-neg" },
+                                        span { class: if balance.balance.amount >= 0 { "text-pos" } else { "text-neg" },
                                             "{balance.balance}"
                                         }
                                     }

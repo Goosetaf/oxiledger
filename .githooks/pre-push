@@ -1,0 +1,20 @@
+#!/bin/sh
+
+pushes_commits=false
+while read -r _ local_sha _ _; do
+  case "$local_sha" in
+    *[!0]*) pushes_commits=true ;;
+  esac
+done
+$pushes_commits || exit 0
+
+lint='
+  cargo clippy --locked --all-targets --no-default-features --features server &&
+  cargo clippy --locked --all-targets --target wasm32-unknown-unknown
+'
+
+if command -v cargo >/dev/null; then
+  sh -c "$lint"
+else
+  nix develop --command sh -c "$lint"
+fi

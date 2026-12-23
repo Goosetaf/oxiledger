@@ -1,9 +1,10 @@
 use crate::components::{
     button::Button,
+    currency_datalist::CurrencyInput,
     form::{Field, Input, Select},
     layout::{self, Notice},
 };
-use crate::models::account::Account;
+use crate::models::{account::Account, currency::DEFAULT_CURRENCY};
 use dioxus::prelude::*;
 use uuid::Uuid;
 
@@ -19,7 +20,7 @@ pub async fn create_manual_bank_account(
     {
         use crate::{
             server::auth::{extract_context, require_auth},
-            storage::bank_accounts::BankAccountDetails,
+            storage::{bank_accounts::BankAccountDetails, currencies::validate_currency_code},
         };
 
         let (storage, cookies) = extract_context().await?;
@@ -30,10 +31,10 @@ pub async fn create_manual_bank_account(
             return Err(ServerFnError::new("Account name is required"));
         }
 
-        let currency_trimmed = currency.trim().to_uppercase();
-        if currency_trimmed.is_empty() {
-            return Err(ServerFnError::new("Currency is required"));
-        }
+        let currency_code =
+            validate_currency_code(storage.currencies.as_ref(), &currency, "Currency")
+                .await
+                .map_err(ServerFnError::new)?;
 
         // Verify the selected ledger account belongs to this user (only when provided).
         if let Some(account_id) = internal_account_id {
@@ -45,7 +46,7 @@ pub async fn create_manual_bank_account(
         let details = BankAccountDetails {
             name: name_trimmed,
             iban: iban.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
-            currency: currency_trimmed,
+            currency: currency_code,
             internal_account_id,
         };
 
@@ -75,7 +76,7 @@ pub fn ManualBankAccountForm(
 ) -> Element {
     let mut name = use_signal(String::new);
     let mut iban = use_signal(String::new);
-    let mut currency = use_signal(|| "EUR".to_string());
+    let currency = use_signal(|| DEFAULT_CURRENCY.to_string());
     let mut internal_account_id_str = use_signal(String::new);
     let mut local_error = use_signal(|| None::<String>);
 
@@ -128,14 +129,7 @@ pub fn ManualBankAccountForm(
                     }
                 }
                 Field { label: "Currency", r#for: "ba-currency",
-                    Input {
-                        id: "ba-currency",
-                        placeholder: "EUR",
-                        maxlength: 10,
-                        required: true,
-                        value: currency,
-                        oninput: move |value| currency.set(value),
-                    }
+                    CurrencyInput { id: "ba-currency", value: currency }
                 }
                 Field { label: "IBAN (optional)", r#for: "ba-iban",
                     Input {

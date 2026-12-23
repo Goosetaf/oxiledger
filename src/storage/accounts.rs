@@ -1,5 +1,4 @@
 use async_trait::async_trait;
-use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use super::StorageResult;
@@ -35,5 +34,5 @@ pub trait AccountRepository: Send + Sync {
 
     async fn balances(&self, user_id: Uuid) -> StorageResult<Vec<AccountBalance>>;
 
-    async fn balance(&self, user_id: Uuid, id: Uuid) -> StorageResult<Decimal>;
+    async fn balance(&self, user_id: Uuid, id: Uuid) -> StorageResult<i64>;
 }

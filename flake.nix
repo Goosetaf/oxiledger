@@ -69,6 +69,11 @@
       {
         devShells.default = pkgs.mkShell {
           buildInputs = packages ++ libraries;
+          shellHook = ''
+            if [ -x .githooks/pre-push ]; then
+              git config core.hooksPath .githooks
+            fi
+          '';
         };
       }
     );

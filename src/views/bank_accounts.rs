@@ -43,10 +43,7 @@ pub async fn sync_bank_account(id: Uuid, force: Option<bool>) -> Result<SyncResu
     }
 
     #[allow(unreachable_code)]
-    Ok(SyncResult {
-        new_count: 0,
-        skipped_count: 0,
-    })
+    Ok(SyncResult::default())
 }
 
 #[post("/api/bank-accounts/:id/delete")]
@@ -66,26 +63,29 @@ pub async fn delete_bank_account(id: Uuid) -> Result<(), ServerFnError> {
     Ok(())
 }
 
-// ── UI ─────────────────────────────────────────────────────────────────────────
+// ── UI ───────────────────────────────────────────────────────────────────────
 
 #[component]
 pub fn BankAccounts() -> Element {
     let mut accounts_resource = use_loader(list_bank_accounts)?;
     let mut action_error = use_signal(|| None::<String>);
+    let mut action_warning = use_signal(|| None::<String>);
     let mut action_success = use_signal(|| None::<String>);
     let mut syncing = use_signal(|| None::<Uuid>);
 
     let handle_sync = move |id: Uuid| async move {
         action_error.set(None);
+        action_warning.set(None);
         action_success.set(None);
         syncing.set(Some(id));
 
         match sync_bank_account(id, Some(true)).await {
             Ok(result) => {
-                action_success.set(Some(format!(
-                    "Sync complete: {} new transaction(s), {} already imported.",
-                    result.new_count, result.skipped_count
-                )));
+                if result.rejected_count > 0 {
+                    action_warning.set(Some(result.summary_message()));
+                } else {
+                    action_success.set(Some(result.summary_message()));
+                }
                 accounts_resource.restart();
             }
             Err(err) => action_error.set(Some(err.to_string())),
@@ -96,6 +96,7 @@ pub fn BankAccounts() -> Element {
 
     let handle_delete = move |id: Uuid| async move {
         action_error.set(None);
+        action_warning.set(None);
         action_success.set(None);
         match delete_bank_account(id).await {
             Ok(_) => accounts_resource.restart(),
@@ -121,6 +122,9 @@ pub fn BankAccounts() -> Element {
 
             if let Some(err) = action_error() {
                 Notice { tone: layout::Tone::Error, "{err}" }
+            }
+            if let Some(warn) = action_warning() {
+                Notice { tone: layout::Tone::Warning, "{warn}" }
             }
             if let Some(msg) = action_success() {
                 Notice { tone: layout::Tone::Success, "{msg}" }
