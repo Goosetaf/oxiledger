@@ -100,7 +100,7 @@ dx serve --platform desktop
 
 ## Styling
 
-`dx serve` and `dx build` run Tailwind CSS v4. The flake provides the standalone CLI. Write full utility names in Dioxus markup so Tailwind can find them. Use the standard spacing and type scales. Reuse shared Rust components for repeated patterns. Keep theme tokens, local fonts and document-wide rules in `assets/tailwind.css`. Dioxus generates `assets/styling/main.css` and bundles it with the local fonts.
+We use Tailwind CSS v4. Dioxus automatically compiles `assets/tailwind.css` into `assets/styling/main.css` during `dx serve` and `dx build`.
 
 ## Database layer
 
