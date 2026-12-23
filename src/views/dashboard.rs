@@ -1,5 +1,5 @@
 use crate::components::{
-    button::Action,
+    button::ButtonLink,
     card::{Metric, FIGURE, METRICS},
     layout::{EMPTY, EMPTY_ICON, HEADER, HEADING, PAGE, TITLE},
     table::{CELL, COLUMN, NAME, ROW, TABLE, VALUE},
@@ -81,9 +81,8 @@ pub fn Dashboard() -> Element {
                             p { class: "text-t2",
                                 "Create your first account to start seeing balances here."
                             }
-                            Link {
+                            ButtonLink {
                                 to: crate::Route::Accounts {},
-                                class: Action::Primary.regular(),
                                 "Create an account"
                             }
                         }

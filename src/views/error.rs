@@ -1,5 +1,5 @@
 use crate::components::{
-    button::Action,
+    button::{ButtonKind, ButtonLink},
     layout::{Notice, Tone, PAGE, TITLE},
 };
 use dioxus::prelude::*;
@@ -132,7 +132,7 @@ pub fn LoginRedirectNotice(title: String, message: String) -> Element {
                 h1 { class: TITLE, "{title}" }
                 p { class: "text-t2", "{message}" }
                 div { class: "flex flex-wrap justify-center gap-3",
-                    Link { to: crate::Route::Login {}, class: Action::Primary.regular(), "Go to login" }
+                    ButtonLink { to: crate::Route::Login {}, "Go to login" }
                 }
             }
         }
@@ -173,10 +173,10 @@ pub fn StatusPage(
                     pre { class: "rounded-md bg-s2 p-4 text-left font-mono text-sm text-t3 whitespace-pre-wrap wrap-anywhere", "{detail}" }
                 }
                 div { class: "flex flex-wrap justify-center gap-3",
-                    Link { to: primary_route, class: Action::Primary.regular(), "{primary_label}" }
-                    Link {
+                    ButtonLink { to: primary_route, "{primary_label}" }
+                    ButtonLink {
                         to: crate::Route::Login {},
-                        class: Action::Secondary.regular(),
+                        kind: ButtonKind::Secondary,
                         "Sign in"
                     }
                 }

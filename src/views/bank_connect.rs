@@ -1,5 +1,5 @@
 use crate::components::{
-    button::Action,
+    button::{Button, ButtonKind, ButtonLink, ButtonSize},
     card::PANEL,
     form::{CONTROL, FIELD, LABEL},
     layout::{Notice, Tone, CHIP, EMPTY, HEADER, PAGE, TITLE},
@@ -520,8 +520,8 @@ pub fn BankConnect(source_id: Option<Uuid>) -> Element {
                             }
                         }
                     }
-                    Link {
-                        class: Action::Secondary.regular(),
+                    ButtonLink {
+                        kind: ButtonKind::Secondary,
                         to: crate::Route::BankAccounts {},
                         "Cancel"
                     }
@@ -708,9 +708,8 @@ fn BankConnectAspsp(provider_id: String, source_id: Option<Uuid>) -> Element {
                             }
                             td { class: "border-t border-line p-3 font-figures text-t2", "{aspsp.country}" }
                             td { class: "border-t border-line p-3 text-right",
-                                button {
-                                    class: Action::Primary.small(),
-                                    r#type: "button",
+                                Button {
+                                    size: ButtonSize::Small,
                                     disabled: selecting(),
                                     onclick: {
                                         let institution_id = aspsp
@@ -1023,14 +1022,12 @@ pub fn BankAccountMap(connection_id: Uuid) -> Element {
                             }
 
                             div { class: "flex flex-wrap items-center justify-end gap-3",
-                                Link {
-                                    class: Action::Secondary.regular(),
+                                ButtonLink {
+                                    kind: ButtonKind::Secondary,
                                     to: crate::Route::BankAccounts {},
                                     "Cancel"
                                 }
-                                button {
-                                    class: Action::Primary.regular(),
-                                    r#type: "button",
+                                Button {
                                     disabled: mapping_done(),
                                     onclick: handle_save,
                                     if source_bank_account_id.is_some() {

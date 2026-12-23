@@ -1,5 +1,5 @@
 use crate::components::{
-    button::Action,
+    button::Button,
     form::{CONTROL, FIELD, LABEL},
     layout::{Notice, Tone},
 };
@@ -182,8 +182,7 @@ pub fn ManualBankAccountForm(
             }
 
             div { class: "flex flex-wrap items-center justify-end gap-3",
-                button {
-                    class: Action::Primary.regular(),
+                Button {
                     r#type: "submit",
                     disabled: submitting,
                     if submitting {

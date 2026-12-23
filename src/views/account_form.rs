@@ -1,5 +1,5 @@
 use crate::components::{
-    button::{Action, Button},
+    button::Button,
     card::PANEL,
     form::{CONTROL, FIELD, LABEL},
     layout::{Notice, Tone, HEADER, PAGE, TITLE},
@@ -162,7 +162,6 @@ pub fn AccountForm(
 
                         div { class: "flex flex-wrap items-center justify-end gap-3",
                             Button {
-                                class: Action::Primary.regular(),
                                 r#type: "submit",
                                 disabled: submitting(),
                                 "{button_label}"

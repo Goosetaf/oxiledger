@@ -1,5 +1,5 @@
 use crate::components::{
-    button::{Action, Button},
+    button::{Button, ButtonKind, ButtonSize},
     layout::{Notice, Tone, PAGE},
 };
 use crate::{
@@ -474,7 +474,8 @@ pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
                             }
                         }
                         Button {
-                            class: Action::Secondary.small(),
+                            kind: ButtonKind::Secondary,
+                            size: ButtonSize::Small,
                             onclick: {
                                 let source_account_name = source_account_name.clone();
                                 let suggestion = suggestion.clone();

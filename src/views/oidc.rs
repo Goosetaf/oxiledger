@@ -1,5 +1,5 @@
 use crate::components::{
-    button::Action,
+    button::{ButtonKind, ButtonLink},
     card::AuthPanel,
     layout::{Notice, HEADING},
 };
@@ -49,9 +49,10 @@ pub fn OidcLogin() -> Element {
             } else {
                 div { class: "flex flex-col gap-4",
                     for provider in &providers {
-                        a {
-                            href: format!("/auth/oidc/{}/start", provider.id),
-                            class: format!("{} w-full", Action::Secondary.regular()),
+                        ButtonLink {
+                            to: NavigationTarget::External(format!("/auth/oidc/{}/start", provider.id)),
+                            kind: ButtonKind::Secondary,
+                            class: "w-full",
                             "Sign in with {provider.name}"
                         }
                     }
@@ -91,9 +92,9 @@ pub fn OidcCallback() -> Element {
 
             Notice { "Finalising authentication..." }
 
-            Link {
+            ButtonLink {
                 to: crate::Route::Login {},
-                class: Action::Secondary.regular(),
+                kind: ButtonKind::Secondary,
                 "Back to sign in"
             }
         }
