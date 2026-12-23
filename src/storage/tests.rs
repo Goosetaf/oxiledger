@@ -1698,6 +1698,57 @@ async fn currencies_catalog_is_seeded_and_user_currency_is_persisted() {
             .await
             .unwrap();
         assert_eq!(storage.currencies.for_user(bob).await.unwrap(), "EUR");
+
+        // A user with no bank accounts can explicitly choose their ledger currency until posting.
+        let carol = user(&storage, "carol").await;
+        let settings = storage.currencies.user_settings(carol).await.unwrap();
+        assert_eq!(settings.currency, DEFAULT_CURRENCY);
+        assert!(!settings.locked);
+
+        assert!(storage.currencies.set_for_user(carol, "ZZZ").await.is_err());
+        storage.currencies.set_for_user(carol, "sek").await.unwrap();
+        assert_eq!(storage.currencies.for_user(carol).await.unwrap(), "SEK");
+
+        let carol_cash = account(&storage, carol, "Cash", AccountType::Asset).await;
+        let carol_food = account(&storage, carol, "Food", AccountType::Expense).await;
+        storage
+            .transactions
+            .create(
+                carol,
+                TransactionDraft {
+                    date: day(1),
+                    description: "Fika".to_string(),
+                    reference: None,
+                    entries: vec![
+                        JournalEntryInput {
+                            account_id: carol_food,
+                            entry_type: EntryType::Debit,
+                            amount: Money::parse("45.00", "SEK").unwrap(),
+                            original: None,
+                            memo: None,
+                            bank_transaction_id: None,
+                        },
+                        JournalEntryInput {
+                            account_id: carol_cash,
+                            entry_type: EntryType::Credit,
+                            amount: Money::parse("45.00", "SEK").unwrap(),
+                            original: None,
+                            memo: None,
+                            bank_transaction_id: None,
+                        },
+                    ],
+                },
+            )
+            .await
+            .unwrap();
+
+        let locked_settings = storage.currencies.user_settings(carol).await.unwrap();
+        assert_eq!(locked_settings.currency, "SEK");
+        assert!(locked_settings.locked);
+        assert!(matches!(
+            storage.currencies.set_for_user(carol, "USD").await,
+            Err(StorageError::Conflict(_))
+        ));
     })
     .await;
 }

@@ -8,10 +8,11 @@ use super::connection::{on_backend, DbConnection};
 use super::schema::{bank_accounts, currencies, transactions, users};
 use super::types::Id;
 use crate::models::currency::{
-    iso_currencies, normalize_currency_code, Currency, CurrencyKind, DEFAULT_CURRENCY,
+    iso_currencies, normalize_currency_code, Currency, CurrencyKind, LedgerCurrencySettings,
+    DEFAULT_CURRENCY,
 };
 use crate::storage::currencies::CurrencyRepository;
-use crate::storage::StorageResult;
+use crate::storage::{StorageError, StorageResult};
 
 super::store!(CurrencyStore);
 
@@ -121,6 +122,15 @@ pub fn user_currency_for_posting(conn: &mut DbConnection, user_id: Uuid) -> Quer
     user_currency(conn, user_id)
 }
 
+fn has_transactions(conn: &mut DbConnection, user_id: Uuid) -> QueryResult<bool> {
+    diesel::select(exists(
+        transactions::table
+            .filter(transactions::user_id.eq(Id(user_id)))
+            .select(transactions::id),
+    ))
+    .get_result(conn)
+}
+
 /// Adopts the currency of a user's first bank account when they have no
 /// transactions or existing bank accounts yet, leaving historical postings intact.
 pub fn maybe_initialize_user_currency(
@@ -143,17 +153,7 @@ pub fn maybe_initialize_user_currency(
             .select(bank_accounts::id),
     ))
     .get_result(conn)?;
-    if has_bank_accounts {
-        return Ok(());
-    }
-
-    let has_transactions: bool = diesel::select(exists(
-        transactions::table
-            .filter(transactions::user_id.eq(Id(user_id)))
-            .select(transactions::id),
-    ))
-    .get_result(conn)?;
-    if has_transactions {
+    if has_bank_accounts || has_transactions(conn, user_id)? {
         return Ok(());
     }
 
@@ -197,6 +197,61 @@ impl CurrencyRepository for CurrencyStore {
     async fn for_user(&self, user_id: Uuid) -> StorageResult<String> {
         self.db
             .run(move |conn| Ok(user_currency(conn, user_id)?))
+            .await
+    }
+
+    async fn user_settings(&self, user_id: Uuid) -> StorageResult<LedgerCurrencySettings> {
+        self.db
+            .run(move |conn| {
+                let currency = user_currency(conn, user_id)?;
+                let locked = has_transactions(conn, user_id)?;
+                Ok(LedgerCurrencySettings { currency, locked })
+            })
+            .await
+    }
+
+    async fn set_for_user(&self, user_id: Uuid, code: &str) -> StorageResult<()> {
+        let normalized = normalize_currency_code(code)
+            .ok_or_else(|| StorageError::Other("Currency must be a 3-letter ISO code".into()))?;
+        self.db
+            .transaction(move |conn| {
+                let is_active = currencies::table
+                    .filter(currencies::code.eq(&normalized))
+                    .select(currencies::is_active)
+                    .first::<bool>(conn)
+                    .optional()?;
+                if is_active != Some(true) {
+                    return Err(StorageError::Other(format!(
+                        "Unsupported currency '{normalized}'"
+                    )));
+                }
+
+                if let DbConnection::Postgres(pg) = conn {
+                    let exists = users::table
+                        .find(Id(user_id))
+                        .for_update()
+                        .select(users::id)
+                        .first::<Id>(pg)
+                        .optional()?;
+                    if exists.is_none() {
+                        return Err(StorageError::Other("User not found".into()));
+                    }
+                }
+
+                if has_transactions(conn, user_id)? {
+                    return Err(StorageError::Conflict(
+                        "Ledger currency cannot be changed after transactions exist".into(),
+                    ));
+                }
+
+                let updated = diesel::update(users::table.find(Id(user_id)))
+                    .set(users::currency.eq(&normalized))
+                    .execute(conn)?;
+                if updated == 0 {
+                    return Err(StorageError::Other("User not found".into()));
+                }
+                Ok(())
+            })
             .await
     }
 }
