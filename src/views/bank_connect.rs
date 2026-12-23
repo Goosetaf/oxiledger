@@ -1,5 +1,5 @@
 use crate::components::{
-    button::{Button, ButtonKind, ButtonLink, ButtonSize},
+    button::{self, Button, ButtonLink},
     card::PANEL,
     form::{CONTROL, FIELD, LABEL},
     layout::{Notice, Tone, CHIP, EMPTY, HEADER, PAGE, TITLE},
@@ -521,7 +521,7 @@ pub fn BankConnect(source_id: Option<Uuid>) -> Element {
                         }
                     }
                     ButtonLink {
-                        kind: ButtonKind::Secondary,
+                        kind: button::Kind::Secondary,
                         to: crate::Route::BankAccounts {},
                         "Cancel"
                     }
@@ -709,7 +709,7 @@ fn BankConnectAspsp(provider_id: String, source_id: Option<Uuid>) -> Element {
                             td { class: "border-t border-line p-3 font-figures text-t2", "{aspsp.country}" }
                             td { class: "border-t border-line p-3 text-right",
                                 Button {
-                                    size: ButtonSize::Small,
+                                    size: button::Size::Small,
                                     disabled: selecting(),
                                     onclick: {
                                         let institution_id = aspsp
@@ -1023,7 +1023,7 @@ pub fn BankAccountMap(connection_id: Uuid) -> Element {
 
                             div { class: "flex flex-wrap items-center justify-end gap-3",
                                 ButtonLink {
-                                    kind: ButtonKind::Secondary,
+                                    kind: button::Kind::Secondary,
                                     to: crate::Route::BankAccounts {},
                                     "Cancel"
                                 }

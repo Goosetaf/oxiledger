@@ -1,5 +1,5 @@
 use crate::components::{
-    button::{Button, ButtonKind, ButtonLink},
+    button::{self, Button, ButtonLink},
     card::AuthPanel,
     form::{CONTROL, FIELD, LABEL},
     layout::{Notice, Tone, HEADING},
@@ -192,7 +192,7 @@ pub fn Login() -> Element {
                     for provider in &providers {
                         ButtonLink {
                             to: NavigationTarget::External(format!("/auth/oidc/{}/start", provider.id)),
-                            kind: ButtonKind::Secondary,
+                            kind: button::Kind::Secondary,
                             class: "w-full",
                             "Sign in with {provider.name}"
                         }

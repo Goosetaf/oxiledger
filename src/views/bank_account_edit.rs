@@ -1,5 +1,5 @@
 use crate::components::{
-    button::{Button, ButtonKind, ButtonLink},
+    button::{self, Button, ButtonLink},
     card::PANEL,
     form::{CONTROL, FIELD, LABEL},
     layout::{Notice, Tone, HEADER, PAGE, TITLE},
@@ -273,7 +273,7 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
 
                         div { class: "flex flex-wrap items-center justify-end gap-3",
                             ButtonLink {
-                                kind: ButtonKind::Secondary,
+                                kind: button::Kind::Secondary,
                                 to: crate::Route::BankAccountDetail {
                                     id,
                                 },

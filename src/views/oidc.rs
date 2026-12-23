@@ -1,5 +1,5 @@
 use crate::components::{
-    button::{ButtonKind, ButtonLink},
+    button::{self, ButtonLink},
     card::AuthPanel,
     layout::{Notice, HEADING},
 };
@@ -51,7 +51,7 @@ pub fn OidcLogin() -> Element {
                     for provider in &providers {
                         ButtonLink {
                             to: NavigationTarget::External(format!("/auth/oidc/{}/start", provider.id)),
-                            kind: ButtonKind::Secondary,
+                            kind: button::Kind::Secondary,
                             class: "w-full",
                             "Sign in with {provider.name}"
                         }
@@ -94,7 +94,7 @@ pub fn OidcCallback() -> Element {
 
             ButtonLink {
                 to: crate::Route::Login {},
-                kind: ButtonKind::Secondary,
+                kind: button::Kind::Secondary,
                 "Back to sign in"
             }
         }

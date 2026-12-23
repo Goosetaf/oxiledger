@@ -1,5 +1,5 @@
 use crate::components::{
-    button::{Button, ButtonKind, ButtonLink, ButtonSize},
+    button::{self, Button, ButtonLink},
     card::{Metric, FIGURE, METRICS},
     layout::{Notice, Tone, EMPTY, EMPTY_ICON, HEADER, HEADING, PAGE, TITLE},
     table::{CHEVRON, COLUMN, EXPAND, META, NAME, ROW, TABLE, VALUE},
@@ -247,16 +247,16 @@ pub fn Transactions() -> Element {
                                                 }
                                                 div { class: "flex flex-wrap items-center gap-2 tablet:justify-end",
                                                     ButtonLink {
-                                                        kind: ButtonKind::Secondary,
-                                                        size: ButtonSize::Small,
+                                                        kind: button::Kind::Secondary,
+                                                        size: button::Size::Small,
                                                         to: crate::Route::EditTransaction {
                                                             id: txn.id,
                                                         },
                                                         "Edit"
                                                     }
                                                     Button {
-                                                        kind: ButtonKind::Danger,
-                                                        size: ButtonSize::Small,
+                                                        kind: button::Kind::Danger,
+                                                        size: button::Size::Small,
                                                         class: "max-tablet:ml-auto",
                                                         onclick: move |_| handle_delete(txn.id),
                                                         "Delete"

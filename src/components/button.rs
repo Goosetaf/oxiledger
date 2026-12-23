@@ -1,7 +1,7 @@
 use dioxus::prelude::*;
 
 #[derive(Clone, Copy, PartialEq, Default)]
-pub enum ButtonKind {
+pub enum Kind {
     #[default]
     Primary,
     Secondary,
@@ -10,22 +10,22 @@ pub enum ButtonKind {
 }
 
 #[derive(Clone, Copy, PartialEq, Default)]
-pub enum ButtonSize {
+pub enum Size {
     #[default]
     Regular,
     Small,
 }
 
-fn button_classes(kind: ButtonKind, size: ButtonSize, class: &str) -> String {
+fn button_classes(kind: Kind, size: Size, class: &str) -> String {
     let color = match kind {
-        ButtonKind::Primary => "bg-sun shadow-sun-e",
-        ButtonKind::Secondary => "bg-lilac shadow-lilac-e",
-        ButtonKind::Danger => "bg-danger shadow-danger-edge",
-        ButtonKind::Warning => "bg-warn shadow-sun-e",
+        Kind::Primary => "bg-sun shadow-sun-e",
+        Kind::Secondary => "bg-lilac shadow-lilac-e",
+        Kind::Danger => "bg-danger shadow-danger-edge",
+        Kind::Warning => "bg-warn shadow-sun-e",
     };
     let dimensions = match size {
-        ButtonSize::Regular => "min-h-12 px-5 rounded-lg",
-        ButtonSize::Small => "min-h-10 px-3 rounded-sm text-sm",
+        Size::Regular => "min-h-12 px-5 rounded-lg",
+        Size::Small => "min-h-10 px-3 rounded-sm text-sm",
     };
     format!(
         "inline-flex max-w-full items-center justify-center gap-2 mb-1 py-1.5 text-center \
@@ -38,8 +38,8 @@ fn button_classes(kind: ButtonKind, size: ButtonSize, class: &str) -> String {
 
 #[component]
 pub fn Button(
-    #[props(default)] kind: ButtonKind,
-    #[props(default)] size: ButtonSize,
+    #[props(default)] kind: Kind,
+    #[props(default)] size: Size,
     #[props(default)] class: String,
     #[props(default = "button".to_string())] r#type: String,
     #[props(default)] disabled: bool,
@@ -66,8 +66,8 @@ pub fn Button(
 #[component]
 pub fn ButtonLink(
     #[props(into)] to: NavigationTarget<crate::Route>,
-    #[props(default)] kind: ButtonKind,
-    #[props(default)] size: ButtonSize,
+    #[props(default)] kind: Kind,
+    #[props(default)] size: Size,
     #[props(default)] class: String,
     aria_label: Option<String>,
     onclick: Option<EventHandler<MouseEvent>>,
@@ -108,8 +108,8 @@ mod tests {
     fn kind_and_size_are_independent_of_form_behavior() {
         let html = render_element(rsx! {
             Button {
-                kind: ButtonKind::Danger,
-                size: ButtonSize::Small,
+                kind: Kind::Danger,
+                size: Size::Small,
                 r#type: "submit",
                 disabled: true,
                 "Delete"
@@ -134,8 +134,8 @@ mod tests {
             rsx! {
                 ButtonLink {
                     to: crate::Route::Accounts {},
-                    kind: ButtonKind::Secondary,
-                    size: ButtonSize::Small,
+                    kind: Kind::Secondary,
+                    size: Size::Small,
                     aria_label: "View accounts",
                     "View"
                 }

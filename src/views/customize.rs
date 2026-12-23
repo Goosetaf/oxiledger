@@ -1,5 +1,5 @@
 use crate::components::{
-    button::{Button, ButtonKind, ButtonSize},
+    button::{self, Button},
     card::PANEL,
     form::LABEL,
     layout::{Notice, Tone, HEADER, HEADING, PAGE, TITLE},
@@ -35,8 +35,8 @@ pub fn Customize() -> Element {
                     div { class: "flex items-center justify-between gap-3",
                         h2 { class: HEADING, "Navigation" }
                         Button {
-                            kind: ButtonKind::Secondary,
-                            size: ButtonSize::Small,
+                            kind: button::Kind::Secondary,
+                            size: button::Size::Small,
                             aria_label: "Reset navigation",
                             disabled: navigation == NavPreferences::default(),
                             onclick: move |_| {

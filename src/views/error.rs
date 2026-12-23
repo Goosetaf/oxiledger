@@ -1,5 +1,5 @@
 use crate::components::{
-    button::{ButtonKind, ButtonLink},
+    button::{self, ButtonLink},
     layout::{Notice, Tone, PAGE, TITLE},
 };
 use dioxus::prelude::*;
@@ -176,7 +176,7 @@ pub fn StatusPage(
                     ButtonLink { to: primary_route, "{primary_label}" }
                     ButtonLink {
                         to: crate::Route::Login {},
-                        kind: ButtonKind::Secondary,
+                        kind: button::Kind::Secondary,
                         "Sign in"
                     }
                 }

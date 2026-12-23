@@ -1,5 +1,5 @@
 use crate::components::{
-    button::{Button, ButtonKind, ButtonLink, ButtonSize},
+    button::{self, Button, ButtonLink},
     card::{Metric, FIGURE, METRICS},
     form::{CONTROL, FIELD, LABEL},
     layout::{Notice, Tone, EMPTY, EMPTY_ICON, HEADER, HEADING, PAGE, TITLE},
@@ -460,7 +460,7 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                     }
                     div { class: "flex flex-wrap items-center gap-3",
                         ButtonLink {
-                            kind: ButtonKind::Secondary,
+                            kind: button::Kind::Secondary,
                             to: crate::Route::BankAccountEdit {
                                 id,
                             },
@@ -468,7 +468,7 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                         }
                         if is_manual {
                             ButtonLink {
-                                kind: ButtonKind::Secondary,
+                                kind: button::Kind::Secondary,
                                 to: crate::Route::BankConnect {
                                     source_id: Some(id),
                                 },
@@ -476,7 +476,7 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                             }
                         } else {
                             Button {
-                                kind: ButtonKind::Secondary,
+                                kind: button::Kind::Secondary,
                                 disabled: syncing(),
                                 onclick: handle_sync,
                                 if syncing() {
@@ -487,7 +487,7 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                             }
                             if confirm_disconnect() {
                                 Button {
-                                    kind: ButtonKind::Danger,
+                                    kind: button::Kind::Danger,
                                     class: "max-tablet:ml-auto",
                                     disabled: disconnecting(),
                                     onclick: handle_disconnect,
@@ -498,20 +498,20 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                                     }
                                 }
                                 Button {
-                                    kind: ButtonKind::Secondary,
+                                    kind: button::Kind::Secondary,
                                     onclick: move |_| confirm_disconnect.set(false),
                                     "Cancel"
                                 }
                             } else {
                                 Button {
-                                    kind: ButtonKind::Secondary,
+                                    kind: button::Kind::Secondary,
                                     onclick: move |_| confirm_disconnect.set(true),
                                     "Disconnect"
                                 }
                             }
                         }
                         ButtonLink {
-                            kind: ButtonKind::Secondary,
+                            kind: button::Kind::Secondary,
                             class: "max-tablet:hidden",
                             to: crate::Route::BankAccounts {},
                             "Back"
@@ -575,7 +575,7 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                 if is_manual {
                     div { class: "flex flex-wrap items-center gap-3",
                         Button {
-                            size: ButtonSize::Small,
+                            size: button::Size::Small,
                             onclick: move |_| {
                                 let next = !show_add_form();
                                 show_add_form.set(next);
@@ -676,20 +676,20 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                 // Filter tabs.
                 div { class: "grid grid-cols-3 gap-1.5 tablet:flex tablet:gap-3 max-tablet:*:px-1 max-tablet:*:text-xs",
                     Button {
-                        kind: if filter == "pending" { ButtonKind::Primary } else { ButtonKind::Secondary },
-                        size: ButtonSize::Small,
+                        kind: if filter == "pending" { button::Kind::Primary } else { button::Kind::Secondary },
+                        size: button::Size::Small,
                         onclick: move |_| status_filter.set("pending"),
                         "Pending ({pending_count})"
                     }
                     Button {
-                        kind: if filter == "linked" { ButtonKind::Primary } else { ButtonKind::Secondary },
-                        size: ButtonSize::Small,
+                        kind: if filter == "linked" { button::Kind::Primary } else { button::Kind::Secondary },
+                        size: button::Size::Small,
                         onclick: move |_| status_filter.set("linked"),
                         "Linked ({linked_count})"
                     }
                     Button {
-                        kind: if filter == "dismissed" { ButtonKind::Primary } else { ButtonKind::Secondary },
-                        size: ButtonSize::Small,
+                        kind: if filter == "dismissed" { button::Kind::Primary } else { button::Kind::Secondary },
+                        size: button::Size::Small,
                         onclick: move |_| status_filter.set("dismissed"),
                         "Dismissed ({dismissed_count})"
                     }
@@ -753,7 +753,7 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                                         div { class: "flex flex-wrap items-center gap-2 tablet:justify-end",
                                             if txn.status == "pending" {
                                                 ButtonLink {
-                                                    size: ButtonSize::Small,
+                                                    size: button::Size::Small,
                                                     to: crate::Route::NewTransactionFromBank {
                                                         bank_txn_id: txn.id,
                                                     },
@@ -764,23 +764,23 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                                                         "Dismiss?"
                                                     }
                                                     Button {
-                                                        kind: ButtonKind::Danger,
-                                                        size: ButtonSize::Small,
+                                                        kind: button::Kind::Danger,
+                                                        size: button::Size::Small,
                                                         class: "max-tablet:ml-auto",
                                                         disabled: dismissing() == Some(txn.id),
                                                         onclick: move |_| handle_dismiss(txn.id),
                                                         "Yes, dismiss"
                                                     }
                                                     Button {
-                                                        kind: ButtonKind::Secondary,
-                                                        size: ButtonSize::Small,
+                                                        kind: button::Kind::Secondary,
+                                                        size: button::Size::Small,
                                                         onclick: move |_| confirm_dismiss.set(None),
                                                         "Cancel"
                                                     }
                                                 } else {
                                                     Button {
-                                                        kind: ButtonKind::Secondary,
-                                                        size: ButtonSize::Small,
+                                                        kind: button::Kind::Secondary,
+                                                        size: button::Size::Small,
                                                         onclick: move |_| confirm_dismiss.set(Some(txn.id)),
                                                         "Dismiss"
                                                     }
@@ -788,8 +788,8 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                                             } else if txn.status == "linked" {
                                                 if let Some(txn_id) = txn.linked_transaction_id {
                                                     ButtonLink {
-                                                        kind: ButtonKind::Secondary,
-                                                        size: ButtonSize::Small,
+                                                        kind: button::Kind::Secondary,
+                                                        size: button::Size::Small,
                                                         to: crate::Route::EditTransaction {
                                                             id: txn_id,
                                                         },
@@ -798,8 +798,8 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                                                 }
                                             } else if txn.status == "dismissed" {
                                                 Button {
-                                                    kind: ButtonKind::Secondary,
-                                                    size: ButtonSize::Small,
+                                                    kind: button::Kind::Secondary,
+                                                    size: button::Size::Small,
                                                     disabled: restoring() == Some(txn.id),
                                                     onclick: move |_| handle_restore(txn.id),
                                                     if restoring() == Some(txn.id) {
