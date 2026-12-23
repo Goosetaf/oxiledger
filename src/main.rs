@@ -1,66 +1,62 @@
-use crate::components::layout::{Notice, Page};
 use dioxus::prelude::*;
 use uuid::Uuid;
 
 #[cfg(feature = "server")]
 mod bank_sync;
 mod components;
+mod layouts;
 mod models;
 mod navigation;
+mod pages;
 mod preferences;
 #[cfg(feature = "server")]
 mod server;
 #[cfg(feature = "server")]
 mod storage;
-mod views;
 
-use components::nav::Navbar;
-use views::{
-    account_edit::EditAccount,
-    account_new::NewAccount,
-    accounts::Accounts,
-    bank_account_detail::BankAccountDetail,
-    bank_account_edit::BankAccountEdit,
-    bank_account_new::NewBankAccount,
-    bank_accounts::BankAccounts,
-    bank_connect::{BankAccountMap, BankConnect},
+use layouts::{app::AppFrame, auth::AuthLayout, signed_in::SignedInLayout};
+use pages::{
+    accounts::{edit::EditAccount, list::Accounts, new::NewAccount},
+    auth::{
+        login::Login, oidc_callback::OidcCallback, oidc_login::OidcLogin, register::Register,
+        setup::Setup,
+    },
+    bank_accounts::{
+        connect::BankConnect, detail::BankAccountDetail, edit::BankAccountEdit, list::BankAccounts,
+        map::BankAccountMap, new::NewBankAccount,
+    },
     customize::Customize,
     dashboard::Dashboard,
-    error::AppErrorPage,
-    login::Login,
-    not_found::NotFound,
-    oidc::{OidcCallback, OidcLogin},
-    register::Register,
-    setup::Setup,
-    transaction_edit::EditTransaction,
-    transaction_new::{NewTransaction, NewTransactionFromBank},
-    transactions::Transactions,
+    errors::not_found::NotFound,
+    transactions::{
+        edit::EditTransaction, from_bank::NewTransactionFromBank, list::Transactions,
+        new::NewTransaction,
+    },
 };
 
 const FAVICON: Asset = asset!("/assets/favicon.ico");
 const STYLING: Asset = asset!("/assets/styling", AssetOptions::folder());
 
-/// All application routes. Auth routes are full-page; authenticated routes use the Navbar layout.
 #[derive(Debug, Clone, Routable, PartialEq)]
 #[rustfmt::skip]
 enum Route {
     #[layout(AppFrame)]
-        // Auth routes — no layout
-        #[route("/login")]
-        Login {},
-        #[route("/register")]
-        Register {},
-        #[route("/setup")]
-        Setup {},
-        // OIDC routes — OidcLogin lists configured providers.
-        // /auth/oidc/:id/start and /auth/oidc/callback are native axum handlers
-        // registered in server_main; they redirect the browser and never reach here.
-        #[route("/auth/oidc/login")]
-        OidcLogin {},
-        #[route("/auth/oidc/callback")]
-        OidcCallback {},
-        // Authenticated routes — wrapped in Navbar layout
-        #[layout(Navbar)]
+        #[layout(AuthLayout)]
+            #[route("/login")]
+            Login {},
+            #[route("/register")]
+            Register {},
+            #[route("/setup")]
+            Setup {},
+            // OIDC routes — OidcLogin lists configured providers.
+            // /auth/oidc/:id/start and /auth/oidc/callback are native axum handlers
+            // registered in server_main; they redirect the browser and never reach here.
+            #[route("/auth/oidc/login")]
+            OidcLogin {},
+            #[route("/auth/oidc/callback")]
+            OidcCallback {},
+        #[end_layout]
+        #[layout(SignedInLayout)]
             #[route("/")]
             Dashboard {},
             #[route("/accounts")]
@@ -140,25 +136,6 @@ fn App() -> Element {
     }
 }
 
-#[component]
-fn AppFrame() -> Element {
-    rsx! {
-        ErrorBoundary {
-            handle_error: |errors: ErrorContext| rsx! {
-                AppErrorPage { errors }
-            },
-            SuspenseBoundary {
-                fallback: |_| rsx! {
-                    Page {
-                        Notice { "Loading page..." }
-                    }
-                },
-                Outlet::<Route> {}
-            }
-        }
-    }
-}
-
 fn main() {
     #[cfg(not(feature = "server"))]
     dioxus::launch(App);
@@ -196,7 +173,7 @@ fn server_main() {
             )
             .route(
                 "/bank-sync/callback",
-                axum::routing::get(views::bank_connect::callback::handle_callback),
+                axum::routing::get(pages::bank_accounts::connect::callback::handle_callback),
             )
             .layer(CookieManagerLayer::new())
             .layer(Extension(oidc_config))
