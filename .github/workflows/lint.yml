@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 jobs:
-  clippy:
-    name: Clippy
+  code-quality:
+    name: Code Quality
     runs-on: ubuntu-latest
 
     steps:
