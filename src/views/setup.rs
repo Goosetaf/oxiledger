@@ -1,4 +1,9 @@
-use crate::components::button::Button;
+use crate::components::{
+    button::{Action, Button},
+    card::AuthPanel,
+    form::{CONTROL, FIELD, LABEL},
+    layout::{Notice, Tone, HEADING},
+};
 use crate::views::error::Redirect;
 use dioxus::prelude::*;
 
@@ -82,9 +87,9 @@ pub fn Setup() -> Element {
         Some(Err(e)) => return Err(e.into()),
         None => {
             return rsx! {
-                div { class: "auth-shell",
-                    div { class: "auth-shell-inner",
-                        div { class: "message message-info", "Loading..." }
+                div { class: "grid min-h-screen place-items-center px-4 py-6",
+                    div { class: "min-w-0 w-full max-w-xl",
+                        Notice { "Loading..." }
                     }
                 }
             };
@@ -130,131 +135,110 @@ pub fn Setup() -> Element {
     };
 
     rsx! {
-        div { class: "auth-shell",
-            div { class: "auth-shell-inner",
-                div { class: "auth-panel auth-panel-single",
-                    div { class: "auth-panel-header",
-                        div { class: "auth-brand",
-                            div { class: "auth-brand-mark",
-                                img {
-                                    src: asset!("/assets/header.svg"),
-                                    alt: "OxiLedger logo",
-                                }
-                            }
-                            div { class: "brand-copy",
-                                span { class: "brand-title", "OxiLedger" }
-                                span { class: "brand-subtitle", "Set up this instance" }
-                            }
+        AuthPanel { subtitle: "Set up this instance",
+            div { class: "flex flex-col gap-2",
+                span { class: "text-sm text-t2 font-medium", "Setup" }
+                h2 { class: HEADING, "Create the first account" }
+                p { class: "text-t2",
+                    "This instance has no accounts yet. Create the first one to start using it."
+                }
+            }
+
+            if let Some(err) = error_msg() {
+                Notice { tone: Tone::Error, "{err}" }
+            }
+
+            // Signing in through a provider creates the first account from it
+            if !providers.is_empty() {
+                div { class: "flex flex-col gap-4",
+                    for provider in &providers {
+                        a {
+                            href: format!("/auth/oidc/{}/start", provider.id),
+                            class: format!("{} w-full", Action::Secondary.regular()),
+                            "Continue with {provider.name}"
+                        }
+                    }
+                }
+            }
+
+            // Divider only when both methods are visible
+            if password_enabled && !providers.is_empty() {
+                div { class: "text-center text-t3",
+                    span { "or" }
+                }
+            }
+
+            if password_enabled {
+                form { class: "flex flex-col gap-4", onsubmit: handle_submit,
+                    div { class: FIELD,
+                        label {
+                            class: LABEL,
+                            r#for: "setup-username",
+                            "Username"
+                        }
+                        input {
+                            id: "setup-username",
+                            class: CONTROL,
+                            r#type: "text",
+                            placeholder: "Choose a username",
+                            value: username,
+                            oninput: move |e| username.set(e.value()),
+                            required: true,
                         }
                     }
 
-                    section { class: "auth-panel-body",
-                        div { class: "auth-copy",
-                            span { class: "eyebrow", "Setup" }
-                            h2 { class: "section-title", "Create the first account" }
-                            p { class: "supporting-text",
-                                "This instance has no accounts yet. Create the first one to start using it."
-                            }
+                    div { class: FIELD,
+                        label {
+                            class: LABEL,
+                            r#for: "setup-email",
+                            "Email"
                         }
-
-                        if let Some(err) = error_msg() {
-                            div { class: "message message-error", "{err}" }
-                        }
-
-                        // Signing in through a provider creates the first account from it
-                        if !providers.is_empty() {
-                            div { class: "auth-stack",
-                                for provider in &providers {
-                                    a {
-                                        href: format!("/auth/oidc/{}/start", provider.id),
-                                        class: "btn btn-secondary btn-block",
-                                        "Continue with {provider.name}"
-                                    }
-                                }
-                            }
-                        }
-
-                        // Divider only when both methods are visible
-                        if password_enabled && !providers.is_empty() {
-                            div { class: "auth-divider",
-                                span { "or" }
-                            }
-                        }
-
-                        if password_enabled {
-                            form { class: "auth-stack", onsubmit: handle_submit,
-                                div { class: "field-block",
-                                    label {
-                                        class: "field-label",
-                                        r#for: "setup-username",
-                                        "Username"
-                                    }
-                                    input {
-                                        id: "setup-username",
-                                        class: "input",
-                                        r#type: "text",
-                                        placeholder: "Choose a username",
-                                        value: username,
-                                        oninput: move |e| username.set(e.value()),
-                                        required: true,
-                                    }
-                                }
-
-                                div { class: "field-block",
-                                    label {
-                                        class: "field-label",
-                                        r#for: "setup-email",
-                                        "Email"
-                                    }
-                                    input {
-                                        id: "setup-email",
-                                        class: "input",
-                                        r#type: "email",
-                                        placeholder: "name@company.com",
-                                        value: email,
-                                        oninput: move |e| email.set(e.value()),
-                                        required: true,
-                                    }
-                                }
-
-                                div { class: "field-block",
-                                    label {
-                                        class: "field-label",
-                                        r#for: "setup-password",
-                                        "Password"
-                                    }
-                                    input {
-                                        id: "setup-password",
-                                        class: "input",
-                                        r#type: "password",
-                                        placeholder: "At least 8 characters",
-                                        value: password,
-                                        oninput: move |e| password.set(e.value()),
-                                        required: true,
-                                        minlength: 8,
-                                    }
-                                    span { class: "field-note", "Use at least 8 characters." }
-                                }
-
-                                Button {
-                                    class: "btn btn-primary btn-block".to_string(),
-                                    r#type: "submit",
-                                    disabled: submitting(),
-                                    if submitting() {
-                                        "Creating account..."
-                                    } else {
-                                        "Create account"
-                                    }
-                                }
-                            }
-                        }
-
-                        if !password_enabled && providers.is_empty() {
-                            div { class: "message message-info",
-                                "No way to create an account is configured. Enable password login or add an OIDC provider."
-                            }
+                        input {
+                            id: "setup-email",
+                            class: CONTROL,
+                            r#type: "email",
+                            placeholder: "name@company.com",
+                            value: email,
+                            oninput: move |e| email.set(e.value()),
+                            required: true,
                         }
                     }
+
+                    div { class: FIELD,
+                        label {
+                            class: LABEL,
+                            r#for: "setup-password",
+                            "Password"
+                        }
+                        input {
+                            id: "setup-password",
+                            class: CONTROL,
+                            r#type: "password",
+                            placeholder: "At least 8 characters",
+                            value: password,
+                            oninput: move |e| password.set(e.value()),
+                            required: true,
+                            minlength: 8,
+                        }
+                        span { class: "text-sm text-t3", "Use at least 8 characters." }
+                    }
+
+                    Button {
+                        class: format!("{} w-full", Action::Primary.regular()),
+                        r#type: "submit",
+                        disabled: submitting(),
+                        if submitting() {
+                            "Creating account..."
+                        } else {
+                            "Create account"
+                        }
+                    }
+                }
+            }
+
+            if !password_enabled && providers.is_empty() {
+                Notice {
+                    "No way to create an account is configured. Enable password login or add an OIDC provider."
                 }
             }
         }

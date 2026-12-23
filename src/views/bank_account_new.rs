@@ -1,3 +1,8 @@
+use crate::components::{
+    button::Action,
+    form::{CONTROL, FIELD, LABEL},
+    layout::{Notice, Tone},
+};
 use crate::models::account::Account;
 use dioxus::prelude::*;
 use uuid::Uuid;
@@ -107,17 +112,17 @@ pub fn ManualBankAccountForm(
 
     rsx! {
         if let Some(err) = local_error() {
-            div { class: "message message-error", "{err}" }
+            Notice { tone: Tone::Error, "{err}" }
         }
 
-        form { class: "stack-lg", onsubmit: handle_submit,
+        form { class: "flex flex-col gap-4", onsubmit: handle_submit,
 
-            div { class: "form-grid two-up",
-                div { class: "field-block",
-                    label { class: "field-label", r#for: "ba-name", "Account name" }
+            div { class: "grid gap-4 tablet:grid-cols-2",
+                div { class: FIELD,
+                    label { class: LABEL, r#for: "ba-name", "Account name" }
                     input {
                         id: "ba-name",
-                        class: "input",
+                        class: CONTROL,
                         r#type: "text",
                         placeholder: "e.g. Main Checking",
                         required: true,
@@ -125,11 +130,11 @@ pub fn ManualBankAccountForm(
                         oninput: move |e| name.set(e.value()),
                     }
                 }
-                div { class: "field-block",
-                    label { class: "field-label", r#for: "ba-currency", "Currency" }
+                div { class: FIELD,
+                    label { class: LABEL, r#for: "ba-currency", "Currency" }
                     input {
                         id: "ba-currency",
-                        class: "input",
+                        class: CONTROL,
                         r#type: "text",
                         placeholder: "EUR",
                         maxlength: 10,
@@ -138,22 +143,22 @@ pub fn ManualBankAccountForm(
                         oninput: move |e| currency.set(e.value()),
                     }
                 }
-                div { class: "field-block",
-                    label { class: "field-label", r#for: "ba-iban", "IBAN (optional)" }
+                div { class: FIELD,
+                    label { class: LABEL, r#for: "ba-iban", "IBAN (optional)" }
                     input {
                         id: "ba-iban",
-                        class: "input",
+                        class: CONTROL,
                         r#type: "text",
                         placeholder: "e.g. FI21 1234 5600 0007 85",
                         value: iban,
                         oninput: move |e| iban.set(e.value()),
                     }
                 }
-                div { class: "field-block",
-                    label { class: "field-label", r#for: "ba-account", "Ledger account (optional)" }
+                div { class: FIELD,
+                    label { class: LABEL, r#for: "ba-account", "Ledger account (optional)" }
                     select {
                         id: "ba-account",
-                        class: "select",
+                        class: CONTROL,
                         onchange: move |e| internal_account_id_str.set(e.value()),
                         option {
                             value: "",
@@ -176,9 +181,9 @@ pub fn ManualBankAccountForm(
                 }
             }
 
-            div { class: "actions-row justify-end",
+            div { class: "flex flex-wrap items-center justify-end gap-3",
                 button {
-                    class: "btn btn-primary",
+                    class: Action::Primary.regular(),
                     r#type: "submit",
                     disabled: submitting,
                     if submitting {

@@ -1,3 +1,10 @@
+use crate::components::{
+    button::Action,
+    card::PANEL,
+    form::{CONTROL, FIELD, LABEL},
+    layout::{Notice, Tone, CHIP, EMPTY, HEADER, PAGE, TITLE},
+    table::COLUMN,
+};
 use crate::{
     models::bank_sync::{AspspInfo, ProviderBankAccountInfo},
     views::bank_account_new::ManualBankAccountFields,
@@ -459,8 +466,8 @@ pub fn BankConnect(source_id: Option<Uuid>) -> Element {
         Some(Ok(list)) => list,
         Some(Err(err)) => {
             return rsx! {
-                div { class: "app-container",
-                    div { class: "message message-error", "{err}" }
+                div { class: PAGE,
+                    Notice { tone: Tone::Error, "{err}" }
                 }
             };
         }
@@ -494,18 +501,18 @@ pub fn BankConnect(source_id: Option<Uuid>) -> Element {
     };
 
     rsx! {
-        div { class: "app-container",
-            div { class: "page-stack",
-                div { class: "section-header",
+        div { class: PAGE,
+            div { class: "flex flex-col gap-6",
+                div { class: HEADER,
                     div {
-                        h1 { class: "section-title",
+                        h1 { class: TITLE,
                             if source_id.is_some() {
                                 "Connect bank account"
                             } else {
                                 "Add a bank account"
                             }
                         }
-                        p { class: "section-subtitle",
+                        p { class: "mt-1.5 wrap-anywhere text-t2",
                             if source_id.is_some() {
                                 "Connect this manual bank account to a provider."
                             } else {
@@ -514,23 +521,23 @@ pub fn BankConnect(source_id: Option<Uuid>) -> Element {
                         }
                     }
                     Link {
-                        class: "btn btn-secondary",
+                        class: Action::Secondary.regular(),
                         to: crate::Route::BankAccounts {},
                         "Cancel"
                     }
                 }
 
                 if let Some(err) = form_error() {
-                    div { class: "message message-error", "{err}" }
+                    Notice { tone: Tone::Error, "{err}" }
                 }
 
-                section { class: "glass-card editor-shell",
-                    div { class: "stack-lg",
-                        div { class: "field-block",
-                            label { class: "field-label", r#for: "connect-method", "Provider" }
+                section { class: PANEL,
+                    div { class: "flex flex-col gap-4",
+                        div { class: FIELD,
+                            label { class: LABEL, r#for: "connect-method", "Provider" }
                             select {
                                 id: "connect-method",
-                                class: "select",
+                                class: CONTROL,
                                 value: selected_method,
                                 onchange: move |e| selected_method.set(e.value()),
                                 option {
@@ -596,7 +603,7 @@ fn BankConnectAspsp(provider_id: String, source_id: Option<Uuid>) -> Element {
         Some(Ok(list)) => list,
         Some(Err(err)) => {
             return rsx! {
-                div { class: "message message-error", "Failed to load banks: {err}" }
+                Notice { tone: Tone::Error, "Failed to load banks: {err}" }
             };
         }
         None => vec![],
@@ -614,18 +621,18 @@ fn BankConnectAspsp(provider_id: String, source_id: Option<Uuid>) -> Element {
 
     rsx! {
         if let Some(err) = select_error() {
-            div { class: "message message-error", "{err}" }
+            Notice { tone: Tone::Error, "{err}" }
         }
         if selecting() {
-            div { class: "message message-info", "Redirecting to bank authorization..." }
+            Notice { "Redirecting to bank authorization..." }
         }
 
-        div { class: "form-grid three-up",
-            div { class: "field-block",
-                label { class: "field-label", r#for: "country-filter", "Country" }
+        div { class: "grid gap-4 wide:grid-cols-3",
+            div { class: FIELD,
+                label { class: LABEL, r#for: "country-filter", "Country" }
                 select {
                     id: "country-filter",
-                    class: "select",
+                    class: CONTROL,
                     value: country_filter,
                     onchange: move |e| country_filter.set(e.value()),
                     option { value: "", "All countries" }
@@ -661,11 +668,11 @@ fn BankConnectAspsp(provider_id: String, source_id: Option<Uuid>) -> Element {
                     option { value: "GB", "United Kingdom (GB)" }
                 }
             }
-            div { class: "field-block",
-                label { class: "field-label", r#for: "bank-search", "Search" }
+            div { class: FIELD,
+                label { class: LABEL, r#for: "bank-search", "Search" }
                 input {
                     id: "bank-search",
-                    class: "input",
+                    class: CONTROL,
                     r#type: "text",
                     placeholder: "Search by bank name...",
                     value: search_text,
@@ -675,34 +682,34 @@ fn BankConnectAspsp(provider_id: String, source_id: Option<Uuid>) -> Element {
         }
 
         if provider_id == "gocardless" && country_filter().trim().is_empty() {
-            div { class: "message message-info", "Select a country to load GoCardless institutions." }
+            Notice { "Select a country to load GoCardless institutions." }
         } else if aspsps_resource().is_none() {
-            div { class: "message message-info", "Loading banks..." }
+            Notice { "Loading banks..." }
         } else if filtered.is_empty() {
-            div { class: "empty-state",
-                p { class: "supporting-text", "No banks found matching your filter." }
+            div { class: EMPTY,
+                p { class: "text-t2", "No banks found matching your filter." }
             }
         } else {
-            table { class: "data-table",
+            table { class: "w-full border-separate border-spacing-0",
                 thead {
                     tr {
-                        th { "Bank" }
-                        th { "Country" }
-                        th { class: "col-right", "Action" }
+                        th { class: "{COLUMN} text-left", "Bank" }
+                        th { class: "{COLUMN} text-left", "Country" }
+                        th { class: "{COLUMN} text-right", "Action" }
                     }
                 }
                 tbody {
                     for aspsp in filtered {
                         tr {
-                            td {
-                                div { class: "stack-sm",
-                                    span { class: "label-strong", "{aspsp.name}" }
+                            td { class: "border-t border-line p-3",
+                                div { class: "flex flex-col gap-2",
+                                    span { class: "font-medium text-t1 wrap-anywhere", "{aspsp.name}" }
                                 }
                             }
-                            td { class: "mono muted", "{aspsp.country}" }
-                            td { class: "col-right",
+                            td { class: "border-t border-line p-3 font-figures text-t2", "{aspsp.country}" }
+                            td { class: "border-t border-line p-3 text-right",
                                 button {
-                                    class: "btn btn-primary btn-sm",
+                                    class: Action::Primary.small(),
                                     r#type: "button",
                                     disabled: selecting(),
                                     onclick: {
@@ -778,8 +785,8 @@ pub fn BankAccountMap(connection_id: Uuid) -> Element {
         Some(Ok(list)) => list,
         Some(Err(err)) => {
             return rsx! {
-                div { class: "app-container",
-                    div { class: "message message-error", "Failed to load provider accounts: {err}" }
+                div { class: PAGE,
+                    Notice { tone: Tone::Error, "Failed to load provider accounts: {err}" }
                 }
             };
         }
@@ -790,8 +797,8 @@ pub fn BankAccountMap(connection_id: Uuid) -> Element {
         Some(Ok(value)) => value,
         Some(Err(err)) => {
             return rsx! {
-                div { class: "app-container",
-                    div { class: "message message-error", "Failed to load connection context: {err}" }
+                div { class: PAGE,
+                    Notice { tone: Tone::Error, "Failed to load connection context: {err}" }
                 }
             };
         }
@@ -914,12 +921,12 @@ pub fn BankAccountMap(connection_id: Uuid) -> Element {
     };
 
     rsx! {
-        div { class: "app-container",
-            div { class: "page-stack",
-                div { class: "section-header",
+        div { class: PAGE,
+            div { class: "flex flex-col gap-6",
+                div { class: HEADER,
                     div {
-                        h1 { class: "section-title", "Map bank accounts" }
-                        p { class: "section-subtitle",
+                        h1 { class: TITLE, "Map bank accounts" }
+                        p { class: "mt-1.5 wrap-anywhere text-t2",
                             if source_bank_account_id.is_some() {
                                 "Choose which provider account should be linked to your manual bank account."
                             } else {
@@ -930,31 +937,31 @@ pub fn BankAccountMap(connection_id: Uuid) -> Element {
                 }
 
                 if let Some(err) = mapping_error() {
-                    div { class: "message message-error", "{err}" }
+                    Notice { tone: Tone::Error, "{err}" }
                 }
 
                 if has_linked {
-                    div { class: "message message-warning",
+                    Notice { tone: Tone::Warning,
                         "Some bank accounts are already linked to another account and will be skipped when saving."
                     }
                 }
 
                 if provider_accounts.is_empty() {
-                    div { class: "message message-info",
+                    Notice {
                         "No accounts were returned by the bank. Please try reconnecting."
                     }
                 } else {
-                    section { class: "editor-shell",
-                        div { class: "stack-lg",
+                    section { class: PANEL,
+                        div { class: "flex flex-col gap-4",
                             for (i , account) in provider_accounts.iter().enumerate() {
-                                div { class: "glass-card",
+                                div { class: "min-w-0 rounded-card bg-s1",
                                     div {
-                                        class: if source_bank_account_id.is_some() { "form-grid" } else { "form-grid two-up" },
-                                        style: "padding: 1rem",
-                                        div { class: "field-block",
-                                            div { class: "flex-row gap-sm align-center",
-                                                div { class: "stack-sm",
-                                                    span { class: "label-strong",
+                                        class: "grid gap-4 p-4",
+                                        class: if source_bank_account_id.is_none() { "tablet:grid-cols-2" },
+                                        div { class: FIELD,
+                                            div { class: "flex items-center gap-2",
+                                                div { class: "flex flex-col gap-2",
+                                                    span { class: "font-medium text-t1 wrap-anywhere",
                                                         if source_bank_account_id.is_some() {
                                                             input {
                                                                 r#type: "radio",
@@ -966,27 +973,27 @@ pub fn BankAccountMap(connection_id: Uuid) -> Element {
                                                         }
                                                         {account.name.as_deref().unwrap_or("Unnamed")}
                                                         if account.already_linked {
-                                                            span { class: "chip chip-warning",
+                                                            span { class: "{CHIP} bg-warning-soft text-warn",
                                                                 "Already linked"
                                                             }
                                                         }
                                                     }
                                                     if let Some(iban) = account.iban.as_deref() {
-                                                        span { class: "tiny-text mono muted",
+                                                        span { class: "text-sm text-t3 font-figures font-semibold tabular-nums wrap-anywhere",
                                                             "{iban}"
                                                         }
                                                     }
-                                                    span { class: "tiny-text muted",
+                                                    span { class: "text-sm text-t3",
                                                         "{account.currency}"
                                                     }
                                                 }
                                             }
                                         }
                                         if source_bank_account_id.is_none() {
-                                            div { class: "field-block",
-                                                label { class: "field-label", "Ledger account" }
+                                            div { class: FIELD,
+                                                label { class: LABEL, "Ledger account" }
                                                 select {
-                                                    class: "select",
+                                                    class: CONTROL,
                                                     onchange: move |e| {
                                                         selections.write()[i].4 = e.value();
                                                     },
@@ -1015,14 +1022,14 @@ pub fn BankAccountMap(connection_id: Uuid) -> Element {
                                 }
                             }
 
-                            div { class: "actions-row justify-end",
+                            div { class: "flex flex-wrap items-center justify-end gap-3",
                                 Link {
-                                    class: "btn btn-secondary",
+                                    class: Action::Secondary.regular(),
                                     to: crate::Route::BankAccounts {},
                                     "Cancel"
                                 }
                                 button {
-                                    class: "btn btn-primary",
+                                    class: Action::Primary.regular(),
                                     r#type: "button",
                                     disabled: mapping_done(),
                                     onclick: handle_save,

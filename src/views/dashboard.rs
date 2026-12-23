@@ -1,3 +1,9 @@
+use crate::components::{
+    button::Action,
+    card::{Metric, FIGURE, METRICS},
+    layout::{EMPTY, EMPTY_ICON, HEADER, HEADING, PAGE, TITLE},
+    table::{CELL, COLUMN, NAME, ROW, TABLE, VALUE},
+};
 use crate::models::transaction::AccountBalance;
 use dioxus::prelude::*;
 use rust_decimal::Decimal;
@@ -32,80 +38,77 @@ pub fn Dashboard() -> Element {
         .fold(Decimal::ZERO, |acc, balance| acc + balance.balance);
 
     let balance_tone = if total_balance >= Decimal::ZERO {
-        "metric-value text-positive"
+        "text-pos"
     } else {
-        "metric-value text-negative"
+        "text-neg"
     };
 
     rsx! {
-        div { class: "app-container",
-            div { class: "page-stack",
-                div { class: "section-header",
+        div { class: PAGE,
+            div { class: "flex flex-col gap-6",
+                div { class: HEADER,
                     div {
-                        h1 { class: "section-title", "Dashboard" }
-                        p { class: "section-subtitle hide-on-mobile",
+                        h1 { class: TITLE, "Dashboard" }
+                        p { class: "mt-1.5 wrap-anywhere text-t2 max-tablet:hidden",
                             "Overview of your account balances and metrics."
                         }
                     }
                 }
 
-                div { class: "metric-grid",
-                    article { class: "metric-card",
-                        p { class: "metric-label", "Active Accounts" }
-                        p { class: "metric-value", "{active_accounts}" }
+                div { class: METRICS,
+                    Metric { label: "Active Accounts",
+                        p { class: FIGURE, "{active_accounts}" }
                     }
-                    article { class: "metric-card",
-                        p { class: "metric-label", "Positive Balances" }
-                        p { class: "metric-value", "{positive_accounts}" }
+                    Metric { label: "Positive Balances",
+                        p { class: FIGURE, "{positive_accounts}" }
                     }
-                    article { class: "metric-card",
-                        p { class: "metric-label", "Net Position" }
-                        p { class: "{balance_tone}", "{total_balance}" }
+                    Metric { label: "Net Position",
+                        p { class: "{FIGURE} {balance_tone}", "{total_balance}" }
                     }
                 }
 
                 section {
-                    div { class: "section-header",
+                    div { class: HEADER,
                         div {
-                            h2 { class: "section-title", "Account balances" }
+                            h2 { class: "{HEADING} mb-4", "Account balances" }
                         }
                     }
 
                     if balances.is_empty() {
-                        div { class: "empty-state",
-                            div { class: "empty-icon", "+" }
-                            h3 { class: "section-title", "No accounts yet" }
-                            p { class: "supporting-text",
+                        div { class: EMPTY,
+                            div { class: EMPTY_ICON, "+" }
+                            h3 { class: HEADING, "No accounts yet" }
+                            p { class: "text-t2",
                                 "Create your first account to start seeing balances here."
                             }
                             Link {
                                 to: crate::Route::Accounts {},
-                                class: "btn btn-primary",
+                                class: Action::Primary.regular(),
                                 "Create an account"
                             }
                         }
                     } else {
-                        table { class: "glass-card data-table stack-rows",
+                        table { class: TABLE,
                             thead {
                                 tr {
-                                    th { "Code" }
-                                    th { "Account" }
-                                    th { class: "col-right", "Balance" }
+                                    th { class: "{COLUMN} text-left", "Code" }
+                                    th { class: "{COLUMN} text-left", "Account" }
+                                    th { class: "{COLUMN} text-right", "Balance" }
                                 }
                             }
                             tbody {
                                 for balance in balances {
-                                    tr {
-                                        td { class: "mono muted m-lead",
+                                    tr { class: ROW,
+                                        td { class: "{CELL} font-figures tabular-nums font-semibold text-t2 max-tablet:min-w-11 max-tablet:text-sm",
                                             {balance.account_code.as_deref().unwrap_or("-")}
                                         }
-                                        td { class: "m-title",
-                                            div { class: "stack-sm",
-                                                span { class: "label-strong", "{balance.account_name}" }
+                                        td { class: "{CELL} {NAME}",
+                                            div { class: "flex flex-col gap-0.5 tablet:gap-2",
+                                                span { class: "font-medium text-t1 wrap-anywhere", "{balance.account_name}" }
                                             }
                                         }
-                                        td { class: "col-right mono m-value",
-                                            span { class: if balance.balance >= Decimal::ZERO { "text-positive" } else { "text-negative" },
+                                        td { class: "{CELL} {VALUE} text-right font-figures tabular-nums font-semibold",
+                                            span { class: if balance.balance >= Decimal::ZERO { "text-pos" } else { "text-neg" },
                                                 "{balance.balance}"
                                             }
                                         }

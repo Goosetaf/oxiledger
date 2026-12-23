@@ -35,7 +35,7 @@ impl Destination {
                 short_label: "Dashboard",
                 icon: || {
                     rsx! {
-                        Icon { class: "icon", icon: LdLayoutDashboard }
+                        Icon { class: "size-5 shrink-0", icon: LdLayoutDashboard }
                     }
                 },
                 route: Route::Dashboard {},
@@ -45,7 +45,7 @@ impl Destination {
                 short_label: "Transactions",
                 icon: || {
                     rsx! {
-                        Icon { class: "icon", icon: LdArrowLeftRight }
+                        Icon { class: "size-5 shrink-0", icon: LdArrowLeftRight }
                     }
                 },
                 route: Route::Transactions {},
@@ -55,7 +55,7 @@ impl Destination {
                 short_label: "Accounts",
                 icon: || {
                     rsx! {
-                        Icon { class: "icon", icon: LdLayers }
+                        Icon { class: "size-5 shrink-0", icon: LdLayers }
                     }
                 },
                 route: Route::Accounts {},
@@ -65,7 +65,7 @@ impl Destination {
                 short_label: "Banks",
                 icon: || {
                     rsx! {
-                        Icon { class: "icon", icon: LdLandmark }
+                        Icon { class: "size-5 shrink-0", icon: LdLandmark }
                     }
                 },
                 route: Route::BankAccounts {},

@@ -1,4 +1,9 @@
-use crate::components::button::Button;
+use crate::components::{
+    button::{Action, Button},
+    card::AuthPanel,
+    form::{CONTROL, FIELD, LABEL},
+    layout::{Notice, Tone, HEADING},
+};
 use dioxus::prelude::*;
 
 use crate::models::user::{AuthOptions, RegisterRequest};
@@ -83,9 +88,9 @@ pub fn Register() -> Element {
         Some(Err(e)) => return Err(e.into()),
         None => {
             return rsx! {
-                div { class: "auth-shell",
-                    div { class: "auth-shell-inner",
-                        div { class: "message message-info", "Loading..." }
+                div { class: "grid min-h-screen place-items-center px-4 py-6",
+                    div { class: "min-w-0 w-full max-w-xl",
+                        Notice { "Loading..." }
                     }
                 }
             };
@@ -95,43 +100,23 @@ pub fn Register() -> Element {
     // If registration is closed or needs SSO, explain instead of showing the form.
     if !registration || !password_enabled {
         return rsx! {
-            div { class: "auth-shell",
-                div { class: "auth-shell-inner",
-                    section { class: "auth-panel auth-panel-single",
-                        div { class: "auth-panel-header",
-                            div { class: "auth-brand",
-                                div { class: "auth-brand-mark",
-                                    img {
-                                        src: asset!("/assets/header.svg"),
-                                        alt: "OxiLedger logo",
-                                    }
-                                }
-                                div { class: "brand-copy",
-                                    span { class: "brand-title", "OxiLedger" }
-                                    span { class: "brand-subtitle", "Registration unavailable" }
-                                }
-                            }
+            AuthPanel { subtitle: "Registration unavailable",
+                div { class: "flex flex-col gap-2",
+                    h2 { class: HEADING, "Registration is disabled" }
+                    if !registration {
+                        p { class: "text-t2",
+                            "Password sign-ups are closed on this instance. Contact your administrator to get access."
                         }
-                        div { class: "auth-panel-body",
-                            div { class: "auth-copy",
-                                h2 { class: "section-title", "Registration is disabled" }
-                                if !registration {
-                                    p { class: "supporting-text",
-                                        "Password sign-ups are closed on this instance. Contact your administrator to get access."
-                                    }
-                                } else {
-                                    p { class: "supporting-text",
-                                        "This instance requires single sign-on. Contact your administrator to get access."
-                                    }
-                                }
-                            }
-                            Link {
-                                to: crate::Route::Login {},
-                                class: "btn btn-primary",
-                                "Back to sign in"
-                            }
+                    } else {
+                        p { class: "text-t2",
+                            "This instance requires single sign-on. Contact your administrator to get access."
                         }
                     }
+                }
+                Link {
+                    to: crate::Route::Login {},
+                    class: Action::Primary.regular(),
+                    "Back to sign in"
                 }
             }
         };
@@ -170,112 +155,91 @@ pub fn Register() -> Element {
     };
 
     rsx! {
-        div { class: "auth-shell",
-            div { class: "auth-shell-inner",
-                div { class: "auth-panel auth-panel-single",
-                    div { class: "auth-panel-header",
-                        div { class: "auth-brand",
-                            div { class: "auth-brand-mark",
-                                img {
-                                    src: asset!("/assets/header.svg"),
-                                    alt: "OxiLedger logo",
-                                }
-                            }
-                            div { class: "brand-copy",
-                                span { class: "brand-title", "OxiLedger" }
-                                span { class: "brand-subtitle", "Create your workspace" }
-                            }
-                        }
+        AuthPanel { subtitle: "Create your workspace",
+            div { class: "flex flex-col gap-2",
+                span { class: "text-sm text-t2 font-medium", "Create Account" }
+                h2 { class: HEADING, "Open your OxiLedger workspace" }
+                p { class: "text-t2",
+                    "Set up a local account to begin managing your books."
+                }
+            }
+
+            if let Some(err) = error_msg() {
+                Notice { tone: Tone::Error, "{err}" }
+            }
+
+            form { class: "flex flex-col gap-4", onsubmit: handle_submit,
+                div { class: FIELD,
+                    label {
+                        class: LABEL,
+                        r#for: "register-username",
+                        "Username"
                     }
-
-                    section { class: "auth-panel-body",
-                        div { class: "auth-copy",
-                            span { class: "eyebrow", "Create Account" }
-                            h2 { class: "section-title", "Open your OxiLedger workspace" }
-                            p { class: "supporting-text",
-                                "Set up a local account to begin managing your books."
-                            }
-                        }
-
-                        if let Some(err) = error_msg() {
-                            div { class: "message message-error", "{err}" }
-                        }
-
-                        form { class: "auth-stack", onsubmit: handle_submit,
-                            div { class: "field-block",
-                                label {
-                                    class: "field-label",
-                                    r#for: "register-username",
-                                    "Username"
-                                }
-                                input {
-                                    id: "register-username",
-                                    class: "input",
-                                    r#type: "text",
-                                    placeholder: "Choose a username",
-                                    value: username,
-                                    oninput: move |e| username.set(e.value()),
-                                    required: true,
-                                }
-                            }
-
-                            div { class: "field-block",
-                                label {
-                                    class: "field-label",
-                                    r#for: "register-email",
-                                    "Email"
-                                }
-                                input {
-                                    id: "register-email",
-                                    class: "input",
-                                    r#type: "email",
-                                    placeholder: "name@company.com",
-                                    value: email,
-                                    oninput: move |e| email.set(e.value()),
-                                    required: true,
-                                }
-                            }
-
-                            div { class: "field-block",
-                                label {
-                                    class: "field-label",
-                                    r#for: "register-password",
-                                    "Password"
-                                }
-                                input {
-                                    id: "register-password",
-                                    class: "input",
-                                    r#type: "password",
-                                    placeholder: "At least 8 characters",
-                                    value: password,
-                                    oninput: move |e| password.set(e.value()),
-                                    required: true,
-                                    minlength: 8,
-                                }
-                                span { class: "field-note", "Use at least 8 characters." }
-                            }
-
-                            Button {
-                                class: "btn btn-primary btn-block".to_string(),
-                                r#type: "submit",
-                                disabled: submitting(),
-                                if submitting() {
-                                    "Creating account..."
-                                } else {
-                                    "Create account"
-                                }
-                            }
-                        }
-
-                        p { class: "auth-footnote",
-                            "Already have an account? "
-                            Link {
-                                to: crate::Route::Login {},
-                                class: "auth-link",
-                                "Sign in"
-                            }
-                        }
+                    input {
+                        id: "register-username",
+                        class: CONTROL,
+                        r#type: "text",
+                        placeholder: "Choose a username",
+                        value: username,
+                        oninput: move |e| username.set(e.value()),
+                        required: true,
                     }
+                }
+
+                div { class: FIELD,
+                    label {
+                        class: LABEL,
+                        r#for: "register-email",
+                        "Email"
+                    }
+                    input {
+                        id: "register-email",
+                        class: CONTROL,
+                        r#type: "email",
+                        placeholder: "name@company.com",
+                        value: email,
+                        oninput: move |e| email.set(e.value()),
+                        required: true,
+                    }
+                }
+
+                div { class: FIELD,
+                    label {
+                        class: LABEL,
+                        r#for: "register-password",
+                        "Password"
+                    }
+                    input {
+                        id: "register-password",
+                        class: CONTROL,
+                        r#type: "password",
+                        placeholder: "At least 8 characters",
+                        value: password,
+                        oninput: move |e| password.set(e.value()),
+                        required: true,
+                        minlength: 8,
+                    }
+                    span { class: "text-sm text-t3", "Use at least 8 characters." }
+                }
+
+                Button {
+                    class: format!("{} w-full", Action::Primary.regular()),
+                    r#type: "submit",
+                    disabled: submitting(),
+                    if submitting() {
+                        "Creating account..."
+                    } else {
+                        "Create account"
+                    }
+                }
+            }
+
+            p { class: "text-sm text-t3",
+                "Already have an account? "
+                Link {
+                    to: crate::Route::Login {},
+                    class: "font-bold text-sun",
+                    "Sign in"
                 }
             }
         }

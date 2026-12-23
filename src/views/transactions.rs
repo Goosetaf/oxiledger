@@ -1,4 +1,9 @@
-use crate::components::button::Button;
+use crate::components::{
+    button::{Action, Button},
+    card::{Metric, FIGURE, METRICS},
+    layout::{Notice, Tone, EMPTY, EMPTY_ICON, HEADER, HEADING, PAGE, TITLE},
+    table::{CHEVRON, COLUMN, EXPAND, META, NAME, ROW, TABLE, VALUE},
+};
 use dioxus::prelude::*;
 use rust_decimal::Decimal;
 use uuid::Uuid;
@@ -99,95 +104,92 @@ pub fn Transactions() -> Element {
         .collect();
 
     rsx! {
-        div { class: "app-container",
-            div { class: "page-stack",
-                div { class: "section-header",
+        div { class: PAGE,
+            div { class: "flex flex-col gap-6",
+                div { class: HEADER,
                     div {
-                        h1 { class: "section-title", "Transactions" }
-                        p { class: "section-subtitle hide-on-mobile",
+                        h1 { class: TITLE, "Transactions" }
+                        p { class: "mt-1.5 wrap-anywhere text-t2 max-tablet:hidden",
                             "Review activity and create manual entries."
                         }
                     }
                     // Phones use bottom bar instead
                     Link {
-                        class: "btn btn-primary hide-on-mobile",
+                        class: format!("{} max-tablet:hidden", Action::Primary.regular()),
                         to: crate::Route::NewTransaction {},
                         "New transaction"
                     }
                 }
 
-                div { class: "metric-grid hide-on-mobile",
-                    article { class: "metric-card",
-                        p { class: "metric-label", "Transactions" }
-                        p { class: "metric-value", "{transaction_count}" }
+                div { class: "{METRICS} max-tablet:hidden",
+                    Metric { label: "Transactions",
+                        p { class: FIGURE, "{transaction_count}" }
                     }
-                    article { class: "metric-card",
-                        p { class: "metric-label", "Entry Lines" }
-                        p { class: "metric-value", "{line_count}" }
+                    Metric { label: "Entry Lines",
+                        p { class: FIGURE, "{line_count}" }
                     }
-                    article { class: "metric-card",
-                        p { class: "metric-label", "Active Accounts" }
-                        p { class: "metric-value", "{accounts.len()}" }
+                    Metric { label: "Active Accounts",
+                        p { class: FIGURE, "{accounts.len()}" }
                     }
                 }
 
-                section { class: "glass-card",
+                section { class: "min-w-0 rounded-card bg-s1",
 
                     if let Some(err) = action_error() {
-                        div { class: "message message-error", "{err}" }
+                        Notice { tone: Tone::Error, "{err}" }
                     }
 
                     if txns.is_empty() {
-                        div { class: "empty-state",
-                            div { class: "empty-icon", "+" }
-                            h3 { class: "section-title", "No transactions yet" }
-                            p { class: "supporting-text",
+                        div { class: EMPTY,
+                            div { class: EMPTY_ICON, "+" }
+                            h3 { class: HEADING, "No transactions yet" }
+                            p { class: "text-t2",
                                 "Open the composer and post your first balanced transaction."
                             }
                         }
                     } else {
-                        table { class: "data-table transaction-table stack-rows",
+                        table { class: TABLE,
                             thead {
                                 tr {
-                                    th { "Date" }
-                                    th { "Transaction" }
-                                    th { "Reference" }
-                                    th { class: "!text-right", "Amount" }
+                                    th { class: "{COLUMN} text-left", "Date" }
+                                    th { class: "{COLUMN} text-left", "Transaction" }
+                                    th { class: "{COLUMN} text-left", "Reference" }
+                                    th { class: "{COLUMN} text-right", "Amount" }
                                 }
                             }
                             tbody {
                                 for (txn_id , txn , total) in transaction_rows {
-                                    tr { class: "transaction-summary-row row-expandable",
-                                        td { class: "transaction-summary-cell mono muted m-meta",
+                                    tr { class: "{ROW} group max-tablet:pr-10 has-checked:bg-s2 has-checked:[&+tr]:bg-s2 tablet:has-checked:[&+tr]:table-row max-tablet:has-checked:[&+tr]:block",
+                                        td { class: "{META} font-figures font-semibold tabular-nums tablet:text-t2 tablet:border-t tablet:border-line",
                                             label {
-                                                class: "transaction-row-button",
+                                                class: "cursor-pointer tablet:block tablet:p-3",
                                                 r#for: format!("txn-{}-toggle", txn_id),
                                                 "{txn.date}"
                                             }
                                         }
-                                        td { class: "transaction-summary-cell label-strong m-title",
+                                        td { class: "{NAME} font-medium tablet:border-t tablet:border-line",
                                             label {
-                                                class: "transaction-row-button",
+                                                class: "{EXPAND} cursor-pointer tablet:block tablet:p-3",
                                                 r#for: format!("txn-{}-toggle", txn_id),
                                                 "{txn.description}"
                                             }
                                         }
-                                        td { class: "transaction-summary-cell muted m-meta",
+                                        td { class: "{META} tablet:text-t2 tablet:border-t tablet:border-line",
                                             label {
-                                                class: "transaction-row-button",
+                                                class: "cursor-pointer tablet:block tablet:p-3",
                                                 r#for: format!("txn-{}-toggle", txn_id),
                                                 {txn.reference.clone().unwrap_or_else(|| "".to_string())}
                                             }
                                         }
-                                        td { class: "transaction-summary-cell col-right mono label-strong m-value",
+                                        td { class: "{VALUE} {CHEVRON} font-figures font-semibold tabular-nums text-right tablet:border-t tablet:border-line",
                                             label {
-                                                class: "transaction-row-button",
+                                                class: "cursor-pointer tablet:block tablet:p-3",
                                                 r#for: format!("txn-{}-toggle", txn_id),
                                                 "{total}"
                                             }
                                             input {
                                                 id: format!("txn-{}-toggle", txn.id),
-                                                class: "transaction-toggle row-toggle",
+
                                                 r#type: "checkbox",
                                                 r#autocomplete: "off",
                                                 hidden: true,
@@ -195,17 +197,17 @@ pub fn Transactions() -> Element {
                                         }
                                     }
 
-                                    tr { class: "transaction-detail-row",
+                                    tr { class: "hidden max-tablet:*:block",
                                         td { colspan: 4,
-                                            div { class: "transaction-detail-panel",
-                                                table { class: "transaction-entry-table",
+                                            div { class: "flex flex-col gap-3 px-4 pb-4 tablet:pt-3",
+                                                table { class: "w-full text-sm tablet:text-base [&_td]:py-3 [&_td]:align-top [&_tr:not(:first-child)]:border-t [&_tr]:border-line",
                                                     thead {
                                                         tr {
-                                                            th { "Account" }
-                                                            th { class: "!text-right",
+                                                            th { class: "{COLUMN} text-left", "Account" }
+                                                            th { class: "{COLUMN} text-right",
                                                                 "Debit"
                                                             }
-                                                            th { class: "!text-right",
+                                                            th { class: "{COLUMN} text-right",
                                                                 "Credit"
                                                             }
                                                         }
@@ -214,25 +216,25 @@ pub fn Transactions() -> Element {
                                                         for entry in txn.entries {
                                                             tr {
                                                                 td {
-                                                                    div { class: "stack-sm",
-                                                                        span { class: "entry-line-title",
+                                                                    div { class: "flex flex-col gap-0.5 tablet:gap-2",
+                                                                        span {
                                                                             "{entry_account_label(&entry)}"
                                                                         }
                                                                         if let Some(memo) = entry.memo.clone() {
-                                                                            span { class: "entry-line-meta",
+                                                                            span { class: "text-sm text-t3",
                                                                                 "{memo}"
                                                                             }
                                                                         }
                                                                     }
                                                                 }
-                                                                td { class: "mono label-strong text-right",
+                                                                td { class: "text-right font-figures tabular-nums font-semibold",
                                                                     if entry.entry_type == EntryType::Debit {
                                                                         "{entry.amount}"
                                                                     } else {
                                                                         ""
                                                                     }
                                                                 }
-                                                                td { class: "mono label-strong text-right",
+                                                                td { class: "text-right font-figures tabular-nums font-semibold",
                                                                     if entry.entry_type == EntryType::Credit {
                                                                         "{entry.amount}"
                                                                     } else {
@@ -243,16 +245,16 @@ pub fn Transactions() -> Element {
                                                         }
                                                     }
                                                 }
-                                                div { class: "actions-row justify-end",
+                                                div { class: "flex flex-wrap items-center gap-2 tablet:justify-end",
                                                     Link {
-                                                        class: "btn btn-secondary btn-sm",
+                                                        class: Action::Secondary.small(),
                                                         to: crate::Route::EditTransaction {
                                                             id: txn.id,
                                                         },
                                                         "Edit"
                                                     }
                                                     Button {
-                                                        class: "btn btn-danger btn-sm".to_string(),
+                                                        class: format!("{} max-tablet:ml-auto", Action::Danger.small()),
                                                         onclick: move |_| handle_delete(txn.id),
                                                         "Delete"
                                                     }
