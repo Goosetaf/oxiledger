@@ -7,8 +7,8 @@ use diesel::prelude::*;
 use uuid::Uuid;
 
 use super::connection::DbConnection;
-use super::currencies::{user_currency, user_currency_for_posting};
-use super::schema::{accounts, bank_transactions, journal_entries, transactions};
+use super::currencies::user_currency_for_posting;
+use super::schema::{accounts, bank_transactions, journal_entries, transactions, users};
 use super::types::{Id, MinorUnits, Timestamp};
 use crate::models::currency::Money;
 use crate::models::transaction::{EntryType, JournalEntry, JournalEntryInput, Transaction};
@@ -41,7 +41,7 @@ struct EntryRow {
     bank_transaction_id: Option<Id>,
 }
 
-type JoinedRow = (TransactionRow, EntryRow, String, Option<String>);
+type JoinedRow = (TransactionRow, EntryRow, String, Option<String>, String);
 
 fn signed_minor(entry_type: EntryType, amount: i64) -> StorageResult<i64> {
     if amount <= 0 {
@@ -80,11 +80,11 @@ fn entry(
     }
 }
 
-fn group_by_transaction(rows: Vec<JoinedRow>, currency: &str) -> Vec<Transaction> {
+fn group_by_transaction(rows: Vec<JoinedRow>) -> Vec<Transaction> {
     let mut grouped: Vec<Transaction> = Vec::new();
 
-    for (header, entry_row, account_name, account_code) in rows {
-        let entry = entry(entry_row, account_name, account_code, currency);
+    for (header, entry_row, account_name, account_code, currency) in rows {
+        let entry = entry(entry_row, account_name, account_code, &currency);
         match grouped.last_mut() {
             Some(current) if current.id == header.id.0 => current.entries.push(entry),
             _ => grouped.push(Transaction {
@@ -93,7 +93,7 @@ fn group_by_transaction(rows: Vec<JoinedRow>, currency: &str) -> Vec<Transaction
                 date: header.date,
                 description: header.description,
                 reference: header.reference,
-                currency: currency.to_string(),
+                currency,
                 entries: vec![entry],
             }),
         }
@@ -212,8 +212,8 @@ impl TransactionRepository for TransactionStore {
     async fn list(&self, user_id: Uuid) -> StorageResult<Vec<Transaction>> {
         self.db
             .run(move |conn| {
-                let currency = user_currency(conn, user_id)?;
                 let rows = transactions::table
+                    .inner_join(users::table)
                     .inner_join(journal_entries::table.inner_join(accounts::table))
                     .filter(transactions::user_id.eq(Id(user_id)))
                     .select((
@@ -221,11 +221,12 @@ impl TransactionRepository for TransactionStore {
                         EntryRow::as_select(),
                         accounts::name,
                         accounts::code,
+                        users::currency,
                     ))
                     .order((transactions::date.desc(), transactions::id.asc()))
                     .load::<JoinedRow>(conn)?;
 
-                let mut transactions = group_by_transaction(rows, &currency);
+                let mut transactions = group_by_transaction(rows);
                 for transaction in &mut transactions {
                     transaction
                         .entries
@@ -239,8 +240,8 @@ impl TransactionRepository for TransactionStore {
     async fn find(&self, user_id: Uuid, id: Uuid) -> StorageResult<Option<Transaction>> {
         self.db
             .run(move |conn| {
-                let currency = user_currency(conn, user_id)?;
                 let rows = transactions::table
+                    .inner_join(users::table)
                     .inner_join(journal_entries::table.inner_join(accounts::table))
                     .filter(transactions::id.eq(Id(id)))
                     .filter(transactions::user_id.eq(Id(user_id)))
@@ -249,11 +250,12 @@ impl TransactionRepository for TransactionStore {
                         EntryRow::as_select(),
                         accounts::name,
                         accounts::code,
+                        users::currency,
                     ))
                     .order((journal_entries::created_at.asc(), journal_entries::id.asc()))
                     .load::<JoinedRow>(conn)?;
 
-                Ok(group_by_transaction(rows, &currency).pop())
+                Ok(group_by_transaction(rows).pop())
             })
             .await
     }

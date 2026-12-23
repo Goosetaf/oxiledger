@@ -575,18 +575,38 @@ impl BankAccountRepository for BankAccountStore {
         self.db
             .run(move |conn| {
                 let rows = bank_accounts::table
+                    .inner_join(bank_connections::table)
                     .filter(bank_accounts::is_manual.eq(false))
                     .filter(bank_accounts::bank_connection_id.is_not_null())
                     .filter(bank_accounts::provider_account_uid.is_not_null())
-                    .select((bank_accounts::id, bank_accounts::last_synced_at))
-                    .load::<(Id, Option<Timestamp>)>(conn)?;
+                    .select((
+                        bank_accounts::id,
+                        bank_accounts::last_synced_at,
+                        bank_connections::id,
+                        bank_connections::provider_session_id,
+                        bank_accounts::provider_account_uid,
+                    ))
+                    .load::<(Id, Option<Timestamp>, Id, String, Option<String>)>(conn)?;
 
                 Ok(rows
                     .into_iter()
-                    .map(|(id, last_synced_at)| SyncCandidate {
-                        id: id.0,
-                        last_synced_at: last_synced_at.map(|at| at.0),
-                    })
+                    .filter_map(
+                        |(
+                            id,
+                            last_synced_at,
+                            connection_id,
+                            provider_session_id,
+                            provider_account_uid,
+                        )| {
+                            Some(SyncCandidate {
+                                id: id.0,
+                                last_synced_at: last_synced_at.map(|at| at.0),
+                                connection_id: connection_id.0,
+                                provider_session_id,
+                                provider_account_uid: provider_account_uid?,
+                            })
+                        },
+                    )
                     .collect())
             })
             .await

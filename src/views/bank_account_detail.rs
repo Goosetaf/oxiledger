@@ -266,6 +266,7 @@ pub async fn disconnect_bank_account(id: Uuid) -> Result<(), ServerFnError> {
             .bank_accounts
             .disconnect_from_provider(user_id, id)
             .await?;
+        crate::server::bank_sync_cache::clear_sync_attempt(id);
 
         if let Some(session) = account.session {
             let remaining = storage

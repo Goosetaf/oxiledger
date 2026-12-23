@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::coalesce;
 use super::connection::DbConnection;
 use super::currencies::user_currency;
-use super::schema::{accounts, journal_entries, transactions};
+use super::schema::{accounts, journal_entries, transactions, users};
 use super::types::{Id, MinorSum, Timestamp};
 use crate::models::account::{Account, AccountType, NormalBalance};
 use crate::models::currency::Money;
@@ -197,25 +197,36 @@ impl AccountRepository for AccountStore {
     async fn balances(&self, user_id: Uuid) -> StorageResult<Vec<AccountBalance>> {
         self.db
             .run(move |conn| {
-                let currency = user_currency(conn, user_id)?;
                 let accounts = load_accounts(conn, user_id, true)?;
 
                 let sums = journal_entries::table
                     .inner_join(accounts::table)
-                    .inner_join(transactions::table)
+                    .inner_join(transactions::table.inner_join(users::table))
                     .filter(accounts::user_id.eq(Id(user_id)))
                     .filter(transactions::user_id.eq(Id(user_id)))
                     .filter(accounts::is_active.eq(true))
-                    .group_by(journal_entries::account_id)
-                    .select((journal_entries::account_id, sum(journal_entries::amount)))
-                    .load::<(Id, Option<MinorSum>)>(conn)?;
+                    .group_by((journal_entries::account_id, users::currency))
+                    .select((
+                        journal_entries::account_id,
+                        sum(journal_entries::amount),
+                        users::currency,
+                    ))
+                    .load::<(Id, Option<MinorSum>, String)>(conn)?;
 
                 let mut totals: HashMap<Uuid, i64> = HashMap::new();
-                for (account_id, total) in sums {
+                let mut currency: Option<String> = None;
+                for (account_id, total, row_currency) in sums {
+                    if currency.is_none() {
+                        currency = Some(row_currency);
+                    }
                     if let Some(total) = total {
                         totals.insert(account_id.0, total.0);
                     }
                 }
+                let currency = match currency {
+                    Some(currency) => currency,
+                    None => user_currency(conn, user_id)?,
+                };
 
                 Ok(accounts
                     .into_iter()

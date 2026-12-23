@@ -211,7 +211,7 @@ pub fn TransactionForm(
                         && txn
                             .internal_account_id
                             .map(|id| id.to_string() == row.account_id_str)
-                            .unwrap_or(true)
+                            .unwrap_or(false)
                         && !selected_bank_txn_ids.iter().any(|selected_id| {
                             *selected_id == txn.bank_transaction_id
                                 && row.locked_bank_transaction_id != Some(txn.bank_transaction_id)

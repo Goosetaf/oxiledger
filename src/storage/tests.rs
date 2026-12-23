@@ -1215,6 +1215,9 @@ async fn a_manual_bank_account_can_be_connected_and_disconnected() {
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].id, bank_account_id);
         assert_eq!(candidates[0].last_synced_at, None);
+        assert_eq!(candidates[0].connection_id, connection_id);
+        assert_eq!(candidates[0].provider_session_id, "session-1");
+        assert_eq!(candidates[0].provider_account_uid, "uid-1");
 
         assert!(bank_accounts
             .disconnect_from_provider(id, bank_account_id)

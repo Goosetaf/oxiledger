@@ -430,6 +430,7 @@ pub async fn link_existing_bank_account(
                 },
             )
             .await?;
+        crate::server::bank_sync_cache::clear_sync_attempt(bank_account_id);
 
         return Ok(());
     }

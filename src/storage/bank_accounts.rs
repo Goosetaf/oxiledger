@@ -44,6 +44,9 @@ pub struct SyncableBankAccount {
 pub struct SyncCandidate {
     pub id: Uuid,
     pub last_synced_at: Option<DateTime<Utc>>,
+    pub connection_id: Uuid,
+    pub provider_session_id: String,
+    pub provider_account_uid: String,
 }
 
 #[derive(Debug, Clone)]

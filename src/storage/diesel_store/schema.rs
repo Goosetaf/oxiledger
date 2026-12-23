@@ -191,12 +191,19 @@ diesel::table! {
     }
 }
 
+diesel::joinable!(accounts -> users (user_id));
+diesel::joinable!(transactions -> users (user_id));
 diesel::joinable!(journal_entries -> transactions (transaction_id));
 diesel::joinable!(journal_entries -> accounts (account_id));
 diesel::joinable!(journal_entries -> bank_transactions (bank_transaction_id));
 diesel::joinable!(bank_accounts -> bank_connections (bank_connection_id));
 diesel::joinable!(bank_accounts -> accounts (internal_account_id));
 diesel::joinable!(bank_transactions -> bank_accounts (bank_account_id));
+
+diesel::allow_columns_to_appear_in_same_group_by_clause!(
+    journal_entries::account_id,
+    users::currency,
+);
 
 diesel::allow_tables_to_appear_in_same_query!(
     currencies,
