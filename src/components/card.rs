@@ -1,31 +1,58 @@
+use super::layout::Heading;
 use dioxus::prelude::*;
 
-pub const PANEL: &str = "min-w-0 rounded-card bg-s1 px-4 py-5 tablet:p-6";
-pub const METRICS: &str =
-    "grid overflow-hidden rounded-card bg-s1 divide-y divide-line tablet:divide-none tablet:gap-4 \
-    tablet:bg-transparent wide:grid-cols-3";
-pub const FIGURE: &str =
-    "font-figures tabular-nums text-lg tablet:text-2xl xl:text-3xl font-extrabold tracking-tight \
-    leading-tight wrap-anywhere max-tablet:text-right";
-
 #[component]
-pub fn Metric(label: String, children: Element) -> Element {
+pub fn Card(title: Option<String>, #[props(default)] class: String, children: Element) -> Element {
     rsx! {
-        article { class: "min-w-0 flex flex-wrap items-baseline justify-between gap-x-3 px-4 py-3 tablet:block tablet:rounded-card tablet:bg-s1 tablet:p-5",
-            p { class: "text-sm font-medium text-t2 tablet:mb-1.5", "{label}" }
+        section { class: "flex min-w-0 flex-col gap-4 rounded-card bg-s1 px-4 py-5 tablet:p-6 {class}",
+            if let Some(title) = title {
+                Heading { class: "mb-4", "{title}" }
+            }
             {children}
         }
     }
 }
 
 #[component]
-pub fn Card(title: Option<String>, class: Option<String>, children: Element) -> Element {
+pub fn Metrics(#[props(default)] class: String, children: Element) -> Element {
     rsx! {
-        div { class: "{PANEL} {class.as_deref().unwrap_or_default()}",
-            if let Some(title) = title.as_deref() {
-                h2 { class: "mb-4 text-xl font-bold leading-tight wrap-anywhere", "{title}" }
-            }
+        div { class: "grid overflow-hidden rounded-card bg-s1 divide-y divide-line tablet:divide-none tablet:gap-4 tablet:bg-transparent wide:grid-cols-3 {class}",
             {children}
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Default)]
+pub enum Tone {
+    #[default]
+    Neutral,
+    Positive,
+    Negative,
+    Muted,
+}
+
+#[component]
+pub fn Metric(
+    label: String,
+    #[props(default)] tone: Tone,
+    caption: Option<String>,
+    children: Element,
+) -> Element {
+    let color = match tone {
+        Tone::Neutral => "",
+        Tone::Positive => "text-pos",
+        Tone::Negative => "text-neg",
+        Tone::Muted => "text-t2",
+    };
+    rsx! {
+        article { class: "min-w-0 flex flex-wrap items-baseline justify-between gap-x-3 px-4 py-3 tablet:block tablet:rounded-card tablet:bg-s1 tablet:p-5",
+            p { class: "text-sm font-medium text-t2 tablet:mb-1.5", "{label}" }
+            p { class: "font-figures tabular-nums text-lg tablet:text-2xl xl:text-3xl font-extrabold tracking-tight leading-tight wrap-anywhere max-tablet:text-right {color}",
+                {children}
+            }
+            if let Some(caption) = caption {
+                p { class: "mt-1 basis-full text-sm text-t3", "{caption}" }
+            }
         }
     }
 }

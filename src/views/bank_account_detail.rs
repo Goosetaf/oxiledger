@@ -1,9 +1,9 @@
 use crate::components::{
     button::{self, Button, ButtonLink},
-    card::{Metric, FIGURE, METRICS},
-    form::{CONTROL, FIELD, LABEL},
-    layout::{Notice, Tone, EMPTY, EMPTY_ICON, HEADER, HEADING, PAGE, TITLE},
-    table::{ACTIONS, CELL, COLUMN, META, NAME, ROW, TABLE, VALUE},
+    card::{self, Metric, Metrics},
+    form::{self, Field, Input},
+    layout::{self, EmptyState, Notice, Page, PageHeader},
+    table::{self, Cell, Column, Row, Table},
 };
 use crate::models::bank_sync::{
     BankAccountBalanceComparison, BankAccountSummary, BankTransaction, BankTransactionOverview,
@@ -301,19 +301,15 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
         Some(Ok(a)) => a,
         Some(Err(err)) => {
             return rsx! {
-                div { class: PAGE,
-                    div { class: "flex flex-col gap-6",
-                        Notice { tone: Tone::Error, "{err}" }
-                    }
+                Page {
+                    Notice { tone: layout::Tone::Error, "{err}" }
                 }
             };
         }
         None => {
             return rsx! {
-                div { class: PAGE,
-                    div { class: "flex flex-col gap-6",
-                        Notice { "Loading..." }
-                    }
+                Page {
+                    Notice { "Loading..." }
                 }
             };
         }
@@ -436,377 +432,325 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
     let is_manual = account.is_manual;
 
     rsx! {
-        div { class: PAGE,
-            div { class: "flex flex-col gap-6",
-                div { class: HEADER,
-                    div {
-                        h1 { class: TITLE, "{account_name}" }
-                        p { class: "mt-1.5 wrap-anywhere text-t2",
-                            {
-                                if is_manual {
-                                    format!("Manual · {}", account.currency)
-                                } else {
-                                    format!(
-                                        "{} · {}",
-                                        account.aspsp_name.as_deref().unwrap_or("Unknown bank"),
-                                        account.currency,
-                                    )
-                                }
-                            }
-                        }
-                        if let Some(iban) = account.iban.as_deref() {
-                            p { class: "mt-1.5 wrap-anywhere text-t2 font-figures font-semibold tabular-nums", "{iban}" }
-                        }
+        Page {
+            PageHeader {
+                title: "{account_name}",
+                subtitle: if is_manual {
+                    format!("Manual · {}", account.currency)
+                } else {
+                    format!("{} · {}", account.aspsp_name.as_deref().unwrap_or("Unknown bank"), account.currency)
+                },
+                detail: rsx! {
+                    if let Some(iban) = account.iban.as_deref() {
+                        p { class: "mt-1.5 wrap-anywhere text-t2 font-figures font-semibold tabular-nums", "{iban}" }
                     }
-                    div { class: "flex flex-wrap items-center gap-3",
+                },
+                div { class: "flex flex-wrap items-center gap-3",
+                    ButtonLink {
+                        kind: button::Kind::Secondary,
+                        to: crate::Route::BankAccountEdit {
+                            id,
+                        },
+                        "Edit"
+                    }
+                    if is_manual {
                         ButtonLink {
                             kind: button::Kind::Secondary,
-                            to: crate::Route::BankAccountEdit {
-                                id,
+                            to: crate::Route::BankConnect {
+                                source_id: Some(id),
                             },
-                            "Edit"
+                            "Connect to bank"
                         }
-                        if is_manual {
-                            ButtonLink {
+                    } else {
+                        Button {
+                            kind: button::Kind::Secondary,
+                            disabled: syncing(),
+                            onclick: handle_sync,
+                            if syncing() {
+                                "Syncing..."
+                            } else {
+                                "Sync now"
+                            }
+                        }
+                        if confirm_disconnect() {
+                            Button {
+                                kind: button::Kind::Danger,
+                                class: "max-tablet:ml-auto",
+                                disabled: disconnecting(),
+                                onclick: handle_disconnect,
+                                if disconnecting() {
+                                    "Disconnecting..."
+                                } else {
+                                    "Confirm disconnect"
+                                }
+                            }
+                            Button {
                                 kind: button::Kind::Secondary,
-                                to: crate::Route::BankConnect {
-                                    source_id: Some(id),
-                                },
-                                "Connect to bank"
+                                onclick: move |_| confirm_disconnect.set(false),
+                                "Cancel"
                             }
                         } else {
                             Button {
                                 kind: button::Kind::Secondary,
-                                disabled: syncing(),
-                                onclick: handle_sync,
-                                if syncing() {
-                                    "Syncing..."
-                                } else {
-                                    "Sync now"
-                                }
-                            }
-                            if confirm_disconnect() {
-                                Button {
-                                    kind: button::Kind::Danger,
-                                    class: "max-tablet:ml-auto",
-                                    disabled: disconnecting(),
-                                    onclick: handle_disconnect,
-                                    if disconnecting() {
-                                        "Disconnecting..."
-                                    } else {
-                                        "Confirm disconnect"
-                                    }
-                                }
-                                Button {
-                                    kind: button::Kind::Secondary,
-                                    onclick: move |_| confirm_disconnect.set(false),
-                                    "Cancel"
-                                }
-                            } else {
-                                Button {
-                                    kind: button::Kind::Secondary,
-                                    onclick: move |_| confirm_disconnect.set(true),
-                                    "Disconnect"
-                                }
+                                onclick: move |_| confirm_disconnect.set(true),
+                                "Disconnect"
                             }
                         }
-                        ButtonLink {
-                            kind: button::Kind::Secondary,
-                            class: "max-tablet:hidden",
-                            to: crate::Route::BankAccounts {},
-                            "Back"
+                    }
+                    ButtonLink {
+                        kind: button::Kind::Secondary,
+                        class: "max-tablet:hidden",
+                        to: crate::Route::BankAccounts {},
+                        "Back"
+                    }
+                }
+            }
+
+            if let Some(err) = action_error() {
+                Notice { tone: layout::Tone::Error, "{err}" }
+            }
+            if let Some(msg) = action_success() {
+                Notice { tone: layout::Tone::Success, "{msg}" }
+            }
+
+            // Balance comparison.
+            match balance_resource() {
+                None => rsx! {
+                    Notice { "Loading balance..." }
+                },
+                Some(Err(err)) => rsx! {
+                    Notice { tone: layout::Tone::Warning, "Could not load bank balance: {err}" }
+                },
+                Some(Ok(cmp)) => rsx! {
+                    Metrics {
+                        Metric { label: "Internal balance", caption: "From ledger entries",
+                            "{cmp.internal_balance}"
+                        }
+                        if let Some(balance) = cmp.bank_balance {
+                            Metric {
+                                label: "Bank balance",
+                                caption: cmp.bank_balance_currency.as_ref().map(|currency| format!("{currency} · from last sync")),
+                                "{balance}"
+                            }
+                        } else {
+                            Metric { label: "Bank balance", tone: card::Tone::Muted, "Unavailable" }
+                        }
+                        if let Some(diff) = cmp.difference {
+                            Metric {
+                                label: "Difference",
+                                tone: if diff == Decimal::ZERO { card::Tone::Positive } else { card::Tone::Negative },
+                                caption: if diff == Decimal::ZERO { "Balanced" } else { "Bank vs. ledger mismatch" },
+                                "{diff}"
+                            }
+                        } else {
+                            Metric { label: "Difference", tone: card::Tone::Muted, "-" }
+                        }
+                    }
+                },
+            }
+
+            // Manual transaction form.
+            if is_manual {
+                div { class: "flex flex-wrap items-center gap-3",
+                    Button {
+                        size: button::Size::Small,
+                        onclick: move |_| {
+                            let next = !show_add_form();
+                            show_add_form.set(next);
+                        },
+                        if show_add_form() {
+                            "Cancel"
+                        } else {
+                            "Add transaction"
                         }
                     }
                 }
-
-                if let Some(err) = action_error() {
-                    Notice { tone: Tone::Error, "{err}" }
-                }
-                if let Some(msg) = action_success() {
-                    Notice { tone: Tone::Success, "{msg}" }
-                }
-
-                // Balance comparison.
-                match balance_resource() {
-                    None => rsx! {
-                        Notice { "Loading balance..." }
-                    },
-                    Some(Err(err)) => rsx! {
-                        Notice { tone: Tone::Warning, "Could not load bank balance: {err}" }
-                    },
-                    Some(Ok(cmp)) => rsx! {
-                        div { class: METRICS,
-                            Metric { label: "Internal balance",
-                                p { class: FIGURE, "{cmp.internal_balance}" }
-                                p { class: "mt-1 basis-full text-sm text-t3", "From ledger entries" }
-                            }
-                            Metric { label: "Bank balance",
-                                if let Some(bank_bal) = cmp.bank_balance {
-                                    p { class: FIGURE, "{bank_bal}" }
-                                    if let Some(currency) = cmp.bank_balance_currency.as_deref() {
-                                        p { class: "mt-1 basis-full text-sm text-t3", "{currency} · from last sync" }
-                                    }
-                                } else {
-                                    p { class: "{FIGURE} text-t2", "Unavailable" }
+                if show_add_form() {
+                    div {
+                        class: "flex flex-col gap-4 rounded-card bg-s1 p-4",
+                        div { class: "grid gap-4 tablet:grid-cols-2",
+                            Field { label: "Date", r#for: "new-txn-date",
+                                Input { kind: form::Kind::Date,
+                                    id: "new-txn-date",
+                                    value: new_date().format("%Y-%m-%d").to_string(),
+                                    oninput: move |value: String| {
+                                        if let Ok(d) = value.parse::<chrono::NaiveDate>() {
+                                            new_date.set(d);
+                                        }
+                                    },
                                 }
                             }
-                            Metric { label: "Difference",
-                                if let Some(diff) = cmp.difference {
-                                    p { class: "{FIGURE}",
-                                        class: if diff == Decimal::ZERO { "text-pos" } else { "text-neg" },
-                                        "{diff}"
-                                    }
-                                    p { class: "mt-1 basis-full text-sm text-t3",
-                                        if diff == Decimal::ZERO {
-                                            "Balanced"
-                                        } else {
-                                            "Bank vs. ledger mismatch"
+                            Field { label: "Amount", r#for: "new-txn-amount",
+                                Input {
+                                    id: "new-txn-amount",
+                                    placeholder: "e.g. 150.00 or -50.00",
+                                    value: new_amount,
+                                    oninput: move |value| new_amount.set(value),
+                                }
+                            }
+                            Field { label: "Description", r#for: "new-txn-desc",
+                                Input {
+                                    id: "new-txn-desc",
+                                    placeholder: "e.g. Office supplies",
+                                    value: new_description,
+                                    oninput: move |value| new_description.set(value),
+                                }
+                            }
+                            Field { label: "Reference (optional)", r#for: "new-txn-ref",
+                                Input {
+                                    id: "new-txn-ref",
+                                    placeholder: "e.g. INV-001",
+                                    value: new_reference,
+                                    oninput: move |value| new_reference.set(value),
+                                }
+                            }
+                        }
+                        if let Some(err) = add_txn_error() {
+                            Notice { tone: layout::Tone::Error, "{err}" }
+                        }
+                        div { class: "flex flex-wrap items-center gap-3",
+                            Button {
+                                disabled: adding_txn(),
+                                onclick: handle_add_txn,
+                                if adding_txn() {
+                                    "Adding..."
+                                } else {
+                                    "Save transaction"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Filter tabs.
+            div { class: "grid grid-cols-3 gap-1.5 tablet:flex tablet:gap-3 max-tablet:*:px-1 max-tablet:*:text-xs",
+                Button {
+                    kind: if filter == "pending" { button::Kind::Primary } else { button::Kind::Secondary },
+                    size: button::Size::Small,
+                    onclick: move |_| status_filter.set("pending"),
+                    "Pending ({pending_count})"
+                }
+                Button {
+                    kind: if filter == "linked" { button::Kind::Primary } else { button::Kind::Secondary },
+                    size: button::Size::Small,
+                    onclick: move |_| status_filter.set("linked"),
+                    "Linked ({linked_count})"
+                }
+                Button {
+                    kind: if filter == "dismissed" { button::Kind::Primary } else { button::Kind::Secondary },
+                    size: button::Size::Small,
+                    onclick: move |_| status_filter.set("dismissed"),
+                    "Dismissed ({dismissed_count})"
+                }
+            }
+
+            // Transaction list.
+            if txns_resource().is_none() {
+                Notice { "Loading transactions..." }
+            } else if filtered_txns.is_empty() {
+                EmptyState {
+                    title: if filter == "pending" {
+                        "No pending transactions"
+                    } else if filter == "linked" {
+                        "No linked transactions"
+                    } else {
+                        "No dismissed transactions"
+                    },
+                    description: if filter == "pending" {
+                        "All imported transactions have been posted or dismissed."
+                    } else if filter == "linked" {
+                        "No bank transactions have been linked to journal entries yet."
+                    } else {
+                        "No transactions have been dismissed."
+                    },
+                }
+            } else {
+                Table {
+                    thead {
+                        tr {
+                            Column { "Date" }
+                            Column { "Description" }
+                            Column { right: true, "Amount" }
+                            Column { right: true, "Actions" }
+                        }
+                    }
+                    tbody {
+                        for txn in filtered_txns {
+                            Row {
+                                Cell { kind: table::Kind::Date, "{txn.date}" }
+                                Cell { kind: table::Kind::Name,
+                                    div { class: "flex flex-col gap-0.5 tablet:gap-2",
+                                        span { class: "font-medium text-t1 wrap-anywhere", "{txn.description}" }
+                                        if let Some(ref r) = txn.reference {
+                                            span { class: "text-sm text-t3 font-figures font-semibold tabular-nums wrap-anywhere",
+                                                "{r}"
+                                            }
                                         }
                                     }
-                                } else {
-                                    p { class: "{FIGURE} text-t2", "-" }
                                 }
-                            }
-                        }
-                    },
-                }
-
-                // Manual transaction form.
-                if is_manual {
-                    div { class: "flex flex-wrap items-center gap-3",
-                        Button {
-                            size: button::Size::Small,
-                            onclick: move |_| {
-                                let next = !show_add_form();
-                                show_add_form.set(next);
-                            },
-                            if show_add_form() {
-                                "Cancel"
-                            } else {
-                                "Add transaction"
-                            }
-                        }
-                    }
-                    if show_add_form() {
-                        div {
-                            class: "flex flex-col gap-4 rounded-card bg-s1 p-4",
-                            div { class: "grid gap-4 tablet:grid-cols-2",
-                                div { class: FIELD,
-                                    label {
-                                        class: LABEL,
-                                        r#for: "new-txn-date",
-                                        "Date"
+                                Cell { kind: table::Kind::Amount,
+                                    span { class: if txn.is_inflow() { "text-pos" } else { "text-neg" },
+                                        "{txn.amount} {txn.currency}"
                                     }
-                                    input {
-                                        id: "new-txn-date",
-                                        r#type: "date",
-                                        class: CONTROL,
-                                        value: new_date().format("%Y-%m-%d").to_string(),
-                                        oninput: move |e| {
-                                            if let Ok(d) = e.value().parse::<chrono::NaiveDate>() {
-                                                new_date.set(d);
+                                }
+                                Cell { kind: table::Kind::Actions,
+                                    div { class: "flex flex-wrap items-center gap-2 tablet:justify-end",
+                                        if txn.status == "pending" {
+                                            ButtonLink {
+                                                size: button::Size::Small,
+                                                to: crate::Route::NewTransactionFromBank {
+                                                    bank_txn_id: txn.id,
+                                                },
+                                                "Post"
                                             }
-                                        },
-                                    }
-                                }
-                                div { class: FIELD,
-                                    label {
-                                        class: LABEL,
-                                        r#for: "new-txn-amount",
-                                        "Amount"
-                                    }
-                                    input {
-                                        id: "new-txn-amount",
-                                        class: CONTROL,
-                                        r#type: "text",
-                                        placeholder: "e.g. 150.00 or -50.00",
-                                        value: new_amount,
-                                        oninput: move |e| new_amount.set(e.value()),
-                                    }
-                                }
-                                div { class: FIELD,
-                                    label {
-                                        class: LABEL,
-                                        r#for: "new-txn-desc",
-                                        "Description"
-                                    }
-                                    input {
-                                        id: "new-txn-desc",
-                                        class: CONTROL,
-                                        r#type: "text",
-                                        placeholder: "e.g. Office supplies",
-                                        value: new_description,
-                                        oninput: move |e| new_description.set(e.value()),
-                                    }
-                                }
-                                div { class: FIELD,
-                                    label {
-                                        class: LABEL,
-                                        r#for: "new-txn-ref",
-                                        "Reference (optional)"
-                                    }
-                                    input {
-                                        id: "new-txn-ref",
-                                        class: CONTROL,
-                                        r#type: "text",
-                                        placeholder: "e.g. INV-001",
-                                        value: new_reference,
-                                        oninput: move |e| new_reference.set(e.value()),
-                                    }
-                                }
-                            }
-                            if let Some(err) = add_txn_error() {
-                                Notice { tone: Tone::Error, "{err}" }
-                            }
-                            div { class: "flex flex-wrap items-center gap-3",
-                                Button {
-                                    disabled: adding_txn(),
-                                    onclick: handle_add_txn,
-                                    if adding_txn() {
-                                        "Adding..."
-                                    } else {
-                                        "Save transaction"
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Filter tabs.
-                div { class: "grid grid-cols-3 gap-1.5 tablet:flex tablet:gap-3 max-tablet:*:px-1 max-tablet:*:text-xs",
-                    Button {
-                        kind: if filter == "pending" { button::Kind::Primary } else { button::Kind::Secondary },
-                        size: button::Size::Small,
-                        onclick: move |_| status_filter.set("pending"),
-                        "Pending ({pending_count})"
-                    }
-                    Button {
-                        kind: if filter == "linked" { button::Kind::Primary } else { button::Kind::Secondary },
-                        size: button::Size::Small,
-                        onclick: move |_| status_filter.set("linked"),
-                        "Linked ({linked_count})"
-                    }
-                    Button {
-                        kind: if filter == "dismissed" { button::Kind::Primary } else { button::Kind::Secondary },
-                        size: button::Size::Small,
-                        onclick: move |_| status_filter.set("dismissed"),
-                        "Dismissed ({dismissed_count})"
-                    }
-                }
-
-                // Transaction list.
-                if txns_resource().is_none() {
-                    Notice { "Loading transactions..." }
-                } else if filtered_txns.is_empty() {
-                    div { class: EMPTY,
-                        div { class: EMPTY_ICON, "+" }
-                        h3 { class: HEADING,
-                            if filter == "pending" {
-                                "No pending transactions"
-                            } else if filter == "linked" {
-                                "No linked transactions"
-                            } else {
-                                "No dismissed transactions"
-                            }
-                        }
-                        p { class: "text-t2",
-                            if filter == "pending" {
-                                "All imported transactions have been posted or dismissed."
-                            } else if filter == "linked" {
-                                "No bank transactions have been linked to journal entries yet."
-                            } else {
-                                "No transactions have been dismissed."
-                            }
-                        }
-                    }
-                } else {
-                    table { class: TABLE,
-                        thead {
-                            tr {
-                                th { class: "{COLUMN} text-left", "Date" }
-                                th { class: "{COLUMN} text-left", "Description" }
-                                th { class: "{COLUMN} text-right", "Amount" }
-                                th { class: "{COLUMN} text-right", "Actions" }
-                            }
-                        }
-                        tbody {
-                            for txn in filtered_txns {
-                                tr { class: ROW,
-                                    td { class: "{CELL} {META} font-figures font-semibold tabular-nums tablet:text-t2", "{txn.date}" }
-                                    td { class: "{CELL} {NAME}",
-                                        div { class: "flex flex-col gap-0.5 tablet:gap-2",
-                                            span { class: "font-medium text-t1 wrap-anywhere", "{txn.description}" }
-                                            if let Some(ref r) = txn.reference {
-                                                span { class: "text-sm text-t3 font-figures font-semibold tabular-nums wrap-anywhere",
-                                                    "{r}"
+                                            if confirm_dismiss() == Some(txn.id) {
+                                                span { class: "text-sm text-t3",
+                                                    "Dismiss?"
                                                 }
-                                            }
-                                        }
-                                    }
-                                    td { class: "{CELL} {VALUE} text-right font-figures tabular-nums font-semibold",
-                                        span { class: if txn.is_inflow() { "text-pos" } else { "text-neg" },
-                                            "{txn.amount} {txn.currency}"
-                                        }
-                                    }
-                                    td { class: "{CELL} {ACTIONS}",
-                                        div { class: "flex flex-wrap items-center gap-2 tablet:justify-end",
-                                            if txn.status == "pending" {
-                                                ButtonLink {
+                                                Button {
+                                                    kind: button::Kind::Danger,
                                                     size: button::Size::Small,
-                                                    to: crate::Route::NewTransactionFromBank {
-                                                        bank_txn_id: txn.id,
-                                                    },
-                                                    "Post"
+                                                    class: "max-tablet:ml-auto",
+                                                    disabled: dismissing() == Some(txn.id),
+                                                    onclick: move |_| handle_dismiss(txn.id),
+                                                    "Yes, dismiss"
                                                 }
-                                                if confirm_dismiss() == Some(txn.id) {
-                                                    span { class: "text-sm text-t3",
-                                                        "Dismiss?"
-                                                    }
-                                                    Button {
-                                                        kind: button::Kind::Danger,
-                                                        size: button::Size::Small,
-                                                        class: "max-tablet:ml-auto",
-                                                        disabled: dismissing() == Some(txn.id),
-                                                        onclick: move |_| handle_dismiss(txn.id),
-                                                        "Yes, dismiss"
-                                                    }
-                                                    Button {
-                                                        kind: button::Kind::Secondary,
-                                                        size: button::Size::Small,
-                                                        onclick: move |_| confirm_dismiss.set(None),
-                                                        "Cancel"
-                                                    }
-                                                } else {
-                                                    Button {
-                                                        kind: button::Kind::Secondary,
-                                                        size: button::Size::Small,
-                                                        onclick: move |_| confirm_dismiss.set(Some(txn.id)),
-                                                        "Dismiss"
-                                                    }
-                                                }
-                                            } else if txn.status == "linked" {
-                                                if let Some(txn_id) = txn.linked_transaction_id {
-                                                    ButtonLink {
-                                                        kind: button::Kind::Secondary,
-                                                        size: button::Size::Small,
-                                                        to: crate::Route::EditTransaction {
-                                                            id: txn_id,
-                                                        },
-                                                        "View journal entry"
-                                                    }
-                                                }
-                                            } else if txn.status == "dismissed" {
                                                 Button {
                                                     kind: button::Kind::Secondary,
                                                     size: button::Size::Small,
-                                                    disabled: restoring() == Some(txn.id),
-                                                    onclick: move |_| handle_restore(txn.id),
-                                                    if restoring() == Some(txn.id) {
-                                                        "Restoring..."
-                                                    } else {
-                                                        "Restore"
-                                                    }
+                                                    onclick: move |_| confirm_dismiss.set(None),
+                                                    "Cancel"
+                                                }
+                                            } else {
+                                                Button {
+                                                    kind: button::Kind::Secondary,
+                                                    size: button::Size::Small,
+                                                    onclick: move |_| confirm_dismiss.set(Some(txn.id)),
+                                                    "Dismiss"
+                                                }
+                                            }
+                                        } else if txn.status == "linked" {
+                                            if let Some(txn_id) = txn.linked_transaction_id {
+                                                ButtonLink {
+                                                    kind: button::Kind::Secondary,
+                                                    size: button::Size::Small,
+                                                    to: crate::Route::EditTransaction {
+                                                        id: txn_id,
+                                                    },
+                                                    "View journal entry"
+                                                }
+                                            }
+                                        } else if txn.status == "dismissed" {
+                                            Button {
+                                                kind: button::Kind::Secondary,
+                                                size: button::Size::Small,
+                                                disabled: restoring() == Some(txn.id),
+                                                onclick: move |_| handle_restore(txn.id),
+                                                if restoring() == Some(txn.id) {
+                                                    "Restoring..."
+                                                } else {
+                                                    "Restore"
                                                 }
                                             }
                                         }

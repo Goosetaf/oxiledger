@@ -1,4 +1,4 @@
-use crate::components::layout::{Notice, Tone, PAGE};
+use crate::components::layout::{self, Notice, Page};
 use crate::{
     models::account::{Account, CreateAccountRequest},
     views::account_form::AccountForm,
@@ -63,19 +63,15 @@ pub fn EditAccount(id: Uuid) -> Element {
         Some(Ok(account)) => account,
         Some(Err(err)) => {
             return rsx! {
-                div { class: PAGE,
-                    div { class: "flex flex-col gap-6",
-                        Notice { tone: Tone::Error, "{err}" }
-                    }
+                Page {
+                    Notice { tone: layout::Tone::Error, "{err}" }
                 }
             };
         }
         None => {
             return rsx! {
-                div { class: PAGE,
-                    div { class: "flex flex-col gap-6",
-                        Notice { "Loading account..." }
-                    }
+                Page {
+                    Notice { "Loading account..." }
                 }
             };
         }

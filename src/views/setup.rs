@@ -1,8 +1,8 @@
 use crate::components::{
     button::{self, Button, ButtonLink},
     card::AuthPanel,
-    form::{CONTROL, FIELD, LABEL},
-    layout::{Notice, Tone, HEADING},
+    form::{self, Field, Input},
+    layout::{self, Heading, Notice},
 };
 use crate::views::error::Redirect;
 use dioxus::prelude::*;
@@ -138,14 +138,14 @@ pub fn Setup() -> Element {
         AuthPanel { subtitle: "Set up this instance",
             div { class: "flex flex-col gap-2",
                 span { class: "text-sm text-t2 font-medium", "Setup" }
-                h2 { class: HEADING, "Create the first account" }
+                Heading { "Create the first account" }
                 p { class: "text-t2",
                     "This instance has no accounts yet. Create the first one to start using it."
                 }
             }
 
             if let Some(err) = error_msg() {
-                Notice { tone: Tone::Error, "{err}" }
+                Notice { tone: layout::Tone::Error, "{err}" }
             }
 
             // Signing in through a provider creates the first account from it
@@ -171,53 +171,32 @@ pub fn Setup() -> Element {
 
             if password_enabled {
                 form { class: "flex flex-col gap-4", onsubmit: handle_submit,
-                    div { class: FIELD,
-                        label {
-                            class: LABEL,
-                            r#for: "setup-username",
-                            "Username"
-                        }
-                        input {
+                    Field { label: "Username", r#for: "setup-username",
+                        Input {
                             id: "setup-username",
-                            class: CONTROL,
-                            r#type: "text",
                             placeholder: "Choose a username",
                             value: username,
-                            oninput: move |e| username.set(e.value()),
+                            oninput: move |value| username.set(value),
                             required: true,
                         }
                     }
 
-                    div { class: FIELD,
-                        label {
-                            class: LABEL,
-                            r#for: "setup-email",
-                            "Email"
-                        }
-                        input {
+                    Field { label: "Email", r#for: "setup-email",
+                        Input { kind: form::Kind::Email,
                             id: "setup-email",
-                            class: CONTROL,
-                            r#type: "email",
                             placeholder: "name@company.com",
                             value: email,
-                            oninput: move |e| email.set(e.value()),
+                            oninput: move |value| email.set(value),
                             required: true,
                         }
                     }
 
-                    div { class: FIELD,
-                        label {
-                            class: LABEL,
-                            r#for: "setup-password",
-                            "Password"
-                        }
-                        input {
+                    Field { label: "Password", r#for: "setup-password",
+                        Input { kind: form::Kind::Password,
                             id: "setup-password",
-                            class: CONTROL,
-                            r#type: "password",
                             placeholder: "At least 8 characters",
                             value: password,
-                            oninput: move |e| password.set(e.value()),
+                            oninput: move |value| password.set(value),
                             required: true,
                             minlength: 8,
                         }

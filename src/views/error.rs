@@ -1,6 +1,6 @@
 use crate::components::{
     button::{self, ButtonLink},
-    layout::{Notice, Tone, PAGE, TITLE},
+    layout::{self, Notice, Page, PageTitle},
 };
 use dioxus::prelude::*;
 use dioxus::CapturedError;
@@ -129,7 +129,7 @@ pub fn LoginRedirectNotice(title: String, message: String) -> Element {
             div { class: "flex w-full max-w-3xl flex-col items-center gap-4 rounded-card bg-s1 p-8 text-center",
                 span { class: "text-sm text-t2 font-medium", "Authentication Required" }
                 div { class: "font-figures text-6xl sm:text-8xl font-bold text-sun tracking-tighter", "302" }
-                h1 { class: TITLE, "{title}" }
+                PageTitle { "{title}" }
                 p { class: "text-t2", "{message}" }
                 div { class: "flex flex-wrap justify-center gap-3",
                     ButtonLink { to: crate::Route::Login {}, "Go to login" }
@@ -167,7 +167,7 @@ pub fn StatusPage(
             div { class: "flex w-full max-w-3xl flex-col items-center gap-4 rounded-card bg-s1 p-8 text-center",
                 span { class: "text-sm text-t2 font-medium", "{eyebrow}" }
                 div { class: "font-figures text-6xl sm:text-8xl font-bold text-sun tracking-tighter", "{status_code}" }
-                h1 { class: TITLE, "{title}" }
+                PageTitle { "{title}" }
                 p { class: "text-t2", "{message}" }
                 if let Some(detail) = detail.filter(|value| !value.trim().is_empty()) {
                     pre { class: "rounded-md bg-s2 p-4 text-left font-mono text-sm text-t3 whitespace-pre-wrap wrap-anywhere", "{detail}" }
@@ -190,22 +190,20 @@ pub fn InternalError(error: ErrorContext) -> Element {
     let _ = error;
 
     rsx! {
-        div { class: PAGE,
-            div { class: "flex flex-col gap-6",
-                Notice { tone: Tone::Error,
-                    div {
-                        div { class: "mb-1 text-3xl font-extrabold",
-                            "500"
-                        }
-                        div { class: "mb-2 font-semibold", "Something went wrong" }
-                        div { class: "mb-4 text-sm opacity-70",
-                            "An unexpected error occurred. Please try again or return to the dashboard."
-                        }
-                        Link {
-                            to: Route::Dashboard {},
-                            class: "text-sm underline",
-                            "Go back to the dashboard"
-                        }
+        Page {
+            Notice { tone: layout::Tone::Error,
+                div {
+                    div { class: "mb-1 text-3xl font-extrabold",
+                        "500"
+                    }
+                    div { class: "mb-2 font-semibold", "Something went wrong" }
+                    div { class: "mb-4 text-sm opacity-70",
+                        "An unexpected error occurred. Please try again or return to the dashboard."
+                    }
+                    Link {
+                        to: Route::Dashboard {},
+                        class: "text-sm underline",
+                        "Go back to the dashboard"
                     }
                 }
             }

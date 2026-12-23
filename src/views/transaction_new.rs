@@ -1,6 +1,6 @@
 use crate::components::{
     button::{self, Button},
-    layout::{Notice, Tone, PAGE},
+    layout::{self, Notice, Page},
 };
 use crate::{
     models::bank_sync::BankTransactionPrefill,
@@ -369,19 +369,15 @@ pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
         Some(Ok(p)) => p,
         Some(Err(err)) => {
             return rsx! {
-                div { class: PAGE,
-                    div { class: "flex flex-col gap-6",
-                        Notice { tone: Tone::Error, "Failed to load bank transaction: {err}" }
-                    }
+                Page {
+                    Notice { tone: layout::Tone::Error, "Failed to load bank transaction: {err}" }
                 }
             };
         }
         None => {
             return rsx! {
-                div { class: PAGE,
-                    div { class: "flex flex-col gap-6",
-                        Notice { "Loading bank transaction..." }
-                    }
+                Page {
+                    Notice { "Loading bank transaction..." }
                 }
             };
         }
@@ -465,73 +461,75 @@ pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
     rsx! {
         div { class: "flex flex-col gap-6",
             for suggestion in transfer_suggestions {
-                Notice { class: PAGE,
-                    div { class: "flex flex-wrap items-center gap-3",
-                        div { class: "flex flex-col gap-2",
-                            strong { "Possible internal transfer" }
-                            span { class: "text-t2",
-                                "Match {suggestion.internal_account_name.as_deref().unwrap_or(\"Unknown account\")} {suggestion.amount} {suggestion.currency} on {suggestion.date}"
+                Page {
+                    Notice {
+                        div { class: "flex flex-wrap items-center gap-3",
+                            div { class: "flex flex-col gap-2",
+                                strong { "Possible internal transfer" }
+                                span { class: "text-t2",
+                                    "Match {suggestion.internal_account_name.as_deref().unwrap_or(\"Unknown account\")} {suggestion.amount} {suggestion.currency} on {suggestion.date}"
+                                }
                             }
-                        }
-                        Button {
-                            kind: button::Kind::Secondary,
-                            size: button::Size::Small,
-                            onclick: {
-                                let source_account_name = source_account_name.clone();
-                                let suggestion = suggestion.clone();
-                                move |_| {
-                                    let (debit_amount_str, credit_amount_str) = if suggestion.amount
-                                        >= rust_decimal::Decimal::ZERO
-                                    {
-                                        (suggestion.amount.abs().to_string(), String::new())
-                                    } else {
-                                        (String::new(), suggestion.amount.abs().to_string())
-                                    };
-                                    let mut rows = entry_rows.write();
-                                    if let Some(blank_row) = rows
-                                        .iter_mut()
-                                        .find(|row| {
-                                            !row.is_locked() && row.account_id_str.is_empty()
-                                                && row.memo.trim().is_empty()
-                                                && row.debit_amount_str.trim().is_empty()
-                                                && row.credit_amount_str.trim().is_empty()
-                                        })
-                                    {
-                                        blank_row.account_id_str = suggestion
-                                            .internal_account_id
-                                            .map(|id| id.to_string())
-                                            .unwrap_or_default();
-                                        blank_row.memo = suggestion.description.clone();
-                                        blank_row.debit_amount_str = debit_amount_str;
-                                        blank_row.credit_amount_str = credit_amount_str;
-                                        blank_row.locked_bank_transaction_id = Some(
-                                            suggestion.bank_transaction_id,
-                                        );
-                                    } else {
-                                        rows.push(EntryRow {
-                                            account_id_str: suggestion
+                            Button {
+                                kind: button::Kind::Secondary,
+                                size: button::Size::Small,
+                                onclick: {
+                                    let source_account_name = source_account_name.clone();
+                                    let suggestion = suggestion.clone();
+                                    move |_| {
+                                        let (debit_amount_str, credit_amount_str) = if suggestion.amount
+                                            >= rust_decimal::Decimal::ZERO
+                                        {
+                                            (suggestion.amount.abs().to_string(), String::new())
+                                        } else {
+                                            (String::new(), suggestion.amount.abs().to_string())
+                                        };
+                                        let mut rows = entry_rows.write();
+                                        if let Some(blank_row) = rows
+                                            .iter_mut()
+                                            .find(|row| {
+                                                !row.is_locked() && row.account_id_str.is_empty()
+                                                    && row.memo.trim().is_empty()
+                                                    && row.debit_amount_str.trim().is_empty()
+                                                    && row.credit_amount_str.trim().is_empty()
+                                            })
+                                        {
+                                            blank_row.account_id_str = suggestion
                                                 .internal_account_id
                                                 .map(|id| id.to_string())
-                                                .unwrap_or_default(),
-                                            memo: suggestion.description.clone(),
-                                            debit_amount_str,
-                                            credit_amount_str,
-                                            locked_bank_transaction_id: Some(suggestion.bank_transaction_id),
-                                        });
+                                                .unwrap_or_default();
+                                            blank_row.memo = suggestion.description.clone();
+                                            blank_row.debit_amount_str = debit_amount_str;
+                                            blank_row.credit_amount_str = credit_amount_str;
+                                            blank_row.locked_bank_transaction_id = Some(
+                                                suggestion.bank_transaction_id,
+                                            );
+                                        } else {
+                                            rows.push(EntryRow {
+                                                account_id_str: suggestion
+                                                    .internal_account_id
+                                                    .map(|id| id.to_string())
+                                                    .unwrap_or_default(),
+                                                memo: suggestion.description.clone(),
+                                                debit_amount_str,
+                                                credit_amount_str,
+                                                locked_bank_transaction_id: Some(suggestion.bank_transaction_id),
+                                            });
+                                        }
+                                        txn_desc
+                                            .set(
+                                                transfer_description(
+                                                    &source_account_name,
+                                                    suggestion
+                                                        .internal_account_name
+                                                        .as_deref()
+                                                        .unwrap_or("Unknown account"),
+                                                ),
+                                            );
                                     }
-                                    txn_desc
-                                        .set(
-                                            transfer_description(
-                                                &source_account_name,
-                                                suggestion
-                                                    .internal_account_name
-                                                    .as_deref()
-                                                    .unwrap_or("Unknown account"),
-                                            ),
-                                        );
-                                }
-                            },
-                            "Match as transfer"
+                                },
+                                "Match as transfer"
+                            }
                         }
                     }
                 }

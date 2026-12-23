@@ -1,7 +1,7 @@
 use crate::components::{
     button::{self, ButtonLink},
     card::AuthPanel,
-    layout::{Notice, HEADING},
+    layout::{Heading, Notice},
 };
 use crate::{models::user::AuthOptions, views::login::get_auth_options};
 use dioxus::prelude::*;
@@ -36,7 +36,7 @@ pub fn OidcLogin() -> Element {
         AuthPanel { subtitle: "Single sign-on",
             div { class: "flex flex-col gap-2",
                 span { class: "text-sm text-t2 font-medium", "Single Sign-On" }
-                h2 { class: HEADING, "Sign in with your organisation" }
+                Heading { "Sign in with your organisation" }
                 p { class: "text-t2",
                     "Choose your identity provider below to continue."
                 }
@@ -84,7 +84,7 @@ pub fn OidcCallback() -> Element {
         AuthPanel { subtitle: "Completing sign-in",
             div { class: "flex flex-col gap-2",
                 span { class: "text-sm text-t2 font-medium", "Redirecting" }
-                h2 { class: HEADING, "Completing sign-in..." }
+                Heading { "Completing sign-in..." }
                 p { class: "text-t2",
                     "Please wait while we verify your identity and create your session."
                 }

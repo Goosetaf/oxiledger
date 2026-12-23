@@ -1,7 +1,7 @@
 use crate::components::{
     button::Button,
-    form::{CONTROL, FIELD, LABEL},
-    layout::{Notice, Tone},
+    form::{Field, Input, Select},
+    layout::{self, Notice},
 };
 use crate::models::account::Account;
 use dioxus::prelude::*;
@@ -112,54 +112,43 @@ pub fn ManualBankAccountForm(
 
     rsx! {
         if let Some(err) = local_error() {
-            Notice { tone: Tone::Error, "{err}" }
+            Notice { tone: layout::Tone::Error, "{err}" }
         }
 
         form { class: "flex flex-col gap-4", onsubmit: handle_submit,
 
             div { class: "grid gap-4 tablet:grid-cols-2",
-                div { class: FIELD,
-                    label { class: LABEL, r#for: "ba-name", "Account name" }
-                    input {
+                Field { label: "Account name", r#for: "ba-name",
+                    Input {
                         id: "ba-name",
-                        class: CONTROL,
-                        r#type: "text",
                         placeholder: "e.g. Main Checking",
                         required: true,
                         value: name,
-                        oninput: move |e| name.set(e.value()),
+                        oninput: move |value| name.set(value),
                     }
                 }
-                div { class: FIELD,
-                    label { class: LABEL, r#for: "ba-currency", "Currency" }
-                    input {
+                Field { label: "Currency", r#for: "ba-currency",
+                    Input {
                         id: "ba-currency",
-                        class: CONTROL,
-                        r#type: "text",
                         placeholder: "EUR",
                         maxlength: 10,
                         required: true,
                         value: currency,
-                        oninput: move |e| currency.set(e.value()),
+                        oninput: move |value| currency.set(value),
                     }
                 }
-                div { class: FIELD,
-                    label { class: LABEL, r#for: "ba-iban", "IBAN (optional)" }
-                    input {
+                Field { label: "IBAN (optional)", r#for: "ba-iban",
+                    Input {
                         id: "ba-iban",
-                        class: CONTROL,
-                        r#type: "text",
                         placeholder: "e.g. FI21 1234 5600 0007 85",
                         value: iban,
-                        oninput: move |e| iban.set(e.value()),
+                        oninput: move |value| iban.set(value),
                     }
                 }
-                div { class: FIELD,
-                    label { class: LABEL, r#for: "ba-account", "Ledger account (optional)" }
-                    select {
+                Field { label: "Ledger account (optional)", r#for: "ba-account",
+                    Select {
                         id: "ba-account",
-                        class: CONTROL,
-                        onchange: move |e| internal_account_id_str.set(e.value()),
+                        onchange: move |value| internal_account_id_str.set(value),
                         option {
                             value: "",
                             selected: internal_account_id_str().is_empty(),

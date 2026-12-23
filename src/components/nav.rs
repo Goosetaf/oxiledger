@@ -1,4 +1,4 @@
-use crate::components::layout::{Notice, PAGE};
+use crate::components::layout::{Notice, Page};
 use crate::{
     models::user::CurrentUser, navigation::Destination, preferences::use_preferences_provider,
     views::error::LoginRedirectNotice, Route,
@@ -76,7 +76,7 @@ pub fn Navbar() -> Element {
         },
         Some(Err(err)) => Err(err.into()),
         None => rsx! {
-            div { class: PAGE,
+            Page {
                 Notice { "Checking your session..." }
             }
         },
@@ -206,7 +206,7 @@ fn Shell(user: CurrentUser) -> Element {
             main { class: "pt-2 pb-[calc(6rem+env(safe-area-inset-bottom))] tablet:ml-64 tablet:pt-24 tablet:pb-12", "inert": if menu_open() { "true" },
                 SuspenseBoundary {
                     fallback: |_| rsx! {
-                        div { class: PAGE,
+                        Page {
                             Notice { "Loading page..." }
                         }
                     },

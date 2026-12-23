@@ -1,8 +1,8 @@
 use crate::components::{
     button::{self, Button, ButtonLink},
     card::AuthPanel,
-    form::{CONTROL, FIELD, LABEL},
-    layout::{Notice, Tone, HEADING},
+    form::{self, Field, Input},
+    layout::{self, Heading, Notice},
 };
 use crate::views::error::Redirect;
 use dioxus::prelude::*;
@@ -170,7 +170,7 @@ pub fn Login() -> Element {
         AuthPanel { subtitle: "Sign in to continue",
             div { class: "flex flex-col gap-2",
                 span { class: "text-sm text-t2 font-medium", "Welcome Back" }
-                h2 { class: HEADING, "Sign in to your workspace" }
+                Heading { "Sign in to your workspace" }
                 if password_enabled {
                     p { class: "text-t2",
                         "Use your local account credentials to continue."
@@ -183,7 +183,7 @@ pub fn Login() -> Element {
             }
 
             if let Some(err) = error_msg() {
-                Notice { tone: Tone::Error, "{err}" }
+                Notice { tone: layout::Tone::Error, "{err}" }
             }
 
             // OIDC provider buttons (shown when providers exist)
@@ -210,36 +210,22 @@ pub fn Login() -> Element {
             // Classic username + password form
             if password_enabled {
                 form { class: "flex flex-col gap-4", onsubmit: handle_submit,
-                    div { class: FIELD,
-                        label {
-                            class: LABEL,
-                            r#for: "username",
-                            "Username"
-                        }
-                        input {
+                    Field { label: "Username", r#for: "username",
+                        Input {
                             id: "username",
-                            class: CONTROL,
-                            r#type: "text",
                             placeholder: "Enter your username",
                             value: username,
-                            oninput: move |e| username.set(e.value()),
+                            oninput: move |value| username.set(value),
                             required: true,
                         }
                     }
 
-                    div { class: FIELD,
-                        label {
-                            class: LABEL,
-                            r#for: "password",
-                            "Password"
-                        }
-                        input {
+                    Field { label: "Password", r#for: "password",
+                        Input { kind: form::Kind::Password,
                             id: "password",
-                            class: CONTROL,
-                            r#type: "password",
                             placeholder: "Enter your password",
                             value: password,
-                            oninput: move |e| password.set(e.value()),
+                            oninput: move |value| password.set(value),
                             required: true,
                         }
                     }

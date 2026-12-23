@@ -1,8 +1,8 @@
 use crate::components::{
     button::{self, Button, ButtonLink},
-    card::{Metric, FIGURE, METRICS},
-    layout::{Notice, Tone, EMPTY, EMPTY_ICON, HEADER, HEADING, PAGE, TITLE},
-    table::{CHEVRON, COLUMN, EXPAND, META, NAME, ROW, TABLE, VALUE},
+    card::{Metric, Metrics},
+    layout::{self, EmptyState, Notice, Page, PageHeader},
+    table::{self, Cell, Column, Row, Table},
 };
 use dioxus::prelude::*;
 use rust_decimal::Decimal;
@@ -104,163 +104,143 @@ pub fn Transactions() -> Element {
         .collect();
 
     rsx! {
-        div { class: PAGE,
-            div { class: "flex flex-col gap-6",
-                div { class: HEADER,
-                    div {
-                        h1 { class: TITLE, "Transactions" }
-                        p { class: "mt-1.5 wrap-anywhere text-t2 max-tablet:hidden",
-                            "Review activity and create manual entries."
-                        }
-                    }
-                    // Phones use bottom bar instead
-                    ButtonLink {
-                        class: "max-tablet:hidden",
-                        to: crate::Route::NewTransaction {},
-                        "New transaction"
-                    }
+        Page {
+            PageHeader {
+                title: "Transactions",
+                subtitle: "Review activity and create manual entries.",
+                hide_subtitle_on_mobile: true,
+                // Phones use bottom bar instead
+                ButtonLink {
+                    class: "max-tablet:hidden",
+                    to: crate::Route::NewTransaction {},
+                    "New transaction"
+                }
+            }
+
+            Metrics { class: "max-tablet:hidden",
+                Metric { label: "Transactions", "{transaction_count}" }
+                Metric { label: "Entry Lines", "{line_count}" }
+                Metric { label: "Active Accounts", "{accounts.len()}" }
+            }
+
+            section { class: "min-w-0 rounded-card bg-s1",
+
+                if let Some(err) = action_error() {
+                    Notice { tone: layout::Tone::Error, "{err}" }
                 }
 
-                div { class: "{METRICS} max-tablet:hidden",
-                    Metric { label: "Transactions",
-                        p { class: FIGURE, "{transaction_count}" }
+                if txns.is_empty() {
+                    EmptyState {
+                        title: "No transactions yet",
+                        description: "Open the composer and post your first balanced transaction.",
                     }
-                    Metric { label: "Entry Lines",
-                        p { class: FIGURE, "{line_count}" }
-                    }
-                    Metric { label: "Active Accounts",
-                        p { class: FIGURE, "{accounts.len()}" }
-                    }
-                }
-
-                section { class: "min-w-0 rounded-card bg-s1",
-
-                    if let Some(err) = action_error() {
-                        Notice { tone: Tone::Error, "{err}" }
-                    }
-
-                    if txns.is_empty() {
-                        div { class: EMPTY,
-                            div { class: EMPTY_ICON, "+" }
-                            h3 { class: HEADING, "No transactions yet" }
-                            p { class: "text-t2",
-                                "Open the composer and post your first balanced transaction."
+                } else {
+                    Table {
+                        thead {
+                            tr {
+                                Column { "Date" }
+                                Column { "Transaction" }
+                                Column { "Reference" }
+                                Column { right: true, "Amount" }
                             }
                         }
-                    } else {
-                        table { class: TABLE,
-                            thead {
-                                tr {
-                                    th { class: "{COLUMN} text-left", "Date" }
-                                    th { class: "{COLUMN} text-left", "Transaction" }
-                                    th { class: "{COLUMN} text-left", "Reference" }
-                                    th { class: "{COLUMN} text-right", "Amount" }
-                                }
-                            }
-                            tbody {
-                                for (txn_id , txn , total) in transaction_rows {
-                                    tr { class: "{ROW} group max-tablet:pr-10 has-checked:bg-s2 has-checked:[&+tr]:bg-s2 tablet:has-checked:[&+tr]:table-row max-tablet:has-checked:[&+tr]:block",
-                                        td { class: "{META} font-figures font-semibold tabular-nums tablet:text-t2 tablet:border-t tablet:border-line",
-                                            label {
-                                                class: "cursor-pointer tablet:block tablet:p-3",
-                                                r#for: format!("txn-{}-toggle", txn_id),
-                                                "{txn.date}"
-                                            }
-                                        }
-                                        td { class: "{NAME} font-medium tablet:border-t tablet:border-line",
-                                            label {
-                                                class: "{EXPAND} cursor-pointer tablet:block tablet:p-3",
-                                                r#for: format!("txn-{}-toggle", txn_id),
-                                                "{txn.description}"
-                                            }
-                                        }
-                                        td { class: "{META} tablet:text-t2 tablet:border-t tablet:border-line",
-                                            label {
-                                                class: "cursor-pointer tablet:block tablet:p-3",
-                                                r#for: format!("txn-{}-toggle", txn_id),
-                                                {txn.reference.clone().unwrap_or_else(|| "".to_string())}
-                                            }
-                                        }
-                                        td { class: "{VALUE} {CHEVRON} font-figures font-semibold tabular-nums text-right tablet:border-t tablet:border-line",
-                                            label {
-                                                class: "cursor-pointer tablet:block tablet:p-3",
-                                                r#for: format!("txn-{}-toggle", txn_id),
-                                                "{total}"
-                                            }
-                                            input {
-                                                id: format!("txn-{}-toggle", txn.id),
-
-                                                r#type: "checkbox",
-                                                r#autocomplete: "off",
-                                                hidden: true,
-                                            }
+                        tbody {
+                            for (txn_id , txn , total) in transaction_rows {
+                                Row { expansion: table::Expansion::Details,
+                                    Cell {
+                                        kind: table::Kind::Date,
+                                        toggle: "txn-{txn_id}-toggle",
+                                        "{txn.date}"
+                                    }
+                                    Cell {
+                                        kind: table::Kind::Name,
+                                        toggle: "txn-{txn_id}-toggle",
+                                        "{txn.description}"
+                                    }
+                                    Cell {
+                                        kind: table::Kind::Meta,
+                                        toggle: "txn-{txn_id}-toggle",
+                                        class: "tablet:text-t2",
+                                        {txn.reference.clone().unwrap_or_else(|| "".to_string())}
+                                    }
+                                    Cell {
+                                        kind: table::Kind::Amount,
+                                        toggle: "txn-{txn_id}-toggle",
+                                        expandable: true,
+                                        "{total}"
+                                        input {
+                                            id: "txn-{txn_id}-toggle",
+                                            class: "sr-only",
+                                            aria_label: "Show details for {txn.description}",
+                                            r#type: "checkbox",
+                                            r#autocomplete: "off",
                                         }
                                     }
+                                }
 
-                                    tr { class: "hidden max-tablet:*:block",
-                                        td { colspan: 4,
-                                            div { class: "flex flex-col gap-3 px-4 pb-4 tablet:pt-3",
-                                                table { class: "w-full text-sm tablet:text-base [&_td]:py-3 [&_td]:align-top [&_tr:not(:first-child)]:border-t [&_tr]:border-line",
-                                                    thead {
-                                                        tr {
-                                                            th { class: "{COLUMN} text-left", "Account" }
-                                                            th { class: "{COLUMN} text-right",
-                                                                "Debit"
-                                                            }
-                                                            th { class: "{COLUMN} text-right",
-                                                                "Credit"
-                                                            }
+                                tr { class: "hidden max-tablet:*:block",
+                                    td { colspan: 4,
+                                        div { class: "flex flex-col gap-3 px-4 pb-4 tablet:pt-3",
+                                            table { class: "w-full text-sm tablet:text-base [&_td]:py-3 [&_td]:align-top [&_tr:not(:first-child)]:border-t [&_tr]:border-line",
+                                                thead {
+                                                    tr {
+                                                        Column { "Account" }
+                                                        Column { right: true,
+                                                            "Debit"
+                                                        }
+                                                        Column { right: true,
+                                                            "Credit"
                                                         }
                                                     }
-                                                    tbody {
-                                                        for entry in txn.entries {
-                                                            tr {
-                                                                td {
-                                                                    div { class: "flex flex-col gap-0.5 tablet:gap-2",
-                                                                        span {
-                                                                            "{entry_account_label(&entry)}"
-                                                                        }
-                                                                        if let Some(memo) = entry.memo.clone() {
-                                                                            span { class: "text-sm text-t3",
-                                                                                "{memo}"
-                                                                            }
+                                                }
+                                                tbody {
+                                                    for entry in txn.entries {
+                                                        tr {
+                                                            td {
+                                                                div { class: "flex flex-col gap-0.5 tablet:gap-2",
+                                                                    span {
+                                                                        "{entry_account_label(&entry)}"
+                                                                    }
+                                                                    if let Some(memo) = entry.memo.clone() {
+                                                                        span { class: "text-sm text-t3",
+                                                                            "{memo}"
                                                                         }
                                                                     }
                                                                 }
-                                                                td { class: "text-right font-figures tabular-nums font-semibold",
-                                                                    if entry.entry_type == EntryType::Debit {
-                                                                        "{entry.amount}"
-                                                                    } else {
-                                                                        ""
-                                                                    }
+                                                            }
+                                                            td { class: "text-right font-figures tabular-nums font-semibold",
+                                                                if entry.entry_type == EntryType::Debit {
+                                                                    "{entry.amount}"
+                                                                } else {
+                                                                    ""
                                                                 }
-                                                                td { class: "text-right font-figures tabular-nums font-semibold",
-                                                                    if entry.entry_type == EntryType::Credit {
-                                                                        "{entry.amount}"
-                                                                    } else {
-                                                                        ""
-                                                                    }
+                                                            }
+                                                            td { class: "text-right font-figures tabular-nums font-semibold",
+                                                                if entry.entry_type == EntryType::Credit {
+                                                                    "{entry.amount}"
+                                                                } else {
+                                                                    ""
                                                                 }
                                                             }
                                                         }
                                                     }
                                                 }
-                                                div { class: "flex flex-wrap items-center gap-2 tablet:justify-end",
-                                                    ButtonLink {
-                                                        kind: button::Kind::Secondary,
-                                                        size: button::Size::Small,
-                                                        to: crate::Route::EditTransaction {
-                                                            id: txn.id,
-                                                        },
-                                                        "Edit"
-                                                    }
-                                                    Button {
-                                                        kind: button::Kind::Danger,
-                                                        size: button::Size::Small,
-                                                        class: "max-tablet:ml-auto",
-                                                        onclick: move |_| handle_delete(txn.id),
-                                                        "Delete"
-                                                    }
+                                            }
+                                            div { class: "flex flex-wrap items-center gap-2 tablet:justify-end",
+                                                ButtonLink {
+                                                    kind: button::Kind::Secondary,
+                                                    size: button::Size::Small,
+                                                    to: crate::Route::EditTransaction {
+                                                        id: txn.id,
+                                                    },
+                                                    "Edit"
+                                                }
+                                                Button {
+                                                    kind: button::Kind::Danger,
+                                                    size: button::Size::Small,
+                                                    class: "max-tablet:ml-auto",
+                                                    onclick: move |_| handle_delete(txn.id),
+                                                    "Delete"
                                                 }
                                             }
                                         }
