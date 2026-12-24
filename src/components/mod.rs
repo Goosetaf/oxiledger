@@ -1,6 +1,5 @@
-//! Components module: reusable UI components for OxiLedger.
-
-pub mod button;
-pub mod card;
-pub mod currency_datalist;
-pub mod nav;
+pub mod accounts;
+pub mod auth;
+pub mod currency;
+pub mod transactions;
+pub mod ui;
