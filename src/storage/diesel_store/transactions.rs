@@ -313,7 +313,6 @@ impl TransactionRepository for TransactionStore {
                     return Ok(false);
                 }
 
-                // The new entries link their bank transactions again.
                 unlink_bank_transactions(conn, user_id, id)?;
                 diesel::delete(
                     journal_entries::table.filter(journal_entries::transaction_id.eq(Id(id))),

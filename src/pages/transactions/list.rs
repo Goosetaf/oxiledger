@@ -100,7 +100,6 @@ pub fn Transactions() -> Element {
                 title: "Transactions",
                 subtitle: "Review activity and create manual entries.",
                 hide_subtitle_on_mobile: true,
-                // Phones use bottom bar instead
                 ButtonLink {
                     class: "max-tablet:hidden",
                     to: crate::Route::NewTransaction {},

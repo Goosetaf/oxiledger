@@ -6,10 +6,6 @@ use crate::components::{
 use crate::models::user::AuthOptions;
 use dioxus::prelude::*;
 
-/// The OIDC login selection page.
-///
-/// Renders one "Sign in with <name>" button per configured provider.
-/// When `DISABLE_PASSWORD_LOGIN=true` the link back to classic login is hidden.
 #[component]
 pub fn OidcLogin() -> Element {
     let options_future = use_server_future(get_auth_options)?;

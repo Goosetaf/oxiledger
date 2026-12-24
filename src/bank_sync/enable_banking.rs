@@ -1,12 +1,3 @@
-/// Enable Banking provider implementation.
-///
-/// Uses the Enable Banking REST API (https://api.enablebanking.com).
-/// Authentication uses RS256 JWTs signed with a private RSA key.
-///
-/// Required environment variables:
-/// - `ENABLE_BANKING_APP_ID`          — application ID from the Enable Banking control panel.
-/// - `ENABLE_BANKING_PRIVATE_KEY_PATH`— path to the PEM-encoded RSA private key file.
-/// - `ENABLE_BANKING_ENVIRONMENT`     — `SANDBOX` (default) or `PRODUCTION`.
 use chrono::NaiveDate;
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use reqwest::Client;
@@ -24,7 +15,6 @@ use super::{
 const SANDBOX_BASE_URL: &str = "https://api.enablebanking.com";
 const PRODUCTION_BASE_URL: &str = "https://api.enablebanking.com";
 
-/// JWT claims sent with every Enable Banking API request.
 #[derive(Debug, Serialize)]
 struct JwtClaims {
     iss: String,
@@ -41,9 +31,6 @@ pub struct EnableBankingProvider {
 }
 
 impl EnableBankingProvider {
-    /// Construct from environment variables.
-    ///
-    /// Returns `Err(BankSyncError::Config)` if any required variable is absent or invalid.
     pub fn from_env() -> Result<Self, BankSyncError> {
         let app_id = std::env::var("ENABLE_BANKING_APP_ID")
             .map_err(|_| BankSyncError::Config("ENABLE_BANKING_APP_ID is not set".into()))?;
@@ -84,14 +71,13 @@ impl EnableBankingProvider {
             && std::env::var("ENABLE_BANKING_PRIVATE_KEY_PATH").is_ok()
     }
 
-    /// Build a short-lived JWT (5-minute TTL) for a single API request.
     fn make_jwt(&self) -> Result<String, BankSyncError> {
         let now = jsonwebtoken::get_current_timestamp();
         let claims = JwtClaims {
             iss: "enablebanking.com".into(),
             aud: "api.enablebanking.com".into(),
             iat: now,
-            exp: now + 300, // 5 minutes
+            exp: now + 300,
         };
         let mut header = Header::new(Algorithm::RS256);
         header.kid = Some(self.app_id.clone());
@@ -100,7 +86,6 @@ impl EnableBankingProvider {
             .map_err(|e| BankSyncError::Auth(format!("JWT signing failed: {e}")))
     }
 
-    /// Common error mapping from HTTP status codes.
     async fn check_response(resp: reqwest::Response) -> Result<reqwest::Response, BankSyncError> {
         let status = resp.status();
         if status.is_success() {
@@ -115,8 +100,6 @@ impl EnableBankingProvider {
         }
     }
 }
-
-// ── Enable Banking API response types ─────────────────────────────────────────
 
 #[derive(Deserialize)]
 struct AspspListResponse {
@@ -300,8 +283,6 @@ impl EnableBankingTransaction {
     }
 }
 
-// ── Trait implementation ───────────────────────────────────────────────────────
-
 impl BankSyncProvider for EnableBankingProvider {
     fn provider_id(&self) -> &str {
         "enable_banking"
@@ -353,7 +334,6 @@ impl BankSyncProvider for EnableBankingProvider {
     ) -> Result<String, BankSyncError> {
         let jwt = self.make_jwt()?;
 
-        // Request access valid for 90 days from now.
         let valid_until = (chrono::Utc::now() + chrono::Duration::days(90))
             .format("%Y-%m-%dT%H:%M:%SZ")
             .to_string();
@@ -412,7 +392,6 @@ impl BankSyncProvider for EnableBankingProvider {
             .accounts
             .into_iter()
             .filter_map(|a| {
-                // uid is required — skip accounts without it.
                 let uid = a.uid?;
                 Some(ProviderBankAccount {
                     iban: a.account_id.and_then(|id| id.iban),
@@ -500,13 +479,12 @@ impl BankSyncProvider for EnableBankingProvider {
             let external_id = match t.stable_id() {
                 Some(id) => id,
                 None => {
-                    // Generate a deterministic fallback ID so we can still import.
                     format!("{}_{}", account_uid, i)
                 }
             };
             let date = match t.date() {
                 Some(d) => d,
-                None => continue, // skip transactions with no parseable date
+                None => continue,
             };
             let amount = match t.signed_amount() {
                 Some(a) => a,

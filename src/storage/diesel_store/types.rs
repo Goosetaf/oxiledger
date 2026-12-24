@@ -4,8 +4,6 @@ use chrono::{DateTime, Utc};
 use diesel::backend::Backend;
 use diesel::deserialize::{self, FromSql, FromSqlRow, Queryable};
 use diesel::expression::AsExpression;
-// What `#[derive(AsExpression)]` expands to. The enums cannot derive it without the models
-// depending on Diesel.
 use diesel::internal::derives::as_expression::Bound;
 use diesel::pg::{Pg, PgValue};
 use diesel::query_builder::QueryId;
@@ -37,7 +35,6 @@ pub struct DbTimestamp;
 #[diesel(sqlite_type(name = "Long"))]
 pub struct DbMinorUnits;
 
-// Postgres returns NUMERIC for SUM(BIGINT), while SQLite returns INTEGER.
 #[derive(SqlType, QueryId, Debug, Clone, Copy, Default)]
 #[diesel(postgres_type(oid = 1700, array_oid = 1231))]
 #[diesel(sqlite_type(name = "Long"))]
@@ -107,7 +104,6 @@ pub struct MinorSum(pub i64);
 #[diesel(sql_type = DbJson)]
 pub struct Json(pub serde_json::Value);
 
-// Text sorts in time order only if every value has the same shape.
 const SQLITE_TIMESTAMP_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%.6fZ";
 
 macro_rules! on_multi_backend {

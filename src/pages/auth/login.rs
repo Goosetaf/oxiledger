@@ -10,7 +10,6 @@ use crate::models::user::{AuthOptions, LoginRequest};
 #[cfg(feature = "server")]
 use tower_cookies::Cookie;
 
-/// Returns the available sign-in and sign-up methods, and whether setup is needed.
 #[get("/api/auth/options")]
 pub async fn get_auth_options() -> Result<AuthOptions, ServerFnError> {
     #[cfg(feature = "server")]
@@ -56,8 +55,6 @@ async fn login_action(req: LoginRequest) -> Result<(), ServerFnError> {
 
         let (storage, cookies) = auth::extract_context().await?;
 
-        // Honour the DISABLE_PASSWORD_LOGIN flag even at the API layer so that
-        // a direct POST to this endpoint cannot bypass it.
         {
             use dioxus::prelude::dioxus_fullstack::FullstackContext;
             if let Some(ctx) = FullstackContext::current() {
@@ -104,8 +101,6 @@ async fn login_action(req: LoginRequest) -> Result<(), ServerFnError> {
 
 #[component]
 pub fn Login() -> Element {
-    // Fetch auth options so we can show provider buttons and conditionally hide
-    // the password form.
     let options_future = use_server_future(get_auth_options)?;
 
     let AuthOptions {
@@ -119,7 +114,6 @@ pub fn Login() -> Element {
         None => return rsx! { Notice { "Loading..." } },
     };
 
-    // Nobody can sign in before the first account exists.
     if needs_setup {
         return rsx! {
             Redirect { to: crate::Route::Setup {} }
@@ -176,7 +170,6 @@ pub fn Login() -> Element {
                 Notice { tone: Tone::Error, "{err}" }
             }
 
-            // OIDC provider buttons (shown when providers exist)
             if !providers.is_empty() {
                 div { class: "flex flex-col gap-4",
                     for provider in &providers {
@@ -190,14 +183,12 @@ pub fn Login() -> Element {
                 }
             }
 
-            // Divider only when both methods are visible
             if password_enabled && !providers.is_empty() {
                 div { class: "text-center text-t3",
                     span { "or" }
                 }
             }
 
-            // Classic username + password form
             if password_enabled {
                 form { class: "flex flex-col gap-4", onsubmit: handle_submit,
                     Field { label: "Username", r#for: "username",

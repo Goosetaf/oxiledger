@@ -233,7 +233,6 @@ fn ShortcutSlot(slot: usize) -> Element {
     let store = use_preferences();
     let navigation = store.get().navigation;
     let chosen = navigation.shortcuts().get(slot).copied();
-    // Slots fill from the left
     let reachable = slot <= navigation.shortcuts().len();
 
     rsx! {
@@ -261,7 +260,6 @@ fn ShortcutSlot(slot: usize) -> Element {
                 },
                 option { value: "", selected: chosen.is_none(), "Empty" }
                 for (index , destination) in Destination::ALL.iter().copied().enumerate() {
-                    // Free slots only offer what isn't in the bar yet
                     if navigation.shown().contains(&destination)
                         && (chosen.is_some() || !navigation.shortcuts().contains(&destination))
                     {

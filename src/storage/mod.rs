@@ -1,6 +1,3 @@
-//! Application code depends on the repository traits here and never on the database library
-//! behind them. There is one repository per aggregate.
-
 pub mod accounts;
 pub mod bank_accounts;
 pub mod bank_transactions;

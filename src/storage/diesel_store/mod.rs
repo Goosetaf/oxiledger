@@ -1,5 +1,3 @@
-//! Nothing outside this module may depend on Diesel.
-
 mod accounts;
 mod bank_accounts;
 mod bank_transactions;

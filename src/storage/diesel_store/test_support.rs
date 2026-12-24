@@ -39,7 +39,6 @@ impl Drop for Cleanup {
     }
 }
 
-/// A file and not an in memory database, so that the tests use several connections.
 pub async fn sqlite() -> TestDatabase {
     let path = std::env::temp_dir().join(format!("oxiledger-test-{}.db", Uuid::new_v4()));
     let storage = Storage::connect(&format!("sqlite://{}", path.display()))
@@ -69,8 +68,6 @@ pub fn postgres_schema() -> Option<(String, Cleanup)> {
     let schema = format!("test_{}", Uuid::new_v4().simple());
 
     let mut conn = PgConnection::establish(&url).expect("failed to connect to test Postgres");
-    // The first migration installs pgcrypto if it is missing, which would put it in the test
-    // schema and take it away from the other tests when that schema is dropped.
     conn.batch_execute(&format!(
         "SELECT pg_advisory_lock({SETUP_LOCK});
          CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public;

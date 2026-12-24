@@ -1,15 +1,5 @@
 use crate::bank_sync::provider::BankSyncProvider;
 
-/// Bank sync subsystem.
-///
-/// This module provides a provider-agnostic abstraction for syncing bank
-/// transactions. The [`provider::BankSyncProvider`] trait defines the interface
-/// that every provider must implement. Add new providers by creating a new
-/// module and implementing the trait — no other code needs to change.
-///
-/// Currently implemented providers:
-/// - [`enable_banking`] — Enable Banking (https://enablebanking.com)
-/// - [`gocardless`] — GoCardless Bank Account Data
 pub mod error;
 pub mod provider;
 

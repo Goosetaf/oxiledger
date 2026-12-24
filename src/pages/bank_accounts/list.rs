@@ -62,8 +62,6 @@ pub async fn delete_bank_account(id: Uuid) -> Result<(), ServerFnError> {
     Ok(())
 }
 
-// ── UI ───────────────────────────────────────────────────────────────────────
-
 #[component]
 pub fn BankAccounts() -> Element {
     let mut accounts_resource = use_loader(list_bank_accounts)?;

@@ -10,8 +10,8 @@ permissions:
   contents: read
 
 jobs:
-  clippy:
-    name: Clippy
+  code-quality:
+    name: Code Quality
     runs-on: ubuntu-latest
 
     steps:
@@ -24,8 +24,5 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Lint server
-        run: cargo clippy --locked --all-targets --no-default-features --features server
-
-      - name: Lint web
-        run: cargo clippy --locked --all-targets --target wasm32-unknown-unknown
+      - name: Lint
+        run: npm exec --yes --package=@ast-grep/cli@0.41.1 -- ./scripts/lint

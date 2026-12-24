@@ -12,7 +12,6 @@ pub enum DbConnection {
     Sqlite(SqliteConnection),
 }
 
-/// Runs a query on the native connection, for features the shared query builder lacks.
 macro_rules! on_backend {
     ($conn:expr, |$c:ident| $body:expr) => {
         match $conn {
@@ -64,7 +63,6 @@ impl ManageConnection for Manager {
             Target::Sqlite(path) => {
                 let mut conn = SqliteConnection::establish(path)
                     .map_err(diesel::r2d2::Error::ConnectionError)?;
-                // SQLite leaves foreign keys off, and fails writes at once when the file is busy.
                 conn.batch_execute(
                     "PRAGMA foreign_keys = ON; \
                      PRAGMA busy_timeout = 5000; \
@@ -101,7 +99,6 @@ impl Database {
             }
         }
 
-        // Each connection to an in memory database would get an empty database of its own.
         let max_size = if target.is_in_memory() { 1 } else { 10 };
 
         let pool = Pool::builder()
@@ -159,8 +156,6 @@ pub(super) fn write_transaction<T>(
 ) -> StorageResult<T> {
     match conn {
         DbConnection::Postgres(pg) => AnsiTransactionManager::begin_transaction(pg)?,
-        // A deferred transaction that reads first cannot wait for another writer when it
-        // comes to write, and fails instead.
         DbConnection::Sqlite(sqlite) => {
             AnsiTransactionManager::begin_transaction_sql(sqlite, "BEGIN IMMEDIATE")?
         }
@@ -172,7 +167,6 @@ pub(super) fn write_transaction<T>(
             Ok(value)
         }
         Err(err) => {
-            // A failed rollback leaves the connection broken, and the pool then discards it.
             let _ = <DbConnection as Connection>::TransactionManager::rollback_transaction(conn);
             Err(err)
         }

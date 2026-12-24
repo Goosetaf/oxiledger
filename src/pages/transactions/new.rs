@@ -307,8 +307,6 @@ pub async fn create_transaction(req: CreateTransactionRequest) -> Result<Uuid, S
     Err(ServerFnError::new("Server only"))
 }
 
-// ── Server function: load prefill data for a bank transaction ─────────────────
-
 #[get("/api/bank-sync/transactions/:bank_txn_id/prefill")]
 pub async fn get_bank_transaction_prefill(
     bank_txn_id: Uuid,
@@ -377,8 +375,6 @@ pub async fn suggest_transfer_matches(
     #[allow(unreachable_code)]
     Err(ServerFnError::new("Server only"))
 }
-
-// ── Components ────────────────────────────────────────────────────────────────
 
 #[component]
 pub fn NewTransaction() -> Element {
@@ -485,7 +481,6 @@ mod tests {
         let parsed = entry_rows_to_inputs(&balanced, "EUR").unwrap();
         assert_eq!(parsed.len(), 2);
 
-        // Third row has valid original receipt metadata (10 USD) but no account or booked amount.
         let mut orphan_receipt = EntryRow::new();
         orphan_receipt.original_amount_str = "10".to_string();
         orphan_receipt.original_currency = "USD".to_string();
@@ -498,7 +493,6 @@ mod tests {
         ];
         assert!(entry_rows_to_inputs(&with_orphan_receipt, "EUR").is_err());
 
-        // Third row has a booked amount but no account selected.
         let mut missing_account = EntryRow::new();
         missing_account.debit_amount_str = "5.00".to_string();
         assert!(missing_account.is_incomplete(2));

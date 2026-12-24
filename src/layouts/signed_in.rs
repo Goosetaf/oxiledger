@@ -125,7 +125,6 @@ fn tab(active: bool) -> String {
 
 const TAB_ICON: &str = "grid h-8 w-13 max-w-full place-items-center rounded-sm transition-transform ease-spring active:translate-y-0.5";
 
-/// The sidebar, tab bar and menu around every signed-in page.
 #[component]
 fn Shell(user: CurrentUser) -> Element {
     let nav = use_navigator();

@@ -177,7 +177,6 @@ async fn get_provider_accounts_for_connection(
             .ok_or_else(|| ServerFnError::new("Connection not found"))?
             .provider_accounts;
 
-        // Determine which provider UIDs are already linked on other connections.
         let uids: Vec<String> = accounts.iter().map(|a| a.uid.clone()).collect();
         let linked_uids = if uids.is_empty() {
             Vec::new()

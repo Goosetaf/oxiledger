@@ -2,7 +2,6 @@ use crate::preferences::Preferences;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// Stripped-down user info safe to send to the client (no password hash).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct User {
     pub id: Uuid,
@@ -10,7 +9,6 @@ pub struct User {
     pub email: String,
 }
 
-/// Request body for registering a new local account.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct RegisterRequest {
     pub username: String,
@@ -18,7 +16,6 @@ pub struct RegisterRequest {
     pub password: String,
 }
 
-/// Request body for logging in with local credentials.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct LoginRequest {
     pub username: String,

@@ -1,0 +1,28 @@
+id: rust-comment-link
+language: Rust
+severity: error
+message: Remove the comment or include an external HTTP(S) link.
+rule:
+  any:
+    - kind: line_comment
+    - kind: block_comment
+  not:
+    regex: '(?i)\bhttps?://(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}\b'
+---
+id: css-comment-link
+language: Css
+severity: error
+message: Remove the comment or include an external HTTP(S) link.
+rule:
+  kind: comment
+  not:
+    regex: '(?i)\bhttps?://(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}\b'
+---
+id: html-comment-link
+language: Html
+severity: error
+message: Remove the comment or include an external HTTP(S) link.
+rule:
+  kind: comment
+  not:
+    regex: '(?i)\bhttps?://(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}\b'

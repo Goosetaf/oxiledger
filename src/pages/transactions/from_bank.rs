@@ -17,8 +17,6 @@ fn transfer_description(from_account: &str, to_account: &str) -> String {
     format!("Transfer: {} -> {}", from_account, to_account)
 }
 
-/// New transaction pre-filled from a bank transaction.
-/// The bank-side entry row is locked and auto-populated.
 #[component]
 pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
     let nav = use_navigator();

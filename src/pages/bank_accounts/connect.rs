@@ -29,7 +29,6 @@ pub async fn list_bank_sync_providers() -> Result<Vec<String>, ServerFnError> {
     Ok(vec![])
 }
 
-/// Server function: list ASPSPs, optionally filtered by country.
 #[post("/api/bank-sync/aspsps")]
 pub async fn list_aspsps(
     provider_id: String,
@@ -53,8 +52,6 @@ pub async fn list_aspsps(
     Ok(vec![])
 }
 
-/// Server function: begin authorization for a chosen ASPSP.
-/// Returns the redirect URL the browser should navigate to.
 #[post("/api/bank-sync/start-auth")]
 pub async fn start_bank_auth(
     provider_id: String,
@@ -133,8 +130,6 @@ pub async fn start_bank_auth(
     #[allow(unreachable_code)]
     Err(ServerFnError::new("Server only"))
 }
-
-// ── Axum callback handler (server-only) ───────────────────────────────────────
 
 #[cfg(feature = "server")]
 pub mod callback {

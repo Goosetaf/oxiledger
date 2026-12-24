@@ -2,8 +2,6 @@ use argon2::{
     password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Argon2,
 };
-// Note: we intentionally avoid using axum extractors here; read extensions
-// directly from `FullstackContext` to avoid axum_core version conflicts.
 use dioxus::prelude::{dioxus_fullstack::FullstackContext, HttpError, ServerFnError, StatusCode};
 use tower_cookies::Cookies;
 use uuid::Uuid;
@@ -11,10 +9,8 @@ use uuid::Uuid;
 use crate::storage::{Storage, StorageResult};
 
 pub const SESSION_COOKIE: &str = "session_token";
-/// Sessions expire after 30 days.
 const SESSION_DURATION_DAYS: i64 = 30;
 
-/// Hash a plaintext password using Argon2id.
 pub fn hash_password(password: &str) -> Result<String, argon2::password_hash::Error> {
     let salt = SaltString::generate(&mut OsRng);
     let argon2 = Argon2::default();
@@ -23,7 +19,6 @@ pub fn hash_password(password: &str) -> Result<String, argon2::password_hash::Er
         .to_string())
 }
 
-/// Verify a plaintext password against a stored Argon2 hash.
 pub fn verify_password(password: &str, hash: &str) -> Result<bool, argon2::password_hash::Error> {
     let parsed_hash = PasswordHash::new(hash)?;
     Ok(Argon2::default()
@@ -31,7 +26,6 @@ pub fn verify_password(password: &str, hash: &str) -> Result<bool, argon2::passw
         .is_ok())
 }
 
-/// Create a new session for the given user and return the session token.
 pub async fn create_session(storage: &Storage, user_id: Uuid) -> StorageResult<String> {
     let token = Uuid::new_v4().to_string();
     let expires_at = chrono::Utc::now() + chrono::Duration::days(SESSION_DURATION_DAYS);
@@ -41,7 +35,6 @@ pub async fn create_session(storage: &Storage, user_id: Uuid) -> StorageResult<S
     Ok(token)
 }
 
-/// Delete a session by its token (logout).
 pub async fn delete_session(storage: &Storage, token: &str) -> StorageResult<()> {
     storage.sessions.delete(token).await
 }
@@ -50,8 +43,6 @@ pub async fn needs_setup(storage: &Storage) -> StorageResult<bool> {
     Ok(!storage.users.any_exist().await?)
 }
 
-/// Extract and validate the session cookie, returning the authenticated user_id.
-/// Returns `Err` with a suitable message if unauthenticated or the session has expired.
 pub async fn require_auth(storage: &Storage, cookies: &Cookies) -> Result<Uuid, ServerFnError> {
     let token = cookies
         .get(SESSION_COOKIE)
@@ -76,8 +67,6 @@ pub async fn require_auth(storage: &Storage, cookies: &Cookies) -> Result<Uuid, 
 }
 
 pub async fn extract_context() -> Result<(Storage, Cookies), ServerFnError> {
-    // Reading the request extensions directly avoids the differing axum_core generic
-    // parameters across dependency versions.
     let ctx = FullstackContext::current()
         .ok_or_else(|| ServerFnError::new("No FullstackContext available"))?;
 

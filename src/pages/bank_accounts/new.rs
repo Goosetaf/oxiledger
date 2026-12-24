@@ -1,7 +1,6 @@
 use dioxus::prelude::*;
 use uuid::Uuid;
 
-/// Server function: create a manual bank account (no external provider).
 #[post("/api/bank-accounts/manual")]
 pub async fn create_manual_bank_account(
     name: String,
@@ -29,7 +28,6 @@ pub async fn create_manual_bank_account(
                 .await
                 .map_err(ServerFnError::new)?;
 
-        // Verify the selected ledger account belongs to this user (only when provided).
         if let Some(account_id) = internal_account_id {
             if storage.accounts.find(user_id, account_id).await?.is_none() {
                 return Err(ServerFnError::new("Ledger account not found"));
