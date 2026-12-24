@@ -1,6 +1,12 @@
 use crate::{
-    components::currency::input::CurrencyDatalist,
-    models::{account::Account, bank_sync::AspspInfo, currency::DEFAULT_CURRENCY},
+    components::{
+        currency::input::CurrencyInput,
+        ui::{
+            button, Button, ButtonLink, Card, Column, EmptyState, Field, Input, Notice, Page,
+            PageHeader, Select, Tone,
+        },
+    },
+    models::{bank_sync::AspspInfo, currency::DEFAULT_CURRENCY},
 };
 use dioxus::prelude::*;
 use uuid::Uuid;
@@ -287,10 +293,7 @@ pub mod callback {
 
 #[component]
 pub fn BankConnect(source_id: Option<Uuid>) -> Element {
-    let nav = use_navigator();
     let available_providers_resource = use_server_future(list_bank_sync_providers)?;
-    let internal_accounts_resource =
-        use_resource(crate::pages::transactions::list_accounts_for_txn);
 
     let mut selected_method = use_signal(|| {
         if source_id.is_some() {
@@ -299,137 +302,77 @@ pub fn BankConnect(source_id: Option<Uuid>) -> Element {
             "manual".to_string()
         }
     });
-    let mut form_error = use_signal(|| None::<String>);
-    let mut manual_submitting = use_signal(|| false);
 
     let provider_options = match available_providers_resource() {
         Some(Ok(list)) => list,
         Some(Err(err)) => {
             return rsx! {
-                div { class: "app-container",
-                    div { class: "message message-error", "{err}" }
+                Page {
+                    Notice { tone: Tone::Error, "{err}" }
                 }
             };
         }
         None => vec![],
     };
 
-    let internal_accounts = match internal_accounts_resource() {
-        Some(Ok(list)) => list,
-        Some(Err(_)) | None => vec![],
-    };
-
-    let handle_manual_submit = move |fields: ManualBankAccountFields| async move {
-        form_error.set(None);
-        manual_submitting.set(true);
-        match super::new::create_manual_bank_account(
-            fields.name,
-            fields.iban,
-            fields.currency,
-            fields.internal_account_id,
-        )
-        .await
-        {
-            Ok(_) => {
-                let _ = nav.push(crate::Route::BankAccounts {});
-            }
-            Err(err) => {
-                form_error.set(Some(err.to_string()));
-                manual_submitting.set(false);
-            }
-        }
-    };
-
     rsx! {
-        div { class: "app-container",
-            div { class: "page-stack",
-                div { class: "section-header",
-                    div {
-                        h1 { class: "section-title",
-                            if source_id.is_some() {
-                                "Connect bank account"
-                            } else {
-                                "Add a bank account"
-                            }
-                        }
-                        p { class: "section-subtitle",
-                            if source_id.is_some() {
-                                "Connect this manual bank account to a provider."
-                            } else {
-                                "Choose how you want to add a bank account."
-                            }
-                        }
-                    }
-                    Link {
-                        class: "btn btn-secondary",
-                        to: crate::Route::BankAccounts {},
-                        "Cancel"
-                    }
+        Page {
+            PageHeader {
+                title: if source_id.is_some() { "Connect bank account" } else { "Add a bank account" },
+                subtitle: if source_id.is_some() {
+                    "Connect this manual bank account to a provider."
+                } else {
+                    "Choose how you want to add a bank account."
+                },
+                ButtonLink {
+                    kind: button::Kind::Secondary,
+                    to: crate::Route::BankAccounts {},
+                    "Cancel"
                 }
+            }
 
-                if let Some(err) = form_error() {
-                    div { class: "message message-error", "{err}" }
-                }
-
-                section { class: "glass-card editor-shell",
-                    div { class: "stack-lg",
-                        div { class: "field-block",
-                            label { class: "field-label", r#for: "connect-method", "Provider" }
-                            select {
-                                id: "connect-method",
-                                class: "select",
-                                value: selected_method,
-                                onchange: move |e| selected_method.set(e.value()),
-                                option {
-                                    value: "",
-                                    disabled: true,
-                                    selected: selected_method().is_empty(),
-                                    "Choose a provider"
-                                }
-                                if source_id.is_none() {
-                                    option { value: "manual", "Manual" }
-                                }
-                                for provider in provider_options.iter() {
-                                    option { value: "{provider}",
-                                        {if provider == "gocardless" { "GoCardless" } else { "Enable Banking" }}
-                                    }
-                                }
+            Card {
+                Field { label: "Provider", r#for: "connect-method",
+                    Select {
+                        id: "connect-method",
+                        value: selected_method,
+                        onchange: move |value| selected_method.set(value),
+                        option {
+                            value: "",
+                            disabled: true,
+                            selected: selected_method().is_empty(),
+                            "Choose a provider"
+                        }
+                        if source_id.is_none() {
+                            option { value: "manual", "Manual" }
+                        }
+                        for provider in provider_options.iter() {
+                            option { value: "{provider}",
+                                {if provider == "gocardless" { "GoCardless" } else { "Enable Banking" }}
                             }
                         }
                     }
-
-                    if selected_method() == "manual" && source_id.is_none() {
-                        ManualBankAccountForm {
-                            internal_accounts,
-                            submitting: manual_submitting(),
-                            onsubmit: handle_manual_submit,
-                        }
-                    } else if !selected_method().is_empty() {
-                        BankPicker { provider_id: selected_method(), source_id }
-                    }
                 }
+            }
+
+            if selected_method() == "manual" && source_id.is_none() {
+                ManualBankAccountForm {}
+            } else if !selected_method().is_empty() {
+                BankPicker { provider_id: selected_method(), source_id }
             }
         }
     }
 }
 
-#[derive(Clone, PartialEq)]
-struct ManualBankAccountFields {
-    name: String,
-    iban: Option<String>,
-    currency: String,
-    internal_account_id: Option<Uuid>,
-}
-
 #[component]
-fn ManualBankAccountForm(
-    internal_accounts: Vec<Account>,
-    submitting: bool,
-    onsubmit: EventHandler<ManualBankAccountFields>,
-) -> Element {
+fn ManualBankAccountForm() -> Element {
+    let nav = use_navigator();
+    let accounts = use_resource(crate::pages::transactions::list_accounts_for_txn);
+    let internal_accounts = accounts().and_then(Result::ok).unwrap_or_default();
+    let mut submitting = use_signal(|| false);
     let mut name = use_signal(String::new);
     let mut iban = use_signal(String::new);
-    let mut currency = use_signal(|| DEFAULT_CURRENCY.to_string());
+    let currency = use_signal(|| DEFAULT_CURRENCY.to_string());
     let mut internal_account_id_str = use_signal(String::new);
     let mut local_error = use_signal(|| None::<String>);
 
@@ -449,73 +392,58 @@ fn ManualBankAccountForm(
             }
         };
 
-        onsubmit.call(ManualBankAccountFields {
-            name: name(),
-            iban: {
-                let value = iban();
-                if value.trim().is_empty() {
-                    None
-                } else {
-                    Some(value)
+        submitting.set(true);
+        let iban = iban();
+        let iban = (!iban.trim().is_empty()).then_some(iban);
+        let name = name();
+        let currency = currency();
+        spawn(async move {
+            match super::new::create_manual_bank_account(name, iban, currency, internal_account_id)
+                .await
+            {
+                Ok(_) => {
+                    let _ = nav.push(crate::Route::BankAccounts {});
                 }
-            },
-            currency: currency(),
-            internal_account_id,
+                Err(err) => {
+                    local_error.set(Some(err.to_string()));
+                    submitting.set(false);
+                }
+            }
         });
     };
 
     rsx! {
         if let Some(err) = local_error() {
-            div { class: "message message-error", "{err}" }
+            Notice { tone: Tone::Error, "{err}" }
         }
 
-        form { class: "stack-lg", onsubmit: handle_submit,
+        form { class: "flex flex-col gap-4", onsubmit: handle_submit,
 
-            div { class: "form-grid two-up",
-                div { class: "field-block",
-                    label { class: "field-label", r#for: "ba-name", "Account name" }
-                    input {
+            div { class: "grid gap-4 tablet:grid-cols-2",
+                Field { label: "Account name", r#for: "ba-name",
+                    Input {
                         id: "ba-name",
-                        class: "input",
-                        r#type: "text",
                         placeholder: "e.g. Main Checking",
                         required: true,
                         value: name,
-                        oninput: move |e| name.set(e.value()),
+                        oninput: move |value| name.set(value),
                     }
                 }
-                div { class: "field-block",
-                    label { class: "field-label", r#for: "ba-currency", "Currency" }
-                    input {
-                        id: "ba-currency",
-                        class: "input",
-                        r#type: "text",
-                        list: "ba-currency-options",
-                        placeholder: "EUR",
-                        maxlength: 3,
-                        required: true,
-                        value: currency,
-                        oninput: move |e| currency.set(e.value().to_uppercase()),
-                    }
-                    CurrencyDatalist { id: "ba-currency-options" }
+                Field { label: "Currency", r#for: "ba-currency",
+                    CurrencyInput { id: "ba-currency", value: currency }
                 }
-                div { class: "field-block",
-                    label { class: "field-label", r#for: "ba-iban", "IBAN (optional)" }
-                    input {
+                Field { label: "IBAN (optional)", r#for: "ba-iban",
+                    Input {
                         id: "ba-iban",
-                        class: "input",
-                        r#type: "text",
                         placeholder: "e.g. FI21 1234 5600 0007 85",
                         value: iban,
-                        oninput: move |e| iban.set(e.value()),
+                        oninput: move |value| iban.set(value),
                     }
                 }
-                div { class: "field-block",
-                    label { class: "field-label", r#for: "ba-account", "Ledger account (optional)" }
-                    select {
+                Field { label: "Ledger account (optional)", r#for: "ba-account",
+                    Select {
                         id: "ba-account",
-                        class: "select",
-                        onchange: move |e| internal_account_id_str.set(e.value()),
+                        onchange: move |value| internal_account_id_str.set(value),
                         option {
                             value: "",
                             selected: internal_account_id_str().is_empty(),
@@ -537,12 +465,11 @@ fn ManualBankAccountForm(
                 }
             }
 
-            div { class: "actions-row justify-end",
-                button {
-                    class: "btn btn-primary",
+            div { class: "flex flex-wrap items-center justify-end gap-3",
+                Button {
                     r#type: "submit",
-                    disabled: submitting,
-                    if submitting {
+                    disabled: submitting(),
+                    if submitting() {
                         "Saving..."
                     } else {
                         "Save manual account"
@@ -583,7 +510,7 @@ fn BankPicker(provider_id: String, source_id: Option<Uuid>) -> Element {
         Some(Ok(list)) => list,
         Some(Err(err)) => {
             return rsx! {
-                div { class: "message message-error", "Failed to load banks: {err}" }
+                Notice { tone: Tone::Error, "Failed to load banks: {err}" }
             };
         }
         None => vec![],
@@ -601,20 +528,18 @@ fn BankPicker(provider_id: String, source_id: Option<Uuid>) -> Element {
 
     rsx! {
         if let Some(err) = select_error() {
-            div { class: "message message-error", "{err}" }
+            Notice { tone: Tone::Error, "{err}" }
         }
         if selecting() {
-            div { class: "message message-info", "Redirecting to bank authorization..." }
+            Notice { "Redirecting to bank authorization..." }
         }
 
-        div { class: "form-grid three-up",
-            div { class: "field-block",
-                label { class: "field-label", r#for: "country-filter", "Country" }
-                select {
+        div { class: "grid gap-4 wide:grid-cols-3",
+            Field { label: "Country", r#for: "country-filter",
+                Select {
                     id: "country-filter",
-                    class: "select",
                     value: country_filter,
-                    onchange: move |e| country_filter.set(e.value()),
+                    onchange: move |value| country_filter.set(value),
                     option { value: "", "All countries" }
                     option { value: "AT", "Austria (AT)" }
                     option { value: "BE", "Belgium (BE)" }
@@ -648,49 +573,43 @@ fn BankPicker(provider_id: String, source_id: Option<Uuid>) -> Element {
                     option { value: "GB", "United Kingdom (GB)" }
                 }
             }
-            div { class: "field-block",
-                label { class: "field-label", r#for: "bank-search", "Search" }
-                input {
+            Field { label: "Search", r#for: "bank-search",
+                Input {
                     id: "bank-search",
-                    class: "input",
-                    r#type: "text",
                     placeholder: "Search by bank name...",
                     value: search_text,
-                    oninput: move |e| search_text.set(e.value()),
+                    oninput: move |value| search_text.set(value),
                 }
             }
         }
 
         if provider_id == "gocardless" && country_filter().trim().is_empty() {
-            div { class: "message message-info", "Select a country to load GoCardless institutions." }
+            Notice { "Select a country to load GoCardless institutions." }
         } else if aspsps_resource().is_none() {
-            div { class: "message message-info", "Loading banks..." }
+            Notice { "Loading banks..." }
         } else if filtered.is_empty() {
-            div { class: "empty-state",
-                p { class: "supporting-text", "No banks found matching your filter." }
-            }
+            EmptyState { description: "No banks found matching your filter." }
         } else {
-            table { class: "data-table",
+            table { class: "w-full border-separate border-spacing-0",
                 thead {
                     tr {
-                        th { "Bank" }
-                        th { "Country" }
-                        th { class: "col-right", "Action" }
+                        Column { "Bank" }
+                        Column { "Country" }
+                        Column { right: true, "Action" }
                     }
                 }
                 tbody {
                     for aspsp in filtered {
                         tr {
-                            td {
-                                div { class: "stack-sm",
-                                    span { class: "label-strong", "{aspsp.name}" }
+                            td { class: "border-t border-line p-3",
+                                div { class: "flex flex-col gap-2",
+                                    span { class: "font-medium text-t1 wrap-anywhere", "{aspsp.name}" }
                                 }
                             }
-                            td { class: "mono muted", "{aspsp.country}" }
-                            td { class: "col-right",
-                                button {
-                                    class: "btn btn-primary btn-sm",
-                                    r#type: "button",
+                            td { class: "border-t border-line p-3 font-figures text-t2", "{aspsp.country}" }
+                            td { class: "border-t border-line p-3 text-right",
+                                Button {
+                                    size: button::Size::Small,
                                     disabled: selecting(),
                                     onclick: {
                                         let institution_id = aspsp

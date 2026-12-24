@@ -1,10 +1,8 @@
 use crate::{
     components::transactions::form::{EntryRow, TransactionForm},
-    models::{
-        bank_sync::BankTransactionPrefill,
-        currency::{minor_unit_for, Money},
-        transaction::{CreateTransactionRequest, JournalEntryInput},
-    },
+    models::bank_sync::BankTransactionPrefill,
+    models::currency::{minor_unit_for, Money},
+    models::transaction::{CreateTransactionRequest, JournalEntryInput},
     pages::transactions::list_accounts_for_txn,
 };
 use dioxus::prelude::*;

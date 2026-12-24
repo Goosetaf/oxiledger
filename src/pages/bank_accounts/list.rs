@@ -1,7 +1,8 @@
-use crate::{
-    components::ui::Button,
-    models::bank_sync::{BankAccountSummary, SyncResult},
+use crate::components::ui::{
+    button, table, Button, ButtonLink, Cell, Chip, Column, EmptyState, Notice, Page, PageHeader,
+    Row, Table, Tone,
 };
+use crate::models::bank_sync::{BankAccountSummary, SyncResult};
 use dioxus::prelude::*;
 use uuid::Uuid;
 
@@ -105,162 +106,163 @@ pub fn BankAccounts() -> Element {
     let accounts = accounts_resource.read().clone();
 
     rsx! {
-        div { class: "app-container",
-            div { class: "page-stack",
-                div { class: "section-header",
-                    div {
-                        h1 { class: "section-title", "Bank Accounts" }
-                        p { class: "section-subtitle hide-on-mobile",
-                            "Connected bank accounts and their sync status."
-                        }
-                    }
-                    Link {
-                        class: "btn btn-primary",
-                        to: crate::Route::BankConnect {
-                            source_id: None,
-                        },
-                        "Connect bank"
-                    }
+        Page {
+            PageHeader {
+                title: "Bank Accounts",
+                subtitle: "Connected bank accounts and their sync status.",
+                hide_subtitle_on_mobile: true,
+                ButtonLink {
+                    to: crate::Route::BankConnect {
+                        source_id: None,
+                    },
+                    "Connect bank"
                 }
+            }
 
-                if let Some(err) = action_error() {
-                    div { class: "message message-error", "{err}" }
-                }
-                if let Some(warn) = action_warning() {
-                    div { class: "message message-warning", "{warn}" }
-                }
-                if let Some(msg) = action_success() {
-                    div { class: "message message-success", "{msg}" }
-                }
+            if let Some(err) = action_error() {
+                Notice { tone: Tone::Error, "{err}" }
+            }
+            if let Some(warn) = action_warning() {
+                Notice { tone: Tone::Warning, "{warn}" }
+            }
+            if let Some(msg) = action_success() {
+                Notice { tone: Tone::Success, "{msg}" }
+            }
 
-                if accounts.is_empty() {
-                    div { class: "empty-state",
-                        div { class: "empty-icon", "+" }
-                        h3 { class: "section-title", "No bank accounts connected" }
-                        p { class: "supporting-text",
-                            "Connect a bank account to start importing transactions."
+            if accounts.is_empty() {
+                EmptyState {
+                    title: "No bank accounts connected",
+                    description: "Connect a bank account to start importing transactions.",
+                }
+            } else {
+                Table {
+                    thead {
+                        tr {
+                            Column { "Bank" }
+                            Column { "Account" }
+                            Column { "Linked to" }
+                            Column { "Last synced" }
+                            Column { "Status" }
+                            Column { right: true, "Actions" }
                         }
                     }
-                } else {
-                    table { class: "glass-card data-table stack-rows",
-                        thead {
-                            tr {
-                                th { "Bank" }
-                                th { "Account" }
-                                th { "Linked to" }
-                                th { "Last synced" }
-                                th { "Status" }
-                                th { class: "col-right", "Actions" }
-                            }
-                        }
-                        tbody {
-                            for account in accounts {
-                                tr {
-                                    td { class: if account.is_manual { "m-hide" } else { "m-meta m-block" },
-                                        div { class: "stack-sm",
-                                            if account.is_manual {
-                                                span { class: "chip chip-neutral", "Manual" }
-                                            } else {
-                                                span { class: "label-strong",
-                                                    {account.aspsp_name.as_deref().unwrap_or("Unknown bank")}
-                                                }
-                                                if let Some(country) = account.aspsp_country.as_deref() {
-                                                    span { class: "tiny-text muted",
-                                                        "{country}"
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    td { class: "m-title",
-                                        div { class: "stack-sm",
-                                            span { class: "label-strong", {account.display_name()} }
-                                            if let Some(iban) = account.iban.as_deref() {
-                                                span { class: "tiny-text mono muted",
-                                                    "{iban}"
-                                                }
-                                            }
-                                            span { class: "tiny-text muted", "{account.currency}" }
-                                        }
-                                    }
-                                    td {
-                                        class: "muted m-meta m-block",
-                                        "data-label": "Linked to",
-                                        {account.internal_account_name.as_deref().unwrap_or("—")}
-                                    }
-                                    td {
-                                        class: if account.is_manual { "muted m-hide" } else { "muted m-meta m-block" },
-                                        "data-label": "Last synced",
+                    tbody {
+                        for account in accounts {
+                            Row {
+                                Cell {
+                                    kind: table::Kind::Meta,
+                                    class: if account.is_manual { "max-tablet:hidden" } else { "max-tablet:basis-full" },
+                                    div { class: "flex flex-col gap-0.5 tablet:gap-2",
                                         if account.is_manual {
-                                            "N/A"
+                                            Chip { "Manual" }
                                         } else {
-                                            {
-                                                account
-                                                    .last_synced_at
-                                                    .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
-                                                    .unwrap_or_else(|| "Never".into())
+                                            span { class: "font-medium text-t1 wrap-anywhere",
+                                                {account.aspsp_name.as_deref().unwrap_or("Unknown bank")}
+                                            }
+                                            if let Some(country) = account.aspsp_country.as_deref() {
+                                                span { class: "text-sm text-t3",
+                                                    "{country}"
+                                                }
                                             }
                                         }
                                     }
-                                    td { class: "m-value",
+                                }
+                                Cell { kind: table::Kind::Name,
+                                    div { class: "flex flex-col gap-0.5 tablet:gap-2",
+                                        span { class: "font-medium text-t1 wrap-anywhere", {account.display_name()} }
+                                        if let Some(iban) = account.iban.as_deref() {
+                                            span { class: "text-sm text-t3 font-figures font-semibold tabular-nums wrap-anywhere",
+                                                "{iban}"
+                                            }
+                                        }
+                                        span { class: "text-sm text-t3", "{account.currency}" }
+                                    }
+                                }
+                                Cell {
+                                    kind: table::Kind::Meta,
+                                    label: "Linked to",
+                                    {account.internal_account_name.as_deref().unwrap_or("—")}
+                                }
+                                Cell {
+                                    kind: table::Kind::Meta,
+                                    class: if account.is_manual { "max-tablet:hidden" } else { "" },
+                                    label: "Last synced",
+                                    if account.is_manual {
+                                        "N/A"
+                                    } else {
+                                        {
+                                            account
+                                                .last_synced_at
+                                                .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
+                                                .unwrap_or_else(|| "Never".into())
+                                        }
+                                    }
+                                }
+                                Cell { kind: table::Kind::Value,
+                                    if account.is_manual {
+                                        Chip { "Manual" }
+                                    } else if account.is_expired() {
+                                        Chip { tone: Tone::Warning, "Expired" }
+                                    } else {
+                                        Chip { tone: Tone::Success, "Active" }
+                                    }
+                                }
+                                Cell { kind: table::Kind::Actions,
+                                    div { class: "flex flex-wrap items-center gap-2 tablet:justify-end",
+                                        ButtonLink {
+                                            kind: button::Kind::Secondary,
+                                            size: button::Size::Small,
+                                            to: crate::Route::BankAccountDetail {
+                                                id: account.id,
+                                            },
+                                            "View"
+                                        }
+                                        ButtonLink {
+                                            kind: button::Kind::Secondary,
+                                            size: button::Size::Small,
+                                            to: crate::Route::BankAccountEdit {
+                                                id: account.id,
+                                            },
+                                            "Edit"
+                                        }
                                         if account.is_manual {
-                                            span { class: "chip chip-neutral", "Manual" }
-                                        } else if account.is_expired() {
-                                            span { class: "chip chip-warning", "Expired" }
+                                            ButtonLink {
+                                                kind: button::Kind::Secondary,
+                                                size: button::Size::Small,
+                                                to: crate::Route::BankConnect {
+                                                    source_id: Some(account.id),
+                                                },
+                                                "Connect"
+                                            }
                                         } else {
-                                            span { class: "chip chip-positive", "Active" }
-                                        }
-                                    }
-                                    td { class: "col-right m-actions",
-                                        div { class: "actions-row justify-end",
-                                            Link {
-                                                class: "btn btn-secondary btn-sm",
-                                                to: crate::Route::BankAccountDetail {
-                                                    id: account.id,
-                                                },
-                                                "View"
-                                            }
-                                            Link {
-                                                class: "btn btn-secondary btn-sm",
-                                                to: crate::Route::BankAccountEdit {
-                                                    id: account.id,
-                                                },
-                                                "Edit"
-                                            }
-                                            if account.is_manual {
-                                                Link {
-                                                    class: "btn btn-secondary btn-sm",
-                                                    to: crate::Route::BankConnect {
-                                                        source_id: Some(account.id),
-                                                    },
-                                                    "Connect"
-                                                }
-                                            } else {
-                                                Button {
-                                                    class: "btn btn-secondary btn-sm".to_string(),
-                                                    disabled: syncing() == Some(account.id),
-                                                    onclick: move |_| handle_sync(account.id),
-                                                    if syncing() == Some(account.id) {
-                                                        "Syncing..."
-                                                    } else {
-                                                        "Sync"
-                                                    }
-                                                }
-                                                if account.is_expired() {
-                                                    Link {
-                                                        class: "btn btn-secondary btn-sm",
-                                                        to: crate::Route::BankConnect {
-                                                            source_id: None,
-                                                        },
-                                                        "Reconnect"
-                                                    }
-                                                }
-                                            }
                                             Button {
-                                                class: "btn btn-danger btn-sm".to_string(),
-                                                onclick: move |_| handle_delete(account.id),
-                                                "Remove"
+                                                kind: button::Kind::Secondary,
+                                                size: button::Size::Small,
+                                                disabled: syncing() == Some(account.id),
+                                                onclick: move |_| handle_sync(account.id),
+                                                if syncing() == Some(account.id) {
+                                                    "Syncing..."
+                                                } else {
+                                                    "Sync"
+                                                }
                                             }
+                                            if account.is_expired() {
+                                                ButtonLink {
+                                                    kind: button::Kind::Secondary,
+                                                    size: button::Size::Small,
+                                                    to: crate::Route::BankConnect {
+                                                        source_id: None,
+                                                    },
+                                                    "Reconnect"
+                                                }
+                                            }
+                                        }
+                                        Button {
+                                            kind: button::Kind::Danger,
+                                            size: button::Size::Small,
+                                            class: "max-tablet:ml-auto",
+                                            onclick: move |_| handle_delete(account.id),
+                                            "Remove"
                                         }
                                     }
                                 }

@@ -1,4 +1,8 @@
-use crate::{pages::errors::app::AppErrorPage, Route};
+use crate::{
+    components::ui::{Notice, Page},
+    pages::errors::app::AppErrorPage,
+    Route,
+};
 use dioxus::prelude::*;
 
 #[component]
@@ -10,8 +14,8 @@ pub fn AppFrame() -> Element {
             },
             SuspenseBoundary {
                 fallback: |_| rsx! {
-                    div { class: "app-container",
-                        div { class: "message message-info", "Loading page..." }
+                    Page {
+                        Notice { "Loading page..." }
                     }
                 },
                 Outlet::<Route> {}

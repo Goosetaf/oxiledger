@@ -1,3 +1,7 @@
+use crate::components::ui::{
+    metrics, table, ButtonLink, Cell, Column, EmptyState, Heading, Metric, Metrics, Page,
+    PageHeader, Row, Table,
+};
 use crate::models::{
     currency::{Money, DEFAULT_CURRENCY},
     transaction::AccountBalance,
@@ -43,82 +47,61 @@ pub fn Dashboard() -> Element {
         .map(ToString::to_string)
         .unwrap_or_else(|| "Overflow".to_string());
 
-    let balance_tone = match &total_balance {
-        Some(total) if total.amount >= 0 => "metric-value text-positive",
-        _ => "metric-value text-negative",
+    let balance_tone = if total_balance.is_some_and(|total| total.amount >= 0) {
+        metrics::Tone::Positive
+    } else {
+        metrics::Tone::Negative
     };
 
     rsx! {
-        div { class: "app-container",
-            div { class: "page-stack",
-                div { class: "section-header",
-                    div {
-                        h1 { class: "section-title", "Dashboard" }
-                        p { class: "section-subtitle hide-on-mobile",
-                            "Overview of your account balances and metrics."
+        Page {
+            PageHeader {
+                title: "Dashboard",
+                subtitle: "Overview of your account balances and metrics.",
+                hide_subtitle_on_mobile: true,
+            }
+
+            Metrics {
+                Metric { label: "Active Accounts", "{active_accounts}" }
+                Metric { label: "Positive Balances", "{positive_accounts}" }
+                Metric { label: "Net Position", tone: balance_tone, "{formatted_total}" }
+            }
+
+            section {
+                Heading { class: "mb-4", "Account balances" }
+
+                if balances.is_empty() {
+                    EmptyState {
+                        title: "No accounts yet",
+                        description: "Create your first account to start seeing balances here.",
+                        ButtonLink {
+                            to: crate::Route::Accounts {},
+                            "Create an account"
                         }
                     }
-                }
-
-                div { class: "metric-grid",
-                    article { class: "metric-card",
-                        p { class: "metric-label", "Active Accounts" }
-                        p { class: "metric-value", "{active_accounts}" }
-                    }
-                    article { class: "metric-card",
-                        p { class: "metric-label", "Positive Balances" }
-                        p { class: "metric-value", "{positive_accounts}" }
-                    }
-                    article { class: "metric-card",
-                        p { class: "metric-label", "Net Position" }
-                        p { class: "{balance_tone}", "{formatted_total}" }
-                    }
-                }
-
-                section {
-                    div { class: "section-header",
-                        div {
-                            h2 { class: "section-title", "Account balances" }
-                        }
-                    }
-
-                    if balances.is_empty() {
-                        div { class: "empty-state",
-                            div { class: "empty-icon", "+" }
-                            h3 { class: "section-title", "No accounts yet" }
-                            p { class: "supporting-text",
-                                "Create your first account to start seeing balances here."
-                            }
-                            Link {
-                                to: crate::Route::Accounts {},
-                                class: "btn btn-primary",
-                                "Create an account"
+                } else {
+                    Table {
+                        thead {
+                            tr {
+                                Column { "Code" }
+                                Column { "Account" }
+                                Column { right: true, "Balance" }
                             }
                         }
-                    } else {
-                        table { class: "glass-card data-table stack-rows",
-                            thead {
-                                tr {
-                                    th { "Code" }
-                                    th { "Account" }
-                                    th { class: "col-right", "Balance" }
-                                }
-                            }
-                            tbody {
-                                for balance in balances {
-                                    tr {
-                                        td { class: "mono muted m-lead",
-                                            {balance.account_code.as_deref().unwrap_or("-")}
+                        tbody {
+                            for balance in balances {
+                                Row {
+                                    Cell { kind: table::Kind::Code,
+                                        {balance.account_code.as_deref().unwrap_or("-")}
+                                    }
+                                    Cell { kind: table::Kind::Name,
+                                        div { class: "flex flex-col gap-0.5 tablet:gap-2",
+                                            span { class: "font-medium text-t1 wrap-anywhere", "{balance.account_name}" }
                                         }
-                                        td { class: "m-title",
-                                            div { class: "stack-sm",
-                                                span { class: "label-strong", "{balance.account_name}" }
-                                            }
-                                        }
-                                        td { class: "col-right mono m-value",
-                                            span { class: if balance.balance.amount >= 0 { "text-positive" } else { "text-negative" },
-                                                "{balance.balance}"
-                                            }
+                                    }
+                                    Cell { kind: table::Kind::Amount,
+                                        span { class: if balance.balance.amount >= 0 { "text-pos" } else { "text-neg" },
+                                            "{balance.balance}"
                                         }
                                     }
                                 }

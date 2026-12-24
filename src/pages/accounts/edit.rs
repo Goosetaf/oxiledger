@@ -1,3 +1,4 @@
+use crate::components::ui::{Notice, Page, Tone};
 use crate::{
     components::accounts::form::AccountForm,
     models::account::{Account, CreateAccountRequest},
@@ -62,19 +63,15 @@ pub fn EditAccount(id: Uuid) -> Element {
         Some(Ok(account)) => account,
         Some(Err(err)) => {
             return rsx! {
-                div { class: "app-container",
-                    div { class: "page-stack",
-                        div { class: "message message-error", "{err}" }
-                    }
+                Page {
+                    Notice { tone: Tone::Error, "{err}" }
                 }
             };
         }
         None => {
             return rsx! {
-                div { class: "app-container",
-                    div { class: "page-stack",
-                        div { class: "message message-info", "Loading account..." }
-                    }
+                Page {
+                    Notice { "Loading account..." }
                 }
             };
         }

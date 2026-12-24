@@ -14,7 +14,7 @@ mod server;
 #[cfg(feature = "server")]
 mod storage;
 
-use layouts::{app::AppFrame, signed_in::SignedInLayout};
+use layouts::{app::AppFrame, auth::AuthLayout, signed_in::SignedInLayout};
 use pages::{
     accounts::{edit::EditAccount, list::Accounts, new::NewAccount},
     auth::{
@@ -35,28 +35,27 @@ use pages::{
 };
 
 const FAVICON: Asset = asset!("/assets/favicon.ico");
-const MAIN_CSS: Asset = asset!("/assets/styling/main.css");
+const STYLING: Asset = asset!("/assets/styling", AssetOptions::folder());
 
-/// All application routes. Auth routes are full-page; authenticated routes use the SignedInLayout layout.
 #[derive(Debug, Clone, Routable, PartialEq)]
 #[rustfmt::skip]
 enum Route {
     #[layout(AppFrame)]
-        // Auth routes — no layout
-        #[route("/login")]
-        Login {},
-        #[route("/register")]
-        Register {},
-        #[route("/setup")]
-        Setup {},
-        // OIDC routes — OidcLogin lists configured providers.
-        // /auth/oidc/:id/start and /auth/oidc/callback are native axum handlers
-        // registered in server_main; they redirect the browser and never reach here.
-        #[route("/auth/oidc/login")]
-        OidcLogin {},
-        #[route("/auth/oidc/callback")]
-        OidcCallback {},
-        // Authenticated routes — wrapped in SignedInLayout layout
+        #[layout(AuthLayout)]
+            #[route("/login")]
+            Login {},
+            #[route("/register")]
+            Register {},
+            #[route("/setup")]
+            Setup {},
+            // OIDC routes — OidcLogin lists configured providers.
+            // /auth/oidc/:id/start and /auth/oidc/callback are native axum handlers
+            // registered in server_main; they redirect the browser and never reach here.
+            #[route("/auth/oidc/login")]
+            OidcLogin {},
+            #[route("/auth/oidc/callback")]
+            OidcCallback {},
+        #[end_layout]
         #[layout(SignedInLayout)]
             #[route("/")]
             Dashboard {},
@@ -125,14 +124,14 @@ impl Route {
 fn App() -> Element {
     rsx! {
         document::Link { rel: "icon", href: FAVICON }
-        document::Link { rel: "stylesheet", href: MAIN_CSS }
+        document::Link { rel: "stylesheet", href: "{STYLING}/main.css" }
         // Lets the bottom bar keep clear of the iPhone home indicator
         document::Meta {
             name: "viewport",
             content: "width=device-width, initial-scale=1, viewport-fit=cover",
         }
         // Colours the phone browser's toolbar to match the app
-        document::Meta { name: "theme-color", content: "#090b0e" }
+        document::Meta { name: "theme-color", content: "#1A1125" }
         Router::<Route> {}
     }
 }

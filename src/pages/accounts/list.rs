@@ -1,4 +1,7 @@
-use crate::components::ui::Button;
+use crate::components::ui::{
+    button, table, Button, ButtonLink, Cell, Chip, Column, EmptyState, Metric, Metrics, Notice,
+    Page, PageHeader, Row, Table, Tone,
+};
 use dioxus::prelude::*;
 use uuid::Uuid;
 
@@ -94,120 +97,107 @@ pub fn Accounts() -> Element {
     let inactive_accounts = total_accounts.saturating_sub(active_accounts);
 
     rsx! {
-        div { class: "app-container",
-            div { class: "page-stack",
-                div { class: "section-header",
-                    div {
-                        h1 { class: "section-title", "Accounts" }
-                        p { class: "section-subtitle hide-on-mobile",
-                            "Manage your ledger accounts and their statuses."
+        Page {
+            PageHeader {
+                title: "Accounts",
+                subtitle: "Manage your ledger accounts and their statuses.",
+                hide_subtitle_on_mobile: true,
+                ButtonLink {
+                    to: crate::Route::NewAccount {},
+                    "New account"
+                }
+            }
+
+            Metrics { class: "max-tablet:hidden",
+                Metric { label: "Total accounts", "{total_accounts}" }
+                Metric { label: "Active accounts", "{active_accounts}" }
+                Metric { label: "Inactive accounts", "{inactive_accounts}" }
+            }
+
+            if let Some(err) = action_error() {
+                Notice { tone: Tone::Error, "{err}" }
+            }
+
+            if accounts.is_empty() {
+                EmptyState {
+                    title: "No accounts created yet",
+                    description: "Create your first ledger account to start recording activity.",
+                }
+            } else {
+                Table {
+                    thead {
+                        tr {
+                            Column { "Code" }
+                            Column { "Name" }
+                            Column { "Type" }
+                            Column { "Normal" }
+                            Column { "Status" }
+                            Column { right: true, "Action" }
                         }
                     }
-                    Link {
-                        class: "btn btn-primary",
-                        to: crate::Route::NewAccount {},
-                        "New account"
-                    }
-                }
-
-                div { class: "metric-grid hide-on-mobile",
-                    article { class: "metric-card",
-                        p { class: "metric-label", "Total accounts" }
-                        p { class: "metric-value", "{total_accounts}" }
-                    }
-                    article { class: "metric-card",
-                        p { class: "metric-label", "Active accounts" }
-                        p { class: "metric-value", "{active_accounts}" }
-                    }
-                    article { class: "metric-card",
-                        p { class: "metric-label", "Inactive accounts" }
-                        p { class: "metric-value", "{inactive_accounts}" }
-                    }
-                }
-
-                if let Some(err) = action_error() {
-                    div { class: "message message-error", "{err}" }
-                }
-
-                if accounts.is_empty() {
-                    div { class: "empty-state",
-                        div { class: "empty-icon", "+" }
-                        h3 { class: "section-title", "No accounts created yet" }
-                        p { class: "supporting-text",
-                            "Create your first ledger account to start recording activity."
-                        }
-                    }
-                } else {
-                    table { class: "glass-card data-table stack-rows",
-                        thead {
-                            tr {
-                                th { "Code" }
-                                th { "Name" }
-                                th { "Type" }
-                                th { "Normal" }
-                                th { "Status" }
-                                th { class: "col-right", "Action" }
-                            }
-                        }
-                        tbody {
-                            for account in accounts {
-                                tr { class: "row-expandable",
-                                    td { class: "mono muted m-lead",
-                                        {account.code.as_deref().unwrap_or("-")}
-                                    }
-                                    td { class: "m-title",
-                                        div { class: "stack-sm",
-                                            label {
-                                                class: "label-strong row-toggle-label",
-                                                r#for: format!("account-{}-toggle", account.id),
-                                                "{account.name}"
-                                            }
-                                            if let Some(description) = account.description.clone() {
-                                                span { class: "tiny-text", "{description}" }
-                                            }
+                    tbody {
+                        for account in accounts {
+                            Row { expansion: table::Expansion::Actions,
+                                Cell { kind: table::Kind::Code,
+                                    {account.code.as_deref().unwrap_or("-")}
+                                }
+                                Cell { kind: table::Kind::Name,
+                                    div { class: "flex flex-col gap-0.5 tablet:gap-2",
+                                        label {
+                                            class: "font-medium wrap-anywhere max-tablet:after:absolute max-tablet:after:inset-0 max-tablet:cursor-pointer",
+                                            r#for: format!("account-{}-toggle", account.id),
+                                            "{account.name}"
+                                        }
+                                        if let Some(description) = account.description.clone() {
+                                            span { class: "text-sm text-t3", "{description}" }
                                         }
                                     }
-                                    td { class: "muted m-meta", "{account.account_type}" }
-                                    td { class: "muted m-hide", "{account.normal_balance}" }
-                                    td { class: "m-value",
-                                        span { class: if account.is_active { "chip chip-positive" } else { "chip chip-warning" },
+                                }
+                                Cell { kind: table::Kind::Meta, class: "tablet:text-t2 max-tablet:ml-13.5", "{account.account_type}" }
+                                Cell { class: "text-t2 max-tablet:hidden", "{account.normal_balance}" }
+                                Cell { kind: table::Kind::Value, expandable: true,
+                                    Chip {
+                                        tone: if account.is_active { Tone::Success } else { Tone::Warning },
+                                        if account.is_active {
+                                            "Active"
+                                        } else {
+                                            "Inactive"
+                                        }
+                                    }
+                                    input {
+                                        id: "account-{account.id}-toggle",
+                                        class: "sr-only tablet:hidden",
+                                        aria_label: "Show actions for {account.name}",
+                                        r#type: "checkbox",
+                                        r#autocomplete: "off",
+                                    }
+                                }
+                                Cell { kind: table::Kind::Actions, class: "max-tablet:relative max-tablet:z-1 max-tablet:hidden max-tablet:group-has-checked:block",
+                                    div { class: "flex flex-wrap items-center gap-2 tablet:justify-end",
+                                        ButtonLink {
+                                            kind: button::Kind::Secondary,
+                                            size: button::Size::Small,
+                                            to: crate::Route::EditAccount {
+                                                id: account.id,
+                                            },
+                                            "Edit"
+                                        }
+                                        Button {
+                                            kind: button::Kind::Secondary,
+                                            size: button::Size::Small,
+                                            onclick: move |_| handle_toggle(account.id),
                                             if account.is_active {
-                                                "Active"
+                                                "Deactivate"
                                             } else {
-                                                "Inactive"
+                                                "Activate"
                                             }
                                         }
-                                        input {
-                                            id: format!("account-{}-toggle", account.id),
-                                            class: "row-toggle",
-                                            r#type: "checkbox",
-                                            r#autocomplete: "off",
-                                            hidden: true,
-                                        }
-                                    }
-                                    td { class: "col-right m-actions",
-                                        div { class: "actions-row justify-end",
-                                            Link {
-                                                class: "btn btn-secondary btn-sm",
-                                                to: crate::Route::EditAccount {
-                                                    id: account.id,
-                                                },
-                                                "Edit"
-                                            }
-                                            Button {
-                                                class: "btn btn-secondary btn-sm".to_string(),
-                                                onclick: move |_| handle_toggle(account.id),
-                                                if account.is_active {
-                                                    "Deactivate"
-                                                } else {
-                                                    "Activate"
-                                                }
-                                            }
-                                            Button {
-                                                class: "btn btn-danger btn-sm".to_string(),
-                                                onclick: move |_| handle_delete(account.id),
-                                                "Delete"
-                                            }
+                                        Button {
+                                            kind: button::Kind::Danger,
+                                            size: button::Size::Small,
+                                            class: "max-tablet:ml-auto",
+                                            onclick: move |_| handle_delete(account.id),
+                                            "Delete"
                                         }
                                     }
                                 }

@@ -1,5 +1,8 @@
 use crate::{
-    components::{currency::input::CurrencyInput, ui::Button},
+    components::{
+        currency::input::CurrencyInput,
+        ui::{button, Button, Card, Field, Heading, Notice, Page, PageHeader, Tone},
+    },
     models::currency::LedgerCurrencySettings,
     navigation::{Destination, NavPreferences, SHORTCUT_SLOTS},
     preferences::use_preferences,
@@ -55,68 +58,64 @@ pub fn Customize() -> Element {
     let shown = navigation.shown();
 
     rsx! {
-        div { class: "app-container",
-            div { class: "page-stack",
-                div { class: "section-header",
-                    h1 { class: "section-title", "Customize" }
+        Page {
+            PageHeader { title: "Customize" }
+
+            if let Some(err) = store.save_error() {
+                Notice { tone: Tone::Error, "Not saved, so the change was undone: {err}" }
+            }
+
+            LedgerCurrencyCard {}
+
+            Card {
+                div { class: "flex items-center justify-between gap-3",
+                    Heading { "Navigation" }
+                    Button {
+                        kind: button::Kind::Secondary,
+                        size: button::Size::Small,
+                        aria_label: "Reset navigation",
+                        disabled: navigation == NavPreferences::default(),
+                        onclick: move |_| {
+                            let mut next = store.get();
+                            next.navigation = NavPreferences::default();
+                            store.set(next);
+                        },
+                        "Reset"
+                    }
                 }
 
-                if let Some(err) = store.save_error() {
-                    div { class: "message message-error", "Not saved, so the change was undone: {err}" }
-                }
-
-                LedgerCurrencyCard {}
-
-                section { class: "section-card",
-                    div { class: "pref-header",
-                        h2 { class: "section-title", "Navigation" }
-                        button {
-                            class: "btn btn-secondary btn-sm",
-                            r#type: "button",
-                            "aria-label": "Reset navigation",
-                            disabled: navigation == NavPreferences::default(),
-                            onclick: move |_| {
-                                let mut next = store.get();
-                                next.navigation = NavPreferences::default();
-                                store.set(next);
-                            },
-                            "Reset"
+                div { class: "flex flex-col gap-2",
+                    h3 { class: "text-sm font-medium text-t2", "Phone tab bar" }
+                    div { class: "grid grid-cols-3 divide-x divide-line rounded-md border border-line bg-s2",
+                        for slot in 0..SHORTCUT_SLOTS {
+                            ShortcutSlot { key: "{slot}", slot }
                         }
                     }
+                }
 
-                    div { class: "pref-group",
-                        h3 { class: "field-label", "Phone tab bar" }
-                        div { class: "slot-bar",
-                            for slot in 0..SHORTCUT_SLOTS {
-                                ShortcutSlot { key: "{slot}", slot }
+                div { class: "flex flex-col gap-2",
+                    h3 { class: "text-sm font-medium text-t2", "Menu" }
+                    ol { class: "rounded-md border border-line divide-y divide-line",
+                        for destination in shown.iter().copied() {
+                            DestinationRow {
+                                key: "{destination:?}",
+                                destination,
+                                first: shown.first() == Some(&destination),
+                                last: shown.last() == Some(&destination),
                             }
                         }
                     }
+                }
 
-                    div { class: "pref-group",
-                        h3 { class: "field-label", "Menu" }
-                        ol { class: "pref-list",
-                            for destination in shown.iter().copied() {
+                if !navigation.hidden().is_empty() {
+                    div { class: "flex flex-col gap-2",
+                        h3 { class: "text-sm font-medium text-t2", "Hidden" }
+                        ul { class: "rounded-md border border-line divide-y divide-line",
+                            for destination in navigation.hidden().iter().copied() {
                                 DestinationRow {
                                     key: "{destination:?}",
                                     destination,
-                                    first: shown.first() == Some(&destination),
-                                    last: shown.last() == Some(&destination),
-                                }
-                            }
-                        }
-                    }
-
-                    if !navigation.hidden().is_empty() {
-                        div { class: "pref-group",
-                            h3 { class: "field-label", "Hidden" }
-                            ul { class: "pref-list",
-                                for destination in navigation.hidden().iter().copied() {
-                                    DestinationRow {
-                                        key: "{destination:?}",
-                                        destination,
-                                        hidden: true,
-                                    }
+                                    hidden: true,
                                 }
                             }
                         }
@@ -180,57 +179,46 @@ fn LedgerCurrencyCard() -> Element {
     };
 
     rsx! {
-        section { class: "section-card",
-            div { class: "pref-header",
-                h2 { class: "section-title", "Ledger currency" }
-            }
-
+        Card { title: "Ledger currency",
             if let Some(err) = load_error {
-                div { class: "message message-error", "Failed to load ledger currency: {err}" }
+                Notice { tone: Tone::Error, "Failed to load ledger currency: {err}" }
             } else if !initialized() {
-                div { class: "message message-info", "Loading ledger currency..." }
+                Notice { tone: Tone::Info, "Loading ledger currency..." }
             } else {
                 if let Some(err) = error_msg() {
-                    div { class: "message message-error", "{err}" }
+                    Notice { tone: Tone::Error, "{err}" }
                 }
                 if saved_msg() {
-                    div { class: "message message-success", "Ledger currency updated to {saved_currency()}." }
+                    Notice { tone: Tone::Success, "Ledger currency updated to {saved_currency()}." }
                 }
 
-                form { class: "pref-group", onsubmit: on_submit,
-                    div { class: "field-block",
-                        label {
-                            class: "field-label",
-                            r#for: "ledger-currency",
-                            "Currency"
-                        }
+                form { class: "flex flex-col items-start gap-3", onsubmit: on_submit,
+                    Field { label: "Currency", r#for: "ledger-currency",
                         CurrencyInput {
                             id: "ledger-currency",
                             value: currency,
                             disabled: locked() || saving(),
                         }
                         if locked() {
-                            span { class: "field-note",
+                            span { class: "text-sm text-t3",
                                 "Locked because this ledger already has transactions."
                             }
                         } else {
-                            span { class: "field-note",
+                            span { class: "text-sm text-t3",
                                 "Used for all journal entries in this ledger. Can be changed until your first transaction is posted."
                             }
                         }
                     }
 
                     if !locked() {
-                        div { style: "margin-top: 0.75rem;",
-                            Button {
-                                class: "btn btn-primary btn-sm".to_string(),
-                                r#type: "submit".to_string(),
-                                disabled: saving() || unchanged,
-                                if saving() {
-                                    "Saving..."
-                                } else {
-                                    "Save currency"
-                                }
+                        Button {
+                            size: button::Size::Small,
+                            r#type: "submit",
+                            disabled: saving() || unchanged,
+                            if saving() {
+                                "Saving..."
+                            } else {
+                                "Save currency"
                             }
                         }
                     }
@@ -249,15 +237,16 @@ fn ShortcutSlot(slot: usize) -> Element {
     let reachable = slot <= navigation.shortcuts().len();
 
     rsx! {
-        label { class: if chosen.is_some() { "slot" } else { "slot is-empty" },
+        label { class: "relative flex min-h-16 flex-col items-center justify-center gap-1 px-1 py-2 text-xs font-medium has-disabled:opacity-35 has-focus-visible:outline-2 has-focus-visible:outline-sun has-focus-visible:-outline-offset-2 after:absolute after:top-2 after:right-2 after:size-1.5 after:rotate-45 after:border-r-2 after:border-b-2 after:border-t3 has-disabled:after:hidden",
+            class: if chosen.is_some() { "text-sun" } else { "text-t3" },
             if let Some(destination) = chosen {
                 {(destination.info().icon)()}
-                span { class: "slot-label", "{destination.info().short_label}" }
+                span { class: "max-w-full truncate text-t1", "{destination.info().short_label}" }
             } else if reachable {
-                Icon { class: "icon", icon: LdPlus }
+                Icon { class: "size-5 shrink-0", icon: LdPlus }
             }
             select {
-                class: "slot-select",
+                class: "absolute inset-0 size-full text-base opacity-0 cursor-pointer disabled:cursor-default",
                 "aria-label": "Tab bar slot {slot + 1}",
                 disabled: !reachable,
                 onchange: move |event| {
@@ -296,6 +285,9 @@ fn DestinationRow(
     #[props(default)] last: bool,
 ) -> Element {
     let store = use_preferences();
+    const ROW_BUTTON: &str = "grid size-10 place-items-center first:rounded-l-md last:rounded-r-md text-t3 cursor-pointer \
+        enabled:hover:bg-s3 enabled:hover:text-t1 focus-visible:bg-s3 disabled:opacity-55 \
+        disabled:cursor-default tablet:size-9";
     let info = destination.info();
 
     let edit = move |change: fn(&mut NavPreferences, Destination)| {
@@ -305,41 +297,42 @@ fn DestinationRow(
     };
 
     rsx! {
-        li { class: if hidden { "pref-row is-hidden" } else { "pref-row" },
+        li { class: "flex min-h-13 items-center gap-3 p-2 pl-3 max-narrow:flex-wrap",
+            class: if hidden { "*:not-last:opacity-45" },
             {(info.icon)()}
-            span { class: "pref-label", "{info.label}" }
-            div { class: "pref-actions",
+            span { class: "min-w-0 flex-auto wrap-anywhere", "{info.label}" }
+            div { class: "flex flex-none justify-end divide-x divide-line rounded-md border border-line bg-s2 max-narrow:basis-full",
                 if hidden {
                     button {
-                        class: "btn btn-icon",
+                        class: ROW_BUTTON,
                         r#type: "button",
                         "aria-label": "Show {info.label}",
                         onclick: move |_| edit(NavPreferences::show),
-                        Icon { class: "icon", icon: LdEyeOff }
+                        Icon { class: "size-5 shrink-0", icon: LdEyeOff }
                     }
                 } else {
                     button {
-                        class: "btn btn-icon",
+                        class: ROW_BUTTON,
                         r#type: "button",
                         "aria-label": "Move {info.label} up",
                         disabled: first,
                         onclick: move |_| edit(NavPreferences::move_earlier),
-                        Icon { class: "icon", icon: LdChevronUp }
+                        Icon { class: "size-5 shrink-0", icon: LdChevronUp }
                     }
                     button {
-                        class: "btn btn-icon",
+                        class: ROW_BUTTON,
                         r#type: "button",
                         "aria-label": "Move {info.label} down",
                         disabled: last,
                         onclick: move |_| edit(NavPreferences::move_later),
-                        Icon { class: "icon", icon: LdChevronDown }
+                        Icon { class: "size-5 shrink-0", icon: LdChevronDown }
                     }
                     button {
-                        class: "btn btn-icon",
+                        class: ROW_BUTTON,
                         r#type: "button",
                         "aria-label": "Hide {info.label}",
                         onclick: move |_| edit(NavPreferences::hide),
-                        Icon { class: "icon", icon: LdEye }
+                        Icon { class: "size-5 shrink-0", icon: LdEye }
                     }
                 }
             }

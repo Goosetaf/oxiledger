@@ -1,19 +1,12 @@
+use super::Heading;
 use dioxus::prelude::*;
 
-/// Reusable Card component (light glass + padding + optional title)
 #[component]
-pub fn Card(title: Option<String>, class: Option<String>, children: Element) -> Element {
-    let classes = class
-        .clone()
-        .map(|c| format!("card {}", c))
-        .unwrap_or_else(|| "card".to_string());
-
+pub fn Card(title: Option<String>, #[props(default)] class: String, children: Element) -> Element {
     rsx! {
-        div { class: "{classes}",
-            if let Some(title) = title.as_deref() {
-                div { class: "section-header",
-                    h2 { class: "card-title", "{title}" }
-                }
+        section { class: "flex min-w-0 flex-col gap-4 rounded-card bg-s1 px-4 py-5 tablet:p-6 {class}",
+            if let Some(title) = title {
+                Heading { class: "mb-4", "{title}" }
             }
             {children}
         }

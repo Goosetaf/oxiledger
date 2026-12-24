@@ -1,7 +1,8 @@
-use crate::{
-    components::currency::input::CurrencyDatalist,
-    models::{account::Account, bank_sync::BankAccountRecord},
+use crate::components::{
+    currency::input::CurrencyInput,
+    ui::{button, Button, ButtonLink, Card, Field, Input, Notice, Page, PageHeader, Select, Tone},
 };
+use crate::{models::account::Account, models::bank_sync::BankAccountRecord};
 use dioxus::prelude::*;
 use uuid::Uuid;
 
@@ -88,19 +89,15 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
         Some(Ok(account)) => account,
         Some(Err(err)) => {
             return rsx! {
-                div { class: "app-container",
-                    div { class: "page-stack",
-                        div { class: "message message-error", "{err}" }
-                    }
+                Page {
+                    Notice { tone: Tone::Error, "{err}" }
                 }
             };
         }
         None => {
             return rsx! {
-                div { class: "app-container",
-                    div { class: "page-stack",
-                        div { class: "message message-info", "Loading bank account..." }
-                    }
+                Page {
+                    Notice { "Loading bank account..." }
                 }
             };
         }
@@ -109,7 +106,7 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
     let internal_accounts: Vec<Account> = internal_accounts_resource.read().clone();
     let mut name = use_signal(|| account.name.clone().unwrap_or_default());
     let mut iban = use_signal(|| account.iban.clone().unwrap_or_default());
-    let mut currency = use_signal(|| account.currency.clone());
+    let currency = use_signal(|| account.currency.clone());
     let mut internal_account_id = use_signal(|| {
         account
             .internal_account_id
@@ -174,122 +171,80 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
     };
 
     rsx! {
-        div { class: "app-container",
-            div { class: "page-stack",
-                div { class: "section-header",
-                    div {
-                        h1 { class: "section-title", "Edit bank account" }
-                        p { class: "section-subtitle",
-                            "Update the imported bank account details and linked ledger account."
-                        }
-                    }
+        Page {
+            PageHeader {
+                title: "Edit bank account",
+                subtitle: "Update the imported bank account details and linked ledger account.",
+            }
+
+            Card {
+                if let Some(err) = form_error() {
+                    Notice { tone: Tone::Error, "{err}" }
                 }
 
-                section { class: "section-card",
-                    if let Some(err) = form_error() {
-                        div { class: "message message-error", "{err}" }
-                    }
-
-                    form { class: "stack-lg", onsubmit: handle_submit,
-                        div { class: "form-grid two-up",
-                            div { class: "field-block",
-                                label {
-                                    class: "field-label",
-                                    r#for: "bank-account-name",
-                                    "Name"
-                                }
-                                input {
-                                    id: "bank-account-name",
-                                    class: "input",
-                                    r#type: "text",
-                                    value: name,
-                                    oninput: move |e| name.set(e.value()),
-                                    required: true,
-                                }
-                            }
-
-                            div { class: "field-block",
-                                label {
-                                    class: "field-label",
-                                    r#for: "bank-account-currency",
-                                    "Currency"
-                                }
-                                input {
-                                    id: "bank-account-currency",
-                                    class: "input",
-                                    r#type: "text",
-                                    list: "bank-account-currency-options",
-                                    maxlength: 3,
-                                    value: currency,
-                                    oninput: move |e| currency.set(e.value().to_uppercase()),
-                                    required: true,
-                                }
-                                CurrencyDatalist { id: "bank-account-currency-options" }
+                form { class: "flex flex-col gap-4", onsubmit: handle_submit,
+                    div { class: "grid gap-4 tablet:grid-cols-2",
+                        Field { label: "Name", r#for: "bank-account-name",
+                            Input {
+                                id: "bank-account-name",
+                                value: name,
+                                oninput: move |value| name.set(value),
+                                required: true,
                             }
                         }
 
-                        div { class: "form-grid two-up",
-                            div { class: "field-block",
-                                label {
-                                    class: "field-label",
-                                    r#for: "bank-account-iban",
-                                    "IBAN"
-                                }
-                                input {
-                                    id: "bank-account-iban",
-                                    class: "input",
-                                    r#type: "text",
-                                    value: iban,
-                                    oninput: move |e| iban.set(e.value()),
-                                }
-                            }
+                        Field { label: "Currency", r#for: "bank-account-currency",
+                            CurrencyInput { id: "bank-account-currency", value: currency }
+                        }
+                    }
 
-                            div { class: "field-block",
-                                label {
-                                    class: "field-label",
-                                    r#for: "bank-account-linked-account",
-                                    "Linked ledger account"
+                    div { class: "grid gap-4 tablet:grid-cols-2",
+                        Field { label: "IBAN", r#for: "bank-account-iban",
+                            Input {
+                                id: "bank-account-iban",
+                                value: iban,
+                                oninput: move |value| iban.set(value),
+                            }
+                        }
+
+                        Field { label: "Linked ledger account", r#for: "bank-account-linked-account",
+                            Select {
+                                id: "bank-account-linked-account",
+                                value: internal_account_id,
+                                onchange: move |value| internal_account_id.set(value),
+                                option {
+                                    value: "",
+                                    selected: internal_account_id().is_empty(),
+                                    "No linked account"
                                 }
-                                select {
-                                    id: "bank-account-linked-account",
-                                    class: "select",
-                                    value: internal_account_id,
-                                    onchange: move |e| internal_account_id.set(e.value()),
+                                for account in internal_accounts.iter() {
                                     option {
-                                        value: "",
-                                        selected: internal_account_id().is_empty(),
-                                        "No linked account"
-                                    }
-                                    for account in internal_accounts.iter() {
-                                        option {
-                                            value: "{account.id}",
-                                            selected: internal_account_id() == account.id.to_string(),
-                                            {
-                                                match account.code.as_deref() {
-                                                    Some(code) => format!("{} - {}", code, account.name),
-                                                    None => account.name.clone(),
-                                                }
+                                        value: "{account.id}",
+                                        selected: internal_account_id() == account.id.to_string(),
+                                        {
+                                            match account.code.as_deref() {
+                                                Some(code) => format!("{} - {}", code, account.name),
+                                                None => account.name.clone(),
                                             }
                                         }
                                     }
                                 }
                             }
                         }
+                    }
 
-                        div { class: "actions-row justify-end",
-                            Link {
-                                class: "btn btn-secondary",
-                                to: crate::Route::BankAccountDetail {
-                                    id,
-                                },
-                                "Cancel"
-                            }
-                            button {
-                                class: "btn btn-primary",
-                                r#type: "submit",
-                                disabled: submitting(),
-                                "{button_label}"
-                            }
+                    div { class: "flex flex-wrap items-center justify-end gap-3",
+                        ButtonLink {
+                            kind: button::Kind::Secondary,
+                            to: crate::Route::BankAccountDetail {
+                                id,
+                            },
+                            "Cancel"
+                        }
+                        Button {
+                            r#type: "submit",
+                            disabled: submitting(),
+                            "{button_label}"
                         }
                     }
                 }

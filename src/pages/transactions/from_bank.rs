@@ -1,4 +1,4 @@
-use crate::components::ui::Button;
+use crate::components::ui::{button, Button, Notice, Page, Tone};
 use crate::{
     components::transactions::form::{EntryRow, TransactionForm},
     models::transaction::CreateTransactionRequest,
@@ -31,19 +31,15 @@ pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
         Some(Ok(p)) => p,
         Some(Err(err)) => {
             return rsx! {
-                div { class: "app-container",
-                    div { class: "page-stack",
-                        div { class: "message message-error", "Failed to load bank transaction: {err}" }
-                    }
+                Page {
+                    Notice { tone: Tone::Error, "Failed to load bank transaction: {err}" }
                 }
             };
         }
         None => {
             return rsx! {
-                div { class: "app-container",
-                    div { class: "page-stack",
-                        div { class: "message message-info", "Loading bank transaction..." }
-                    }
+                Page {
+                    Notice { "Loading bank transaction..." }
                 }
             };
         }
@@ -51,11 +47,9 @@ pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
 
     if prefill.amount.currency != ledger_currency {
         return rsx! {
-            div { class: "app-container",
-                div { class: "page-stack",
-                    div { class: "message message-error",
-                        "This bank transaction is in {prefill.amount.currency}, which does not match your ledger currency ({ledger_currency})."
-                    }
+            Page {
+                Notice { tone: Tone::Error,
+                    "This bank transaction is in {prefill.amount.currency}, which does not match your ledger currency ({ledger_currency})."
                 }
             }
         };
@@ -129,51 +123,54 @@ pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
     };
 
     rsx! {
-        div { class: "page-stack",
+        div { class: "flex flex-col gap-6",
             for suggestion in transfer_suggestions {
-                div { class: "app-container message message-info",
-                    div { class: "actions-row",
-                        div { class: "stack-sm",
-                            strong { "Possible internal transfer" }
-                            span { class: "supporting-text",
-                                "Match {suggestion.internal_account_name.as_deref().unwrap_or(\"Unknown account\")} {suggestion.amount} on {suggestion.date}"
-                            }
-                        }
-                        Button {
-                            class: "btn btn-secondary btn-sm".to_string(),
-                            onclick: {
-                                let source_account_name = source_account_name.clone();
-                                let suggestion = suggestion.clone();
-                                move |_| {
-                                    let prefilled = EntryRow::from_bank_prefill(&suggestion);
-                                    let mut rows = entry_rows.write();
-                                    if let Some(blank_row) = rows
-                                        .iter_mut()
-                                        .find(|row| {
-                                            !row.is_locked() && row.account_id_str.is_empty()
-                                                && row.memo.trim().is_empty()
-                                                && row.debit_amount_str.trim().is_empty()
-                                                && row.credit_amount_str.trim().is_empty()
-                                                && !row.has_original_input()
-                                        })
-                                    {
-                                        *blank_row = prefilled;
-                                    } else {
-                                        rows.push(prefilled);
-                                    }
-                                    txn_desc
-                                        .set(
-                                            transfer_description(
-                                                &source_account_name,
-                                                suggestion
-                                                    .internal_account_name
-                                                    .as_deref()
-                                                    .unwrap_or("Unknown account"),
-                                            ),
-                                        );
+                Page {
+                    Notice {
+                        div { class: "flex flex-wrap items-center gap-3",
+                            div { class: "flex flex-col gap-2",
+                                strong { "Possible internal transfer" }
+                                span { class: "text-t2",
+                                    "Match {suggestion.internal_account_name.as_deref().unwrap_or(\"Unknown account\")} {suggestion.amount} on {suggestion.date}"
                                 }
-                            },
-                            "Match as transfer"
+                            }
+                            Button {
+                                kind: button::Kind::Secondary,
+                                size: button::Size::Small,
+                                onclick: {
+                                    let source_account_name = source_account_name.clone();
+                                    let suggestion = suggestion.clone();
+                                    move |_| {
+                                        let prefilled = EntryRow::from_bank_prefill(&suggestion);
+                                        let mut rows = entry_rows.write();
+                                        if let Some(blank_row) = rows
+                                            .iter_mut()
+                                            .find(|row| {
+                                                !row.is_locked() && row.account_id_str.is_empty()
+                                                    && row.memo.trim().is_empty()
+                                                    && row.debit_amount_str.trim().is_empty()
+                                                    && row.credit_amount_str.trim().is_empty()
+                                                    && !row.has_original_input()
+                                            })
+                                        {
+                                            *blank_row = prefilled;
+                                        } else {
+                                            rows.push(prefilled);
+                                        }
+                                        txn_desc
+                                            .set(
+                                                transfer_description(
+                                                    &source_account_name,
+                                                    suggestion
+                                                        .internal_account_name
+                                                        .as_deref()
+                                                        .unwrap_or("Unknown account"),
+                                                ),
+                                            );
+                                    }
+                                },
+                                "Match as transfer"
+                            }
                         }
                     }
                 }

@@ -1,3 +1,6 @@
+use crate::components::ui::{
+    button, Button, ButtonLink, Card, Chip, Field, Notice, Page, PageHeader, Select, Tone,
+};
 use crate::models::bank_sync::ProviderBankAccountInfo;
 use dioxus::prelude::*;
 use uuid::Uuid;
@@ -216,8 +219,8 @@ pub fn BankAccountMap(connection_id: Uuid) -> Element {
         Some(Ok(list)) => list,
         Some(Err(err)) => {
             return rsx! {
-                div { class: "app-container",
-                    div { class: "message message-error", "Failed to load provider accounts: {err}" }
+                Page {
+                    Notice { tone: Tone::Error, "Failed to load provider accounts: {err}" }
                 }
             };
         }
@@ -228,8 +231,8 @@ pub fn BankAccountMap(connection_id: Uuid) -> Element {
         Some(Ok(value)) => value,
         Some(Err(err)) => {
             return rsx! {
-                div { class: "app-container",
-                    div { class: "message message-error", "Failed to load connection context: {err}" }
+                Page {
+                    Notice { tone: Tone::Error, "Failed to load connection context: {err}" }
                 }
             };
         }
@@ -352,124 +355,113 @@ pub fn BankAccountMap(connection_id: Uuid) -> Element {
     };
 
     rsx! {
-        div { class: "app-container",
-            div { class: "page-stack",
-                div { class: "section-header",
-                    div {
-                        h1 { class: "section-title", "Map bank accounts" }
-                        p { class: "section-subtitle",
-                            if source_bank_account_id.is_some() {
-                                "Choose which provider account should be linked to your manual bank account."
-                            } else {
-                                "Assign each bank account to a ledger account."
+        Page {
+            PageHeader {
+                title: "Map bank accounts",
+                subtitle: if source_bank_account_id.is_some() {
+                    "Choose which provider account should be linked to your manual bank account."
+                } else {
+                    "Assign each bank account to a ledger account."
+                },
+            }
+
+            if let Some(err) = mapping_error() {
+                Notice { tone: Tone::Error, "{err}" }
+            }
+
+            if has_linked {
+                Notice { tone: Tone::Warning,
+                    "Some bank accounts are already linked to another account and will be skipped when saving."
+                }
+            }
+
+            if provider_accounts.is_empty() {
+                Notice {
+                    "No accounts were returned by the bank. Please try reconnecting."
+                }
+            } else {
+                Card {
+                    for (i , account) in provider_accounts.iter().enumerate() {
+                        div { class: "min-w-0 rounded-card bg-s1",
+                            div {
+                                class: "grid gap-4 p-4",
+                                class: if source_bank_account_id.is_none() { "tablet:grid-cols-2" },
+                                div { class: "min-w-0",
+                                    div { class: "flex items-center gap-2",
+                                        div { class: "flex flex-col gap-2",
+                                            span { class: "font-medium text-t1 wrap-anywhere",
+                                                if source_bank_account_id.is_some() {
+                                                    input {
+                                                        r#type: "radio",
+                                                        name: "provider-account",
+                                                        value: "{account.uid}",
+                                                        checked: selected_uid() == Some(account.uid.clone()),
+                                                        oninput: move |event| selected_uid.set(Some(event.value())),
+                                                    }
+                                                }
+                                                {account.name.as_deref().unwrap_or("Unnamed")}
+                                                if account.already_linked {
+                                                    Chip { tone: Tone::Warning,
+                                                        "Already linked"
+                                                    }
+                                                }
+                                            }
+                                            if let Some(iban) = account.iban.as_deref() {
+                                                span { class: "text-sm text-t3 font-figures font-semibold tabular-nums wrap-anywhere",
+                                                    "{iban}"
+                                                }
+                                            }
+                                            span { class: "text-sm text-t3",
+                                                "{account.currency}"
+                                            }
+                                        }
+                                    }
+                                }
+                                if source_bank_account_id.is_none() {
+                                    Field { label: "Ledger account", r#for: "ledger-account-{i}",
+                                        Select {
+                                            id: "ledger-account-{i}",
+                                            onchange: move |value| {
+                                                selections.write()[i].4 = value;
+                                            },
+                                            option {
+                                                value: "",
+                                                disabled: true,
+                                                selected: selections()[i].4.is_empty(),
+                                                "Select a ledger account"
+                                            }
+                                            for acc in internal_accounts.iter() {
+                                                option {
+                                                    value: "{acc.id}",
+                                                    selected: selections()[i].4 == acc.id.to_string(),
+                                                    {
+                                                        match acc.code.as_deref() {
+                                                            Some(code) => format!("{} - {}", code, acc.name),
+                                                            None => acc.name.clone(),
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
-                }
 
-                if let Some(err) = mapping_error() {
-                    div { class: "message message-error", "{err}" }
-                }
-
-                if has_linked {
-                    div { class: "message message-warning",
-                        "Some bank accounts are already linked to another account and will be skipped when saving."
-                    }
-                }
-
-                if provider_accounts.is_empty() {
-                    div { class: "message message-info",
-                        "No accounts were returned by the bank. Please try reconnecting."
-                    }
-                } else {
-                    section { class: "editor-shell",
-                        div { class: "stack-lg",
-                            for (i , account) in provider_accounts.iter().enumerate() {
-                                div { class: "glass-card",
-                                    div {
-                                        class: if source_bank_account_id.is_some() { "form-grid" } else { "form-grid two-up" },
-                                        style: "padding: 1rem",
-                                        div { class: "field-block",
-                                            div { class: "flex-row gap-sm align-center",
-                                                div { class: "stack-sm",
-                                                    span { class: "label-strong",
-                                                        if source_bank_account_id.is_some() {
-                                                            input {
-                                                                r#type: "radio",
-                                                                name: "provider-account",
-                                                                value: "{account.uid}",
-                                                                checked: selected_uid() == Some(account.uid.clone()),
-                                                                oninput: move |e| selected_uid.set(Some(e.value())),
-                                                            }
-                                                        }
-                                                        {account.name.as_deref().unwrap_or("Unnamed")}
-                                                        if account.already_linked {
-                                                            span { class: "chip chip-warning",
-                                                                "Already linked"
-                                                            }
-                                                        }
-                                                    }
-                                                    if let Some(iban) = account.iban.as_deref() {
-                                                        span { class: "tiny-text mono muted",
-                                                            "{iban}"
-                                                        }
-                                                    }
-                                                    span { class: "tiny-text muted",
-                                                        "{account.currency}"
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        if source_bank_account_id.is_none() {
-                                            div { class: "field-block",
-                                                label { class: "field-label", "Ledger account" }
-                                                select {
-                                                    class: "select",
-                                                    onchange: move |e| {
-                                                        selections.write()[i].4 = e.value();
-                                                    },
-                                                    option {
-                                                        value: "",
-                                                        disabled: true,
-                                                        selected: selections()[i].4.is_empty(),
-                                                        "Select a ledger account"
-                                                    }
-                                                    for acc in internal_accounts.iter() {
-                                                        option {
-                                                            value: "{acc.id}",
-                                                            selected: selections()[i].4 == acc.id.to_string(),
-                                                            {
-                                                                match acc.code.as_deref() {
-                                                                    Some(code) => format!("{} - {}", code, acc.name),
-                                                                    None => acc.name.clone(),
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            div { class: "actions-row justify-end",
-                                Link {
-                                    class: "btn btn-secondary",
-                                    to: crate::Route::BankAccounts {},
-                                    "Cancel"
-                                }
-                                button {
-                                    class: "btn btn-primary",
-                                    r#type: "button",
-                                    disabled: mapping_done(),
-                                    onclick: handle_save,
-                                    if source_bank_account_id.is_some() {
-                                        "Link account"
-                                    } else {
-                                        "Save mapping"
-                                    }
-                                }
+                    div { class: "flex flex-wrap items-center justify-end gap-3",
+                        ButtonLink {
+                            kind: button::Kind::Secondary,
+                            to: crate::Route::BankAccounts {},
+                            "Cancel"
+                        }
+                        Button {
+                            disabled: mapping_done(),
+                            onclick: handle_save,
+                            if source_bank_account_id.is_some() {
+                                "Link account"
+                            } else {
+                                "Save mapping"
                             }
                         }
                     }

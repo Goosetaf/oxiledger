@@ -1,4 +1,8 @@
 use super::login::get_auth_options;
+use crate::components::{
+    auth::panel::AuthPanel,
+    ui::{button, ButtonLink, Heading, Notice},
+};
 use crate::models::user::AuthOptions;
 use dioxus::prelude::*;
 
@@ -17,71 +21,43 @@ pub fn OidcLogin() -> Element {
     } = match options_future() {
         Some(Ok(v)) => v,
         Some(Err(e)) => return Err(e.into()),
-        None => {
-            return rsx! {
-                div { class: "auth-shell",
-                    div { class: "auth-shell-inner",
-                        div { class: "message message-info", "Loading..." }
-                    }
-                }
-            };
-        }
+        None => return rsx! { Notice { "Loading..." } },
     };
 
     rsx! {
-        div { class: "auth-shell",
-            div { class: "auth-shell-inner",
-                section { class: "auth-panel auth-panel-single",
-                    div { class: "auth-panel-header",
-                        div { class: "auth-brand",
-                            div { class: "auth-brand-mark",
-                                img {
-                                    src: asset!("/assets/header.svg"),
-                                    alt: "OxiLedger logo",
-                                }
-                            }
-                            div { class: "brand-copy",
-                                span { class: "brand-title", "OxiLedger" }
-                                span { class: "brand-subtitle", "Single sign-on" }
-                            }
+        AuthPanel { subtitle: "Single sign-on",
+            div { class: "flex flex-col gap-2",
+                span { class: "text-sm text-t2 font-medium", "Single Sign-On" }
+                Heading { "Sign in with your organisation" }
+                p { class: "text-t2",
+                    "Choose your identity provider below to continue."
+                }
+            }
+
+            if providers.is_empty() {
+                Notice {
+                    "No identity providers are configured. Contact your administrator."
+                }
+            } else {
+                div { class: "flex flex-col gap-4",
+                    for provider in &providers {
+                        ButtonLink {
+                            to: NavigationTarget::External(format!("/auth/oidc/{}/start", provider.id)),
+                            kind: button::Kind::Secondary,
+                            class: "w-full",
+                            "Sign in with {provider.name}"
                         }
                     }
+                }
+            }
 
-                    div { class: "auth-panel-body",
-                        div { class: "auth-copy",
-                            span { class: "eyebrow", "Single Sign-On" }
-                            h2 { class: "section-title", "Sign in with your organisation" }
-                            p { class: "supporting-text",
-                                "Choose your identity provider below to continue."
-                            }
-                        }
-
-                        if providers.is_empty() {
-                            div { class: "message message-info",
-                                "No identity providers are configured. Contact your administrator."
-                            }
-                        } else {
-                            div { class: "auth-stack",
-                                for provider in &providers {
-                                    a {
-                                        href: format!("/auth/oidc/{}/start", provider.id),
-                                        class: "btn btn-secondary btn-block",
-                                        "Sign in with {provider.name}"
-                                    }
-                                }
-                            }
-                        }
-
-                        if password_enabled {
-                            p { class: "auth-footnote",
-                                "Or "
-                                Link {
-                                    to: crate::Route::Login {},
-                                    class: "auth-link",
-                                    "sign in with your local account"
-                                }
-                            }
-                        }
+            if password_enabled {
+                p { class: "text-sm text-t3",
+                    "Or "
+                    Link {
+                        to: crate::Route::Login {},
+                        class: "font-bold text-sun",
+                        "sign in with your local account"
                     }
                 }
             }

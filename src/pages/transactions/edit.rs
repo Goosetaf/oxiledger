@@ -1,3 +1,4 @@
+use crate::components::ui::{Notice, Page, Tone};
 use crate::{
     components::transactions::form::{EntryRow, TransactionForm},
     models::{
@@ -86,19 +87,15 @@ pub fn EditTransaction(id: Uuid) -> Element {
         Some(Ok(transaction)) => transaction,
         Some(Err(err)) => {
             return rsx! {
-                div { class: "app-container",
-                    div { class: "page-stack",
-                        div { class: "message message-error", "{err}" }
-                    }
+                Page {
+                    Notice { tone: Tone::Error, "{err}" }
                 }
             };
         }
         None => {
             return rsx! {
-                div { class: "app-container",
-                    div { class: "page-stack",
-                        div { class: "message message-info", "Loading transaction..." }
-                    }
+                Page {
+                    Notice { "Loading transaction..." }
                 }
             };
         }

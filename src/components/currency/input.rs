@@ -1,3 +1,4 @@
+use crate::components::ui::Input;
 use crate::models::currency::iso_currencies;
 use dioxus::prelude::*;
 
@@ -22,16 +23,14 @@ pub fn CurrencyInput(
     let datalist_id = format!("{id}-options");
 
     rsx! {
-        input {
+        Input {
             id: "{id}",
-            class: "input",
-            r#type: "text",
             list: "{datalist_id}",
             maxlength: 3,
             value: value,
             disabled,
             required,
-            oninput: move |e| value.set(e.value().to_uppercase()),
+            oninput: move |input: String| value.set(input.to_uppercase()),
         }
         CurrencyDatalist { id: &datalist_id }
     }

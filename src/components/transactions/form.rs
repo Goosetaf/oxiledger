@@ -1,11 +1,14 @@
-use crate::{
-    components::{currency::input::CurrencyDatalist, ui::Button},
-    models::{
-        account::Account,
-        bank_sync::BankTransactionPrefill,
-        currency::{format_minor, minor_unit_for, normalize_currency_code, parse_minor, Money},
-        transaction::{EntryType, JournalEntry},
+use crate::components::{
+    currency::input::CurrencyDatalist,
+    ui::{
+        button, input, Button, Card, Column, Field, Input, Notice, Page, PageHeader, Select, Tone,
     },
+};
+use crate::models::{
+    account::Account,
+    bank_sync::BankTransactionPrefill,
+    currency::{format_minor, minor_unit_for, normalize_currency_code, parse_minor, Money},
+    transaction::{EntryType, JournalEntry},
 };
 use dioxus::prelude::*;
 use uuid::Uuid;
@@ -309,10 +312,14 @@ pub fn TransactionForm(
         }
     };
 
-    let submit_button_class = if is_balanced() {
-        "btn btn-primary"
+    const ENTRY_CELL: &str = "min-w-0 @editor:border-t @editor:border-line @editor:p-3 @editor:align-top \
+        @max-editor:before:block @max-editor:before:mb-1.5 @max-editor:before:text-t3 \
+        @max-editor:before:text-xs @max-editor:before:font-medium @max-editor:before:content-[attr(data-label)]";
+
+    let submit_kind = if is_balanced() {
+        button::Kind::Primary
     } else {
-        "btn btn-secondary"
+        button::Kind::Secondary
     };
 
     let button_label = if submitting() {
@@ -321,412 +328,356 @@ pub fn TransactionForm(
         submit_label
     };
 
+    let format_total = |amount: Option<i64>| {
+        amount
+            .map(|total| Money::new(total, &currency).to_string())
+            .unwrap_or_else(|| "Overflow".to_string())
+    };
     let show_original = show_original_currency() || has_locked_original;
 
     rsx! {
-        div { class: "app-container",
-            div { class: "page-stack",
-                div { class: "section-header",
-                    div {
-                        h1 { class: "section-title", "{heading}" }
-                        p { class: "section-subtitle", "{subtitle}" }
+        Page {
+            PageHeader {
+                title: "{heading}",
+                subtitle: "{subtitle}",
+            }
+
+            Card { class: "@container",
+                if accounts.is_empty() {
+                    Notice {
+                        "You need at least one account before posting a transaction."
                     }
-                }
-
-                section { class: "editor-shell",
-                    if accounts.is_empty() {
-                        div { class: "message message-info",
-                            "You need at least one account before posting a transaction."
+                } else {
+                    form {
+                        class: "flex flex-col gap-4",
+                        onsubmit: move |event| onsubmit.call(event),
+                        if let Some(err) = form_error() {
+                            Notice { tone: Tone::Error, "{err}" }
                         }
-                    } else {
-                        form {
-                            class: "stack-lg",
-                            onsubmit: move |event| onsubmit.call(event),
-                            if let Some(err) = form_error() {
-                                div { class: "message message-error", "{err}" }
-                            }
 
-                            div { class: "form-grid three-up",
-                                div { class: "field-block",
-                                    label {
-                                        class: "field-label",
-                                        r#for: "txn-date",
-                                        "Date"
-                                    }
-                                    input {
-                                        id: "txn-date",
-                                        class: "input",
-                                        r#type: "date",
-                                        r#autocomplete: "off",
-                                        value: txn_date,
-                                        oninput: move |e| txn_date.set(e.value()),
-                                        required: true,
-                                    }
-                                }
-                                div { class: "field-block",
-                                    label {
-                                        class: "field-label",
-                                        r#for: "txn-description",
-                                        "Description"
-                                    }
-                                    input {
-                                        id: "txn-description",
-                                        class: "input",
-                                        r#type: "text",
-                                        r#autocomplete: "off",
-                                        placeholder: "Monthly office rent",
-                                        value: txn_desc,
-                                        oninput: move |e| txn_desc.set(e.value()),
-                                        required: true,
-                                    }
-                                }
-                                div { class: "field-block",
-                                    label {
-                                        class: "field-label",
-                                        r#for: "txn-reference",
-                                        "Reference"
-                                    }
-                                    input {
-                                        id: "txn-reference",
-                                        class: "input",
-                                        r#type: "text",
-                                        r#autocomplete: "off",
-                                        placeholder: "Optional external reference",
-                                        value: txn_ref,
-                                        oninput: move |e| txn_ref.set(e.value()),
-                                    }
+                        div { class: "grid gap-4 wide:grid-cols-3",
+                            Field { label: "Date", r#for: "txn-date",
+                                Input { kind: input::Kind::Date,
+                                    id: "txn-date",
+                                    r#autocomplete: "off",
+                                    value: txn_date,
+                                    oninput: move |value| txn_date.set(value),
+                                    required: true,
                                 }
                             }
+                            Field { label: "Description", r#for: "txn-description",
+                                Input {
+                                    id: "txn-description",
+                                    r#autocomplete: "off",
+                                    placeholder: "Monthly office rent",
+                                    value: txn_desc,
+                                    oninput: move |value| txn_desc.set(value),
+                                    required: true,
+                                }
+                            }
+                            Field { label: "Reference", r#for: "txn-reference",
+                                Input {
+                                    id: "txn-reference",
+                                    r#autocomplete: "off",
+                                    placeholder: "Optional external reference",
+                                    value: txn_ref,
+                                    oninput: move |value| txn_ref.set(value),
+                                }
+                            }
+                        }
 
-                            div { class: "actions-row",
+                        div { class: "flex flex-wrap gap-2 @max-editor:order-1",
+                            Button {
+                                kind: button::Kind::Secondary,
+                                size: button::Size::Small,
+                                onclick: handle_add_row,
+                                "+ Add line"
+                            }
+                            if !has_locked_original {
                                 Button {
-                                    r#type: "button",
-                                    class: "btn btn-secondary btn-sm entry-add".to_string(),
-                                    onclick: handle_add_row,
-                                    "+ Add line"
-                                }
-                                if !has_locked_original {
-                                    Button {
-                                        r#type: "button",
-                                        class: "btn btn-secondary btn-sm".to_string(),
-                                        onclick: move |_| {
-                                            if show_original {
-                                                let mut rows = entry_rows.write();
-                                                for row in rows.iter_mut() {
-                                                    if !row.is_locked() {
-                                                        row.original_amount_str.clear();
-                                                        row.original_currency.clear();
-                                                    }
-                                                }
-                                                show_original_currency.set(false);
-                                            } else {
-                                                show_original_currency.set(true);
-                                            }
-                                        },
+                                    kind: button::Kind::Secondary,
+                                    size: button::Size::Small,
+                                    onclick: move |_| {
                                         if show_original {
-                                            "Clear & hide foreign receipt"
+                                            let mut rows = entry_rows.write();
+                                            for row in rows.iter_mut() {
+                                                if !row.is_locked() {
+                                                    row.original_amount_str.clear();
+                                                    row.original_currency.clear();
+                                                }
+                                            }
+                                            show_original_currency.set(false);
                                         } else {
-                                            "+ Foreign receipt"
+                                            show_original_currency.set(true);
                                         }
+                                    },
+                                    if show_original {
+                                        "Clear & hide foreign receipt"
+                                    } else {
+                                        "+ Foreign receipt"
                                     }
                                 }
                             }
+                        }
 
-                            if show_original {
-                                CurrencyDatalist { id: "entry-original-currency-options" }
-                            }
+                        if show_original {
+                            CurrencyDatalist { id: "entry-original-currency-options" }
+                        }
 
-                            table { class: "data-table entry-table",
-                                thead {
-                                    tr {
-                                        th { "Account" }
-                                        th { "Bank txn" }
-                                        th { "Memo" }
-                                        th { "Debit ({currency})" }
-                                        th { "Credit ({currency})" }
-                                        if show_original {
-                                            th { "Original receipt" }
-                                        }
-                                        th { class: "col-actions", "Actions" }
+                        table { class: "w-full border-separate border-spacing-0 @max-editor:block @max-editor:[&>tbody]:block",
+                            thead { class: "@max-editor:hidden",
+                                tr {
+                                    Column { "Account" }
+                                    Column { "Bank txn" }
+                                    Column { "Memo" }
+                                    Column { "Debit ({currency})" }
+                                    Column { "Credit ({currency})" }
+                                    if show_original {
+                                        Column { "Original receipt" }
                                     }
+                                    Column { "Actions" }
                                 }
-                                for (index , row) in rows.iter().cloned().enumerate() {
-                                    tr { class: if row.is_locked() { "entry-row-locked" } else { "" },
-                                        td {
-                                            class: "entry-account",
-                                            "data-label": "Account",
-                                            select {
-                                                class: "select",
-                                                r#autocomplete: "off",
-                                                disabled: row.is_locked(),
-                                                aria_label: "Account",
-                                                onchange: move |e| {
-                                                    if !entry_rows.read()[index].is_locked() {
-                                                        entry_rows.write()[index].account_id_str = e.value();
-                                                    }
-                                                },
-                                                option {
-                                                    value: "",
-                                                    disabled: true,
-                                                    selected: row.account_id_str.is_empty(),
-                                                    "Select an account"
+                            }
+                            for (index , row) in rows.iter().cloned().enumerate() {
+                                tr { class: "group @max-editor:grid @max-editor:grid-cols-2 @max-editor:gap-3 @max-editor:rounded-lg @max-editor:p-3 @max-editor:not-last:mb-3",
+                                    class: if row.is_locked() { "bg-warning-soft" } else { "@max-editor:bg-s2" },
+                                    td {
+                                        class: "{ENTRY_CELL} @max-editor:col-span-full @max-editor:row-start-1",
+                                        "data-label": "Account",
+                                        Select {
+                                            r#autocomplete: "off",
+                                            disabled: row.is_locked(),
+                                            aria_label: "Account",
+                                            onchange: move |value: String| {
+                                                if !entry_rows.read()[index].is_locked() {
+                                                    entry_rows.write()[index].account_id_str = value;
                                                 }
-                                                for account in accounts.iter() {
-                                                    option {
-                                                        value: "{account.id}",
-                                                        selected: row.account_id_str == account.id.to_string(),
-                                                        "{account_option_label(account)}"
-                                                    }
+                                            },
+                                            option {
+                                                value: "",
+                                                disabled: true,
+                                                selected: row.account_id_str.is_empty(),
+                                                "Select an account"
+                                            }
+                                            for account in accounts.iter() {
+                                                option {
+                                                    value: "{account.id}",
+                                                    selected: row.account_id_str == account.id.to_string(),
+                                                    "{account_option_label(account)}"
                                                 }
                                             }
                                         }
+                                    }
 
-                                        td {
-                                            class: "entry-bank",
-                                            "data-label": "Bank transaction",
-                                            {
-                                                let available_bank_txns = available_bank_txns_by_row[index].clone();
-                                                let options = available_bank_txns.clone();
-                                                rsx! {
-                                                    if row.is_locked() {
-                                                        span { class: "tiny-text muted", "Linked" }
-                                                    } else if pending_bank_txn_state.is_none() {
-                                                        span { class: "tiny-text muted", "Loading..." }
-                                                    } else if pending_bank_txn_state.as_ref().is_some_and(Result::is_err) {
-                                                        span { class: "tiny-text text-negative", "Lookup failed" }
-                                                    } else if available_bank_txns.is_empty() {
-                                                        span { class: "tiny-text muted", "No same-date matches" }
-                                                    } else {
-                                                        select {
-                                                            class: "select",
-                                                            aria_label: "Bank transaction",
-                                                            r#autocomplete: "off",
-                                                            onchange: move |e| {
-                                                                let value = e.value();
-                                                                if value.is_empty() {
-                                                                    return;
-                                                                }
-                                                                let Ok(bank_txn_id) = Uuid::parse_str(&value) else {
-                                                                    return;
-                                                                };
-                                                                let Some(selected) = available_bank_txns
-                                                                    .iter()
-                                                                    .find(|txn| txn.bank_transaction_id == bank_txn_id)
-                                                                    .cloned() else {
-                                                                    return;
-                                                                };
-                                                                let prefilled = EntryRow::from_bank_prefill(&selected);
-                                                                let has_original = prefilled.has_original_input();
-                                                                let mut rows = entry_rows.write();
-                                                                rows[index].account_id_str = prefilled.account_id_str;
-                                                                if rows[index].memo.trim().is_empty() {
-                                                                    rows[index].memo = prefilled.memo;
-                                                                }
-                                                                rows[index].debit_amount_str = prefilled.debit_amount_str;
-                                                                rows[index].credit_amount_str = prefilled.credit_amount_str;
-                                                                rows[index].original_amount_str = prefilled.original_amount_str;
-                                                                rows[index].original_currency = prefilled.original_currency;
-                                                                rows[index].locked_bank_transaction_id = prefilled.locked_bank_transaction_id;
-                                                                if has_original {
-                                                                    show_original_currency.set(true);
-                                                                }
-                                                            },
-                                                            option { value: "", selected: true, "Link bank transaction" }
-                                                            for txn in options {
-                                                                option {
-                                                                    value: "{txn.bank_transaction_id}",
-                                                                    "{txn.amount} - {txn.description}"
-                                                                }
+                                    td {
+                                        class: "{ENTRY_CELL} @max-editor:col-span-full @max-editor:row-start-4 @max-editor:pr-26 @max-compact:has-[select]:pr-0",
+                                        "data-label": "Bank transaction",
+                                        {
+                                            let available_bank_txns = available_bank_txns_by_row[index].clone();
+                                            let options = available_bank_txns.clone();
+                                            rsx! {
+                                                if row.is_locked() {
+                                                    span { class: "text-sm text-t3", "Linked" }
+                                                } else if pending_bank_txn_state.is_none() {
+                                                    span { class: "text-sm text-t3", "Loading..." }
+                                                } else if pending_bank_txn_state.as_ref().is_some_and(Result::is_err) {
+                                                    span { class: "text-sm text-neg", "Lookup failed" }
+                                                } else if available_bank_txns.is_empty() {
+                                                    span { class: "text-sm text-t3", "No same-date matches" }
+                                                } else {
+                                                    Select {
+                                                        aria_label: "Bank transaction",
+                                                        r#autocomplete: "off",
+                                                        onchange: move |value: String| {
+                                                            if value.is_empty() {
+                                                                return;
                                                             }
+                                                            let Ok(bank_txn_id) = Uuid::parse_str(&value) else {
+                                                                return;
+                                                            };
+                                                            let Some(selected) = available_bank_txns
+                                                                .iter()
+                                                                .find(|txn| txn.bank_transaction_id == bank_txn_id)
+                                                                .cloned() else {
+                                                                return;
+                                                            };
+                                                            let mut prefilled = EntryRow::from_bank_prefill(&selected);
+                                                            if prefilled.has_original_input() {
+                                                                show_original_currency.set(true);
+                                                            }
+                                                            let mut rows = entry_rows.write();
+                                                            if !rows[index].memo.trim().is_empty() {
+                                                                prefilled.memo = rows[index].memo.clone();
+                                                            }
+                                                            rows[index] = prefilled;
+                                                        },
+                                                        option { value: "", selected: true, "Link bank transaction" }
+                                                        for txn in options {
+                                                            option { value: "{txn.bank_transaction_id}", "{txn.amount} - {txn.description}" }
                                                         }
                                                     }
                                                 }
                                             }
                                         }
+                                    }
 
-                                        td {
-                                            class: "entry-memo",
-                                            "data-label": "Memo",
-                                            input {
-                                                class: "input",
-                                                r#type: "text",
-                                                r#autocomplete: "off",
-                                                placeholder: "Optional note",
-                                                aria_label: "Memo",
-                                                value: row.memo.clone(),
-                                                readonly: row.is_locked(),
-                                                disabled: row.is_locked(),
-                                                oninput: move |e| {
-                                                    if !entry_rows.read()[index].is_locked() {
-                                                        entry_rows.write()[index].memo = e.value();
-                                                    }
-                                                },
-                                            }
+                                    td {
+                                        class: "{ENTRY_CELL} @max-editor:col-span-full @max-editor:row-start-3 @max-editor:before:hidden",
+                                        "data-label": "Memo",
+                                        Input {
+                                            r#autocomplete: "off",
+                                            placeholder: "Optional note",
+                                            aria_label: "Memo",
+                                            value: row.memo.clone(),
+                                            readonly: row.is_locked(),
+                                            disabled: row.is_locked(),
+                                            oninput: move |value| {
+                                                if !entry_rows.read()[index].is_locked() {
+                                                    entry_rows.write()[index].memo = value;
+                                                }
+                                            },
                                         }
+                                    }
 
-                                        td {
-                                            class: "entry-debit",
-                                            "data-label": "Debit",
-                                            input {
-                                                class: "input",
-                                                r#type: "text",
-                                                r#autocomplete: "off",
-                                                inputmode: "decimal",
-                                                placeholder: "{amount_placeholder}",
-                                                value: row.debit_amount_str.clone(),
-                                                aria_label: "Debit",
-                                                readonly: row.is_locked(),
-                                                disabled: row.is_locked(),
-                                                oninput: move |e| {
-                                                    if entry_rows.read()[index].is_locked() {
-                                                        return;
-                                                    }
-                                                    let value = e.value();
-                                                    let mut rows = entry_rows.write();
-                                                    rows[index].debit_amount_str = value;
-                                                    if !rows[index].debit_amount_str.trim().is_empty() {
-                                                        rows[index].credit_amount_str.clear();
-                                                    }
-                                                },
-                                            }
+                                    td {
+                                        class: "{ENTRY_CELL} @max-editor:row-start-2 @max-editor:col-start-1",
+                                        "data-label": "Debit ({currency})",
+                                        Input { kind: input::Kind::Amount,
+                                            r#autocomplete: "off",
+                                            placeholder: "{amount_placeholder}",
+                                            value: row.debit_amount_str.clone(),
+                                            aria_label: "Debit ({currency})",
+                                            readonly: row.is_locked(),
+                                            disabled: row.is_locked(),
+                                            oninput: move |value| {
+                                                if entry_rows.read()[index].is_locked() {
+                                                    return;
+                                                }
+                                                let mut rows = entry_rows.write();
+                                                rows[index].debit_amount_str = value;
+                                                if !rows[index].debit_amount_str.trim().is_empty() {
+                                                    rows[index].credit_amount_str.clear();
+                                                }
+                                            },
                                         }
+                                    }
 
-                                        td {
-                                            class: "entry-credit",
-                                            "data-label": "Credit",
-                                            input {
-                                                class: "input",
-                                                r#type: "text",
-                                                r#autocomplete: "off",
-                                                inputmode: "decimal",
-                                                placeholder: "{amount_placeholder}",
-                                                value: row.credit_amount_str.clone(),
-                                                aria_label: "Credit",
-                                                readonly: row.is_locked(),
-                                                disabled: row.is_locked(),
-                                                oninput: move |e| {
-                                                    if entry_rows.read()[index].is_locked() {
-                                                        return;
-                                                    }
-                                                    let value = e.value();
-                                                    let mut rows = entry_rows.write();
-                                                    rows[index].credit_amount_str = value;
-                                                    if !rows[index].credit_amount_str.trim().is_empty() {
-                                                        rows[index].debit_amount_str.clear();
-                                                    }
-                                                },
-                                            }
+                                    td {
+                                        class: "{ENTRY_CELL} @max-editor:row-start-2 @max-editor:col-start-2",
+                                        "data-label": "Credit ({currency})",
+                                        Input { kind: input::Kind::Amount,
+                                            r#autocomplete: "off",
+                                            placeholder: "{amount_placeholder}",
+                                            value: row.credit_amount_str.clone(),
+                                            aria_label: "Credit ({currency})",
+                                            readonly: row.is_locked(),
+                                            disabled: row.is_locked(),
+                                            oninput: move |value| {
+                                                if entry_rows.read()[index].is_locked() {
+                                                    return;
+                                                }
+                                                let mut rows = entry_rows.write();
+                                                rows[index].credit_amount_str = value;
+                                                if !rows[index].credit_amount_str.trim().is_empty() {
+                                                    rows[index].debit_amount_str.clear();
+                                                }
+                                            },
                                         }
+                                    }
 
-                                        if show_original {
-                                            td {
-                                                class: "entry-original",
-                                                "data-label": "Original receipt",
-                                                div { class: "actions-row",
-                                                    input {
-                                                        class: "input",
-                                                        r#type: "text",
-                                                        r#autocomplete: "off",
-                                                        inputmode: "decimal",
-                                                        placeholder: "Orig. amount",
-                                                        aria_label: "Original amount",
-                                                        value: row.original_amount_str.clone(),
-                                                        readonly: row.is_locked(),
-                                                        disabled: row.is_locked(),
-                                                        oninput: move |e| {
-                                                            if !entry_rows.read()[index].is_locked() {
-                                                                entry_rows.write()[index].original_amount_str = e.value();
-                                                            }
-                                                        },
-                                                    }
-                                                    input {
-                                                        class: "input",
-                                                        style: "max-width: 5.5rem;",
-                                                        r#type: "text",
-                                                        r#autocomplete: "off",
-                                                        list: "entry-original-currency-options",
-                                                        maxlength: 3,
-                                                        placeholder: "USD",
-                                                        aria_label: "Original currency",
-                                                        value: row.original_currency.clone(),
-                                                        readonly: row.is_locked(),
-                                                        disabled: row.is_locked(),
-                                                        oninput: move |e| {
-                                                            if !entry_rows.read()[index].is_locked() {
-                                                                entry_rows.write()[index].original_currency = e.value().to_uppercase();
-                                                            }
-                                                        },
-                                                    }
+                                    if show_original {
+                                        td {
+                                            class: "{ENTRY_CELL} @max-editor:col-span-full",
+                                            "data-label": "Original receipt",
+                                            div { class: "flex gap-2 @editor:flex-col",
+                                                Input {
+                                                    kind: input::Kind::Amount,
+                                                    r#autocomplete: "off",
+                                                    placeholder: "Orig. amount",
+                                                    aria_label: "Original amount",
+                                                    value: row.original_amount_str.clone(),
+                                                    readonly: row.is_locked(),
+                                                    disabled: row.is_locked(),
+                                                    oninput: move |value: String| {
+                                                        if !entry_rows.read()[index].is_locked() {
+                                                            entry_rows.write()[index].original_amount_str = value;
+                                                        }
+                                                    },
+                                                }
+                                                Input {
+                                                    class: "@max-editor:max-w-22",
+                                                    r#autocomplete: "off",
+                                                    list: "entry-original-currency-options",
+                                                    maxlength: 3,
+                                                    placeholder: "USD",
+                                                    aria_label: "Original currency",
+                                                    value: row.original_currency.clone(),
+                                                    readonly: row.is_locked(),
+                                                    disabled: row.is_locked(),
+                                                    oninput: move |value: String| {
+                                                        if !entry_rows.read()[index].is_locked() {
+                                                            entry_rows.write()[index].original_currency = value.to_uppercase();
+                                                        }
+                                                    },
                                                 }
                                             }
                                         }
+                                    }
 
-                                        td { class: "align-end entry-remove",
-                                            Button {
-                                                r#type: "button",
-                                                class: if row.is_locked() { "btn btn-warning btn-sm".to_string() } else { "btn btn-danger btn-sm".to_string() },
-                                                aria_label: "Remove entry row".to_string(),
-                                                onclick: move |_| handle_remove_row(index),
-                                                if row.is_locked() {
-                                                    "Unlink"
-                                                } else {
-                                                    "Remove"
-                                                }
+                                    td { class: "@editor:border-t @editor:border-line @editor:p-3 @editor:align-top @max-editor:col-span-full @max-editor:row-start-4 @max-editor:self-end @max-editor:justify-self-end @max-compact:group-has-[td:nth-child(2)_select]:row-start-5",
+                                        Button {
+                                            kind: if row.is_locked() { button::Kind::Warning } else { button::Kind::Danger },
+                                            size: button::Size::Small,
+                                            aria_label: "Remove entry row".to_string(),
+                                            onclick: move |_| handle_remove_row(index),
+                                            if row.is_locked() {
+                                                "Unlink"
+                                            } else {
+                                                "Remove"
                                             }
                                         }
                                     }
                                 }
                             }
+                        }
 
-                            div { class: "composer-summary",
-                                div { class: "summary-metrics",
-                                    div { class: "summary-pill",
-                                        span { class: "summary-pill-label", "Debits" }
-                                        span { class: "summary-pill-value mono",
-                                            {
-                                                debit_total()
-                                                    .map(|total| Money::new(total, &currency).to_string())
-                                                    .unwrap_or_else(|| "Overflow".to_string())
-                                            }
-                                        }
-                                    }
-                                    div { class: "summary-pill",
-                                        span { class: "summary-pill-label", "Credits" }
-                                        span { class: "summary-pill-value mono",
-                                            {
-                                                credit_total()
-                                                    .map(|total| Money::new(total, &currency).to_string())
-                                                    .unwrap_or_else(|| "Overflow".to_string())
-                                            }
-                                        }
-                                    }
-                                    div { class: if is_balanced() { "summary-pill chip-positive" } else { "summary-pill chip-negative" },
-                                        span { class: "summary-pill-label", "Status" }
-                                        span { class: "summary-pill-value",
-                                            if has_conflicting_rows() {
-                                                "One side per line"
-                                            } else if has_invalid_amounts() {
-                                                "Invalid amount"
-                                            } else if has_invalid_original() {
-                                                "Check original currency"
-                                            } else if has_incomplete_rows() {
-                                                "Incomplete line"
-                                            } else if debit_total().is_none() || credit_total().is_none() {
-                                                "Total overflow"
-                                            } else if is_balanced() {
-                                                "Balanced"
-                                            } else {
-                                                "Not balanced"
-                                            }
+                        div { class: "flex flex-wrap gap-3 @max-editor:order-2 @max-editor:flex-col @editor:items-center @editor:justify-between",
+                            div { class: "grid grid-cols-2 gap-2 @editor:flex @editor:flex-wrap",
+                                div { class: "rounded-sm bg-s2 px-3 py-2",
+                                    span { class: "block mb-1 text-sm font-medium text-t2", "Debits" }
+                                    span { class: "font-figures font-bold tabular-nums wrap-anywhere", {format_total(debit_total())} }
+                                }
+                                div { class: "rounded-sm bg-s2 px-3 py-2",
+                                    span { class: "block mb-1 text-sm font-medium text-t2", "Credits" }
+                                    span { class: "font-figures font-bold tabular-nums wrap-anywhere", {format_total(credit_total())} }
+                                }
+                                div { class: "col-span-full rounded-sm px-3 py-2",
+                                    class: if is_balanced() { "bg-positive-soft text-pos" } else { "bg-negative-soft text-neg" },
+                                    span { class: "block mb-1 text-sm font-medium text-t2", "Status" }
+                                    span { class: "font-bold",
+                                        if has_conflicting_rows() {
+                                            "One side per line"
+                                        } else if has_invalid_amounts() {
+                                            "Invalid amount"
+                                        } else if has_invalid_original() {
+                                            "Check original currency"
+                                        } else if has_incomplete_rows() {
+                                            "Incomplete line"
+                                        } else if debit_total().is_none() || credit_total().is_none() {
+                                            "Total overflow"
+                                        } else if is_balanced() {
+                                            "Balanced"
+                                        } else {
+                                            "Not balanced"
                                         }
                                     }
                                 }
-                                Button {
-                                    class: submit_button_class.to_string(),
-                                    r#type: "submit",
-                                    disabled: !is_balanced() || submitting() || accounts.is_empty(),
-                                    "{button_label}"
-                                }
+                            }
+                            Button {
+                                kind: submit_kind,
+                                r#type: "submit",
+                                disabled: !is_balanced() || submitting() || accounts.is_empty(),
+                                "{button_label}"
                             }
                         }
                     }
