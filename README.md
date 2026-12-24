@@ -98,6 +98,12 @@ To run for a different platform, use the `--platform platform` flag. E.g.
 dx serve --platform desktop
 ```
 
+## Linting
+
+Run `./scripts/lint` from the repository root with the development flake (`nix develop --command ./scripts/lint`) or with Rust, Clippy, the `wasm32-unknown-unknown` target and ast-grep 0.41.1. CI and the pre-push hook run the same checks.
+
+Put Tailwind utilities on elements instead of using `@apply`. Keep generated CSS out of Git. Components under `src/components/ui` can use other UI components, but must leave domain components, pages and layouts to their callers.
+
 ## Styling
 
 We use Tailwind CSS v4. Dioxus automatically compiles `assets/tailwind.css` into `assets/styling/main.css` during `dx serve` and `dx build`.
