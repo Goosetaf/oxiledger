@@ -1,0 +1,47 @@
+id: ui-boundary
+valid:
+  - 'use other::{components::Button, layouts::Layout, pages::Page};'
+  - 'fn view() { rsx! { other::components::Button {} } }'
+  - 'fn view(pages: usize) { let layouts = pages; }'
+  - 'use other::{pages::Page, layouts::*};'
+  - 'use crate::components::ui::{pages::Page, layouts::*};'
+  - 'use crate::components::ui::accounts::Detail;'
+  - 'fn view() { rsx! { other::pages::Page {} } }'
+  - 'use crate::{components::ui::{Button, Tone}, Route};'
+  - 'use super::{button::Kind, Heading};'
+  - 'use super::super::ui::Card;'
+  - 'use dioxus::prelude::*;'
+  - 'use other::pages::Page;'
+  - 'use crate::components::{self, ui::Card as Button};'
+  - 'mod tests { use super::*; }'
+  - 'mod tests { use super::super::super::button::Kind; }'
+  - 'fn view() { rsx! { crate::components::ui::Card { "crate::pages::Example" } } }'
+  - '// use crate::components::auth::Panel;'
+invalid:
+  - 'use crate::components::auth::Panel;'
+  - 'pub use crate::{components::{ui::Card, accounts::form::Form as AccountForm}};'
+  - 'use crate::{components::{ui, future::*}};'
+  - 'use crate::{Route, layouts::app::AppFrame};'
+  - 'use crate::{Route, pages};'
+  - 'use super::{ui::Card, auth::Panel};'
+  - 'use super::super::currency::Input;'
+  - 'mod tests { use super::super::super::super::pages::Setup; }'
+  - 'use super::super::{ui::Card, transactions::Form};'
+  - 'use crate::components::*;'
+  - 'fn view(page: Option<crate::pages::Setup>) {}'
+  - 'fn view() { components::auth::redirect(); }'
+  - 'fn view() { rsx! { div { crate::layouts::app::AppFrame {} } } }'
+  - 'fn view() { rsx! { pages::Dashboard {} } }'
+  - 'use pages::{Dashboard, Login};'
+  - 'use crate::components::{ui::Card, currency};'
+  - 'use crate::components::{ui::Card, accounts as data};'
+  - 'use crate::components::new_feature::Widget;'
+  - 'use super::super::super::{Route, layouts::AuthLayout};'
+  - 'use crate::layouts as layout;'
+  - 'use crate::components::r#auth::Panel;'
+  - 'fn view() { rsx! { super::super::accounts::Form {} } }'
+  - |
+    use crate::{
+        components::{ui::Card, transactions::Form},
+        Route,
+    };

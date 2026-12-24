@@ -102,7 +102,7 @@ dx serve --platform desktop
 
 Run `./scripts/lint` from the repository root with the development flake (`nix develop --command ./scripts/lint`) or with Rust, Clippy, the `wasm32-unknown-unknown` target and ast-grep 0.41.1. CI and the pre-push hook run the same checks.
 
-Put Tailwind utilities on elements instead of using `@apply`. Keep generated CSS out of Git. Components under `src/components/ui` can use other UI components, but must leave domain components, pages and layouts to their callers.
+Put Tailwind utilities on elements instead of using `@apply`. Keep generated CSS out of Git. Components under `src/components/ui` can use other UI components, but must leave domain components, pages and layouts to their callers. When adding a domain module under `src/components`, include its name in the [UI boundary rule](lints/rules/ui-boundary.yml) so it also catches relative `super` imports.
 
 ## Styling
 
