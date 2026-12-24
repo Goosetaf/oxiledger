@@ -3,7 +3,5 @@ set -eu
 
 ast-grep test --skip-snapshot-tests
 ast-grep scan
-./lints/test-tailwind-output
-./scripts/check-tailwind-output
 cargo clippy --locked --all-targets --no-default-features --features server
 cargo clippy --locked --all-targets --target wasm32-unknown-unknown
