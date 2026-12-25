@@ -46,6 +46,7 @@ pub fn Button(
     #[props(default = "button".to_string())] r#type: String,
     #[props(default)] disabled: bool,
     aria_label: Option<String>,
+    aria_pressed: Option<bool>,
     onclick: Option<EventHandler<MouseEvent>>,
     children: Element,
 ) -> Element {
@@ -55,6 +56,7 @@ pub fn Button(
             r#type,
             disabled,
             aria_label,
+            aria_pressed,
             onclick: move |event| {
                 if let Some(callback) = onclick {
                     callback.call(event);
