@@ -15,7 +15,6 @@ pub enum Tone {
     Neutral,
     Positive,
     Negative,
-    Muted,
 }
 
 #[component]
@@ -29,7 +28,6 @@ pub fn Metric(
         Tone::Neutral => "",
         Tone::Positive => "text-pos",
         Tone::Negative => "text-neg",
-        Tone::Muted => "text-t2",
     };
     rsx! {
         article { class: "min-w-0 flex flex-wrap items-baseline justify-between gap-x-3 px-4 py-3 tablet:block tablet:rounded-card tablet:bg-s1 tablet:p-5",
