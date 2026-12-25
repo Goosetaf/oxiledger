@@ -182,7 +182,7 @@ fn TransactionRow(transaction: Transaction, today: NaiveDate, ondeleted: EventHa
                     span { class: "line-clamp-2 leading-snug font-medium wrap-anywhere group-aria-expanded/row:line-clamp-none",
                         "{transaction.description}"
                     }
-                    span { class: "mt-0.5 flex items-center gap-2 text-sm text-t2",
+                    span { class: "mt-0.5 flex items-center gap-x-2 text-sm text-t2 max-phone:flex-wrap",
                         span { class: "truncate", {accounts_label(&transaction.entries)} }
                         if from_bank {
                             span { class: "flex shrink-0 items-center gap-1 text-t3",
@@ -205,8 +205,9 @@ fn TransactionRow(transaction: Transaction, today: NaiveDate, ondeleted: EventHa
             }
             div {
                 id: "transaction-{id}",
-                class: "grid transition-[grid-template-rows,visibility] duration-500 ease-settle",
-                class: if expanded() { "grid-rows-[1fr]" } else { "invisible grid-rows-[0fr]" },
+                class: "grid transition-[grid-template-rows] duration-500 ease-settle",
+                class: if expanded() { "grid-rows-[1fr]" } else { "grid-rows-[0fr]" },
+                "inert": if !expanded() { "true" },
                 div { class: "min-h-0 overflow-hidden",
                     div {
                         class: "mx-3.5 mb-3.5 rounded-lg bg-s2 px-4 pt-3.5 pb-3 transition duration-500 ease-spring
@@ -216,8 +217,8 @@ fn TransactionRow(transaction: Transaction, today: NaiveDate, ondeleted: EventHa
                             thead { class: "text-xs text-t3 *:*:pb-1.5 *:*:font-medium",
                                 tr {
                                     th { class: "text-left", "Account" }
-                                    th { class: "text-right", "Debit" }
-                                    th { class: "text-right", "Credit" }
+                                    th { class: "pl-2.5 text-right", "Debit" }
+                                    th { class: "pl-2.5 text-right", "Credit" }
                                 }
                             }
                             tbody { class: "align-baseline",
@@ -226,7 +227,7 @@ fn TransactionRow(transaction: Transaction, today: NaiveDate, ondeleted: EventHa
                                         td { class: "py-2",
                                             div { class: "gap-x-2 wrap-anywhere phone:flex phone:items-baseline",
                                                 if let Some(code) = &entry.account_code {
-                                                    span { class: "font-figures text-xs font-semibold tabular-nums text-t3 max-phone:block", "{code}" }
+                                                    span { class: "shrink-0 font-figures text-xs font-semibold tabular-nums text-t3 max-phone:block", "{code}" }
                                                 }
                                                 {account_name(entry)}
                                             }
