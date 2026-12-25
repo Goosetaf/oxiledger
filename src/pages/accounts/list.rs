@@ -158,7 +158,10 @@ pub fn Accounts() -> Element {
     rsx! {
         ListDetail {
             open,
-            onclose: move |_| open.set(false),
+            onclose: move |_| {
+                action_error.set(None);
+                open.set(false);
+            },
             card: rsx! {
                 DetailCard {
                     name: account.name,
@@ -181,7 +184,7 @@ pub fn Accounts() -> Element {
                         Notice { tone: Tone::Error, "{err}" }
                     }
                     if let Some(description) = account.description {
-                        p { class: "max-w-prose text-lg whitespace-pre-line wrap-anywhere text-t2", "{description}" }
+                        p { class: "max-w-prose whitespace-pre-line wrap-anywhere text-t2", "{description}" }
                     }
                     Facts {
                         Fact { label: "Normal balance", "{account.normal_balance}" }
@@ -201,9 +204,12 @@ pub fn Accounts() -> Element {
                             muted: !row.is_active,
                             selected: row.id == id,
                             onclick: {
-                                let id = row.id;
+                                let row_id = row.id;
                                 move |_| {
-                                    selected.set(Some(id));
+                                    if row_id != id {
+                                        action_error.set(None);
+                                    }
+                                    selected.set(Some(row_id));
                                     open.set(true);
                                 }
                             },
