@@ -36,7 +36,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     unzip \
     && rm -rf /var/lib/apt/lists/*
 
-ARG DIOXUS_VERSION=0.7.1
+ARG DIOXUS_VERSION=0.7.12
 RUN arch="$(uname -m)" && \
     case "$arch" in \
       aarch64) target="aarch64-unknown-linux-gnu" ;; \
@@ -61,7 +61,7 @@ COPY assets ./assets/
 COPY migrations ./migrations/
 
 RUN touch src/main.rs
-RUN dx build --release --fullstack --force-sequential
+RUN dx build --release --fullstack --force-sequential && test -s assets/styling/main.css
 
 ##########################
 #     ASSET PATCHER      #
