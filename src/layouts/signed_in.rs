@@ -91,6 +91,8 @@ pub fn SignedInLayout() -> Element {
 
 const ICON: &str = "size-5.5 shrink-0";
 const ICON_BUTTON: &str = "grid size-11 shrink-0 cursor-pointer place-items-center rounded-sm text-t2 hover:bg-s3 hover:text-t1";
+const BEHIND_SHEET: &str =
+    "sheet-open:invisible sheet-open:transition-[visibility] sheet-open:duration-400";
 const AVATAR: &str =
     "grid size-9 shrink-0 place-items-center rounded-full bg-avatar font-bold text-dk";
 const LABEL: &str =
@@ -291,7 +293,7 @@ fn Shell(user: CurrentUser) -> Element {
 
             div { class: "min-w-0 flex-1 phone:pt-8 phone:pl-7 phone:pr-7 phone:pb-20 xl:pr-9 2xl:pr-11", "inert": if open { "true" },
                 header {
-                    class: "sticky top-0 z-30 flex items-center justify-between bg-page min-h-16 border-b border-line px-3 pt-safe-top phone:hidden",
+                    class: "sticky top-0 z-30 flex items-center justify-between bg-page min-h-16 border-b border-line px-3 pt-safe-top phone:hidden {BEHIND_SHEET}",
                     onresize: move |event| {
                         if event.get_content_box_size().is_ok_and(|size| size.width == 0.0) {
                             close_menu(menu_open);
@@ -328,7 +330,7 @@ fn Shell(user: CurrentUser) -> Element {
                         Outlet::<Route> {}
                     }
                 }
-                nav { class: "fixed inset-x-0 bottom-0 z-40 flex items-end border-t border-line bg-s1 pt-2 px-0.5 pb-safe-tabs phone:hidden", aria_label: "Shortcuts",
+                nav { class: "fixed inset-x-0 bottom-0 z-40 flex items-end border-t border-line bg-s1 pt-2 px-0.5 pb-safe-tabs phone:hidden {BEHIND_SHEET}", aria_label: "Shortcuts",
                     div { class: "flex flex-1 min-w-0",
                         for destination in before_add.iter().copied() {
                             TabLink {
