@@ -13,7 +13,7 @@ pub mod metrics;
 mod notice;
 mod page;
 mod page_header;
-mod page_title;
+pub mod page_title;
 mod select;
 pub mod table;
 mod text_area;
