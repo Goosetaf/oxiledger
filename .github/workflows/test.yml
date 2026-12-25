@@ -1,0 +1,33 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.94.0 --profile minimal
+          rustup default 1.94.0
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Start PostgreSQL
+        run: docker compose up -d
+
+      - name: Test
+        run: cargo test --locked --no-default-features --features server
+        env:
+          OXILEDGER_TEST_POSTGRES_URL: postgres://postgres:password@localhost/oxiledger
