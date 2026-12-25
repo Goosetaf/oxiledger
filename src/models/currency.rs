@@ -60,8 +60,30 @@ impl Money {
         Ok(Self::new(minor, currency))
     }
 
-    pub fn format_amount(&self) -> String {
+    pub fn input_amount(&self) -> String {
         format_minor(self.amount, self.minor_unit())
+    }
+
+    pub fn format_amount(&self) -> String {
+        let plain = self.input_amount();
+        let unsigned = plain.trim_start_matches('-');
+        let (whole, decimals) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+
+        let mut formatted = String::new();
+        if self.amount < 0 {
+            formatted.push('\u{2212}');
+        }
+        for (index, digit) in whole.chars().enumerate() {
+            if index > 0 && (whole.len() - index).is_multiple_of(3) {
+                formatted.push('\u{a0}');
+            }
+            formatted.push(digit);
+        }
+        if !decimals.is_empty() {
+            formatted.push(',');
+            formatted.push_str(decimals);
+        }
+        formatted
     }
 
     pub fn implied_rate_to(&self, original: &Money) -> Option<String> {
@@ -78,7 +100,7 @@ impl Money {
 
 impl std::fmt::Display for Money {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} {}", self.format_amount(), self.currency)
+        write!(f, "{}\u{a0}{}", self.format_amount(), self.currency)
     }
 }
 
@@ -393,7 +415,11 @@ pub fn format_implied_rate(booked: &Money, original: &Money) -> Option<String> {
     if rate.is_zero() {
         return None;
     }
-    Some(format!("{rate} {}/{}", booked.currency, original.currency))
+    let rate = rate.to_string().replace('.', ",");
+    Some(format!(
+        "{rate}\u{a0}{}/{}",
+        booked.currency, original.currency
+    ))
 }
 
 #[cfg(test)]
@@ -438,8 +464,8 @@ mod tests {
         assert_eq!(format_minor(1234, 2), "12.34");
         assert_eq!(format_minor(-50, 2), "-0.50");
         assert_eq!(format_minor(1000, 0), "1000");
-        assert_eq!(Money::new(57500, "SEK").to_string(), "575.00 SEK");
-        assert_eq!(Money::new(1500, "JPY").to_string(), "1500 JPY");
+        assert_eq!(Money::new(57500, "SEK").to_string(), "575,00\u{a0}SEK");
+        assert_eq!(Money::new(1500, "JPY").to_string(), "1\u{a0}500\u{a0}JPY");
         assert_eq!(
             Money::new(100, "EUR").checked_add(&Money::new(50, "EUR")),
             Some(Money::new(150, "EUR"))
@@ -455,24 +481,54 @@ mod tests {
     }
 
     #[test]
+    fn amounts_are_grouped_for_reading() {
+        for (amount, currency, expected) in [
+            (0, "SEK", "0,00"),
+            (5, "SEK", "0,05"),
+            (-50, "SEK", "\u{2212}0,50"),
+            (99_999, "SEK", "999,99"),
+            (100_000, "SEK", "1\u{a0}000,00"),
+            (-385_000_000, "SEK", "\u{2212}3\u{a0}850\u{a0}000,00"),
+            (1_500, "JPY", "1\u{a0}500"),
+            (-150, "JPY", "\u{2212}150"),
+            (1_234_567, "KWD", "1\u{a0}234,567"),
+        ] {
+            assert_eq!(Money::new(amount, currency).format_amount(), expected);
+        }
+    }
+
+    #[test]
+    fn input_amounts_are_read_back_unchanged() {
+        for (amount, currency, expected) in [
+            (385_000_000, "SEK", "3850000.00"),
+            (-50, "SEK", "-0.50"),
+            (1_500, "JPY", "1500"),
+        ] {
+            let money = Money::new(amount, currency);
+            assert_eq!(money.input_amount(), expected);
+            assert_eq!(Money::parse(expected, currency), Ok(money));
+        }
+    }
+
+    #[test]
     fn implied_rate_formats_cleanly() {
         assert_eq!(
             Money::new(57500, "SEK")
                 .implied_rate_to(&Money::new(5000, "EUR"))
                 .as_deref(),
-            Some("11.5 SEK/EUR")
+            Some("11,5\u{a0}SEK/EUR")
         );
         assert_eq!(
             Money::new(-57500, "SEK")
                 .implied_rate_to(&Money::new(-5000, "EUR"))
                 .as_deref(),
-            Some("11.5 SEK/EUR")
+            Some("11,5\u{a0}SEK/EUR")
         );
         assert_eq!(
             Money::new(185, "EUR")
                 .implied_rate_to(&Money::new(50000, "VND"))
                 .as_deref(),
-            Some("0.000037 EUR/VND")
+            Some("0,000037\u{a0}EUR/VND")
         );
         assert!(Money::new(i64::MIN, "EUR")
             .implied_rate_to(&Money::new(i64::MIN, "USD"))

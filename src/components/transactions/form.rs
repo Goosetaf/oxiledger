@@ -38,13 +38,13 @@ impl EntryRow {
     }
 
     pub fn from_journal_entry(entry: &JournalEntry) -> Self {
-        let amount_str = entry.amount.format_amount();
+        let amount_str = entry.amount.input_amount();
         let (debit_amount_str, credit_amount_str) = match entry.entry_type {
             EntryType::Debit => (amount_str, String::new()),
             EntryType::Credit => (String::new(), amount_str),
         };
         let (original_amount_str, original_currency) = match &entry.original {
-            Some(orig) => (orig.format_amount(), orig.currency.clone()),
+            Some(orig) => (orig.input_amount(), orig.currency.clone()),
             None => (String::new(), String::new()),
         };
 
@@ -60,14 +60,14 @@ impl EntryRow {
     }
 
     pub fn from_bank_prefill(prefill: &BankTransactionPrefill) -> Self {
-        let amount_str = prefill.amount.abs().format_amount();
+        let amount_str = prefill.amount.abs().input_amount();
         let (debit_amount_str, credit_amount_str) = if prefill.amount.amount >= 0 {
             (amount_str, String::new())
         } else {
             (String::new(), amount_str)
         };
         let (original_amount_str, original_currency) = match &prefill.original {
-            Some(orig) => (orig.abs().format_amount(), orig.currency.clone()),
+            Some(orig) => (orig.abs().input_amount(), orig.currency.clone()),
             None => (String::new(), String::new()),
         };
 
