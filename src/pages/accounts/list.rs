@@ -109,8 +109,10 @@ pub fn Accounts() -> Element {
         action_error.set(None);
         match delete_account(id).await {
             Ok(_) => {
-                selected.set(neighbour(&accounts_resource.peek(), id));
-                open.set(false);
+                if selected().is_none_or(|chosen| chosen == id) {
+                    selected.set(neighbour(&accounts_resource.peek(), id));
+                    open.set(false);
+                }
                 accounts_resource.restart();
             }
             Err(err) => action_error.set(Some((id, err.to_string()))),
