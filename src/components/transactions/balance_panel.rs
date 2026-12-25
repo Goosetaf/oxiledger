@@ -7,17 +7,17 @@ const FIGURE: &str = "font-figures text-lg font-bold tabular-nums wrap-anywhere"
 
 #[component]
 pub fn BalancePanel(
-    debit: Option<i64>,
-    credit: Option<i64>,
+    debit: Option<Money>,
+    credit: Option<Money>,
     currency: String,
     problem: Option<String>,
 ) -> Element {
-    let (held_debit, held_credit) = debit.zip(credit).unwrap_or_default();
-    let format_total = |amount: Option<i64>| {
-        amount.map_or_else(
-            || "Overflow".to_string(),
-            |total| Money::new(total, &currency).format_amount(),
-        )
+    let (held_debit, held_credit) = debit
+        .as_ref()
+        .zip(credit.as_ref())
+        .map_or((0, 0), |(debit, credit)| (debit.amount, credit.amount));
+    let format_total = |total: Option<Money>| {
+        total.map_or_else(|| "Overflow".to_string(), |total| total.format_amount())
     };
     let (tone, icon, verdict) = match problem {
         Some(problem) => (Tone::Error, icon::Kind::Alert, problem),
