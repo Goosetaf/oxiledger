@@ -593,6 +593,17 @@ async fn balances_are_exact_sums_of_debits_minus_credits() {
         assert_eq!(balance_of(cash), Some(eur("-9000001234.86")));
         assert_eq!(balance_of(unused), Some(Money::zero("EUR")));
         assert_eq!(balance_of(hidden), None);
+        assert_eq!(
+            balances
+                .iter()
+                .map(|balance| (balance.account_id, balance.account_type))
+                .collect::<Vec<_>>(),
+            [
+                (cash, AccountType::Asset),
+                (unused, AccountType::Equity),
+                (food, AccountType::Expense),
+            ]
+        );
 
         assert_eq!(
             storage.accounts.balance(id, food).await.unwrap(),
