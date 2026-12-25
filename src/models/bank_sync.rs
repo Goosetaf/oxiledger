@@ -53,6 +53,16 @@ impl BankAccountSummary {
             .or(self.iban.as_deref())
             .unwrap_or("Unnamed account")
     }
+
+    pub fn status(&self) -> &'static str {
+        if self.is_manual {
+            "Manual"
+        } else if self.is_expired() {
+            "Expired"
+        } else {
+            "Active"
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
