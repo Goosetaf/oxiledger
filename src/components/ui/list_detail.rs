@@ -23,17 +23,22 @@ pub fn ListDetail(
     let name = use_signal(|| None);
     let mut narrow = use_signal(|| false);
     let mut was_open = use_signal(|| false);
+    let mut last_row = use_signal(|| None::<Rc<MountedData>>);
     use_context_provider(|| Sheet { row, name, onclose });
 
     use_effect(move || {
         let (is_open, row, name) = (open(), row(), name());
         let closing = was_open.replace(is_open) && !is_open;
+        let moved = last_row
+            .replace(row.clone())
+            .zip(row.as_ref())
+            .is_some_and(|(last, row)| !Rc::ptr_eq(&last, row));
         let target = if is_open {
-            name
+            name.filter(|_| narrow())
         } else {
-            row.filter(|_| closing)
+            row.filter(|_| closing || moved)
         };
-        if let Some(target) = target.filter(|_| narrow()) {
+        if let Some(target) = target {
             spawn(async move {
                 let _ = target.set_focus(true).await;
             });

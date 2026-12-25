@@ -62,18 +62,14 @@ pub fn ListRow(
     let sheet = use_hook(try_consume_context::<Sheet>);
     let mut element = use_signal(|| None::<Rc<MountedData>>);
 
-    let onmounted = move |event: MountedEvent| {
-        element.set(Some(event.data()));
-        if let Some(mut sheet) = sheet {
-            if selected && sheet.row.peek().is_none() {
-                sheet.row.set(Some(event.data()));
-            }
+    use_effect(use_reactive(&selected, move |selected| {
+        if let Some(mut sheet) = sheet.filter(|_| selected && element().is_some()) {
+            sheet.row.set(element());
         }
-    };
+    }));
+
+    let onmounted = move |event: MountedEvent| element.set(Some(event.data()));
     let onselect = move |event| {
-        if let Some(mut sheet) = sheet {
-            sheet.row.set(element.peek().clone());
-        }
         if let Some(callback) = onclick {
             callback.call(event);
         }
