@@ -78,16 +78,19 @@ pub fn ListRow(
             callback.call(event);
         }
     };
+    let opens = to.is_some() || onclick.is_some();
     let content = rsx! {
         if let Some(icon) = icon {
             span { class: "flex shrink-0 items-center text-t3 card-shown:group-aria-[current]/row:text-lilac", {icon} }
         }
-        span { class: "flex min-w-0 flex-1 items-center gap-3 border-t border-s2 py-2 pr-13 max-phone:pr-11 max-narrow:pr-3
+        span { class: "flex min-w-0 flex-1 items-center gap-3 border-t border-s2 py-2
                 group-hover/row:border-transparent in-[li:first-child]:border-transparent in-[li:has(a:hover,button:hover)+li]:border-transparent
                 card-shown:group-aria-[current]/row:border-transparent card-shown:in-[li:has([aria-current])+li]:border-transparent",
+            class: if opens { "pr-13 max-phone:pr-11 max-narrow:pr-3" } else { "pr-4 max-phone:pr-3" },
             class: if muted { "text-t2" },
-            span { class: "flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 phone:flex-nowrap",
-                span { class: "min-w-0 wrap-anywhere phone:truncate", "{name}" }
+            span { class: "flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2",
+                class: if opens { "phone:flex-nowrap" },
+                span { class: "min-w-0 wrap-anywhere", class: if opens { "phone:truncate" }, "{name}" }
                 if let Some(code) = code {
                     span { class: "shrink-0 font-figures text-xs font-semibold tabular-nums text-t3 card-shown:group-aria-[current]/row:text-lilac/80", "{code}" }
                 }

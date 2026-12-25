@@ -7,7 +7,7 @@ pub fn AmountFigure(amount: Money) -> Element {
     let (whole, decimals) = formatted.split_at(formatted.find(',').unwrap_or(formatted.len()));
 
     rsx! {
-        p { class: "font-figures text-figure leading-none font-extrabold tracking-tight wrap-anywhere max-phone:text-[2.75rem]",
+        p { class: "font-figures text-figure leading-none font-extrabold tracking-tight wrap-anywhere max-phone:text-[min(2.75rem,11.25vw)]",
             span { class: "sr-only", "{amount}" }
             span { aria_hidden: "true",
                 "{whole}"
