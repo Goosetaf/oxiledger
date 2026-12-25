@@ -25,12 +25,14 @@
           inherit system overlays;
         };
 
-        rustToolchain = (pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml).override (old: {
-          extensions = old.extensions ++ [
+        rustToolchain = pkgs.rust-bin.stable.latest.default.override {
+          extensions = [
             "rust-src"
             "rust-analyzer"
+            "clippy"
           ];
-        });
+          targets = [ "wasm32-unknown-unknown" ];
+        };
 
         libraries = with pkgs; [
           openssl_3
