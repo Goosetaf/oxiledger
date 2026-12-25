@@ -195,7 +195,7 @@ fn Shell(user: CurrentUser) -> Element {
 
             if !open {
                 a {
-                    class: "fixed left-3 top-3 z-90 rounded-sm bg-sun px-4 py-2.5 font-semibold text-dk -translate-y-20 focus:translate-y-0",
+                    class: "fixed left-3 top-3 z-90 rounded-sm bg-sun px-4 py-2.5 font-semibold text-dk -translate-y-20 focus:translate-y-0 max-phone:sheet-open:invisible",
                     href: "#main",
                     onclick: move |event| {
                         event.prevent_default();

@@ -12,14 +12,14 @@ pub fn ListPanel(title: Option<String>, total: Option<String>, children: Element
             if let Some(title) = title {
                 h2 {
                     button {
-                        class: "group/panel flex min-h-16 w-full cursor-pointer items-center gap-3 rounded-lg py-2 pr-2 pl-4 text-left
+                        class: "group/panel flex min-h-16 w-full cursor-pointer items-center gap-3 rounded-lg py-2 pr-2 pl-4 text-left text-xl max-narrow:text-lg
                             -outline-offset-3 max-phone:gap-2 max-phone:pr-1 max-phone:pl-3",
                         r#type: "button",
                         aria_expanded: "{expanded}",
                         onclick: move |_| expanded.toggle(),
-                        span { class: "min-w-0 flex-1 text-xl leading-tight font-semibold tracking-tight wrap-anywhere", "{title}" }
+                        span { class: "min-w-0 flex-1 leading-tight font-semibold tracking-tight wrap-anywhere", "{title}" }
                         if let Some(total) = total {
-                            span { class: "font-figures text-xl font-bold tabular-nums", "{total}" }
+                            span { class: "font-figures font-bold tabular-nums", "{total}" }
                         }
                         span { class: "grid size-8 shrink-0 place-items-center rounded-sm text-t3 group-hover/panel:bg-s2 group-hover/panel:text-t1",
                             Icon {
@@ -82,7 +82,7 @@ pub fn ListRow(
         if let Some(icon) = icon {
             span { class: "flex shrink-0 items-center text-t3 card-shown:group-aria-[current]/row:text-lilac", {icon} }
         }
-        span { class: "flex min-w-0 flex-1 items-center gap-3 border-t border-s2 py-2 pr-13 max-phone:pr-11
+        span { class: "flex min-w-0 flex-1 items-center gap-3 border-t border-s2 py-2 pr-13 max-phone:pr-11 max-narrow:pr-3
                 group-hover/row:border-transparent in-[li:first-child]:border-transparent in-[li:has(a:hover,button:hover)+li]:border-transparent
                 card-shown:group-aria-[current]/row:border-transparent card-shown:in-[li:has([aria-current])+li]:border-transparent",
             class: if muted { "text-t2" },
