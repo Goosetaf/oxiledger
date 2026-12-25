@@ -77,6 +77,7 @@ pub fn DetailCard(
     label: Option<String>,
     icon: Option<Element>,
     actions: Option<Element>,
+    #[props(default)] full_length: bool,
     children: Element,
 ) -> Element {
     let Sheet {
@@ -86,8 +87,10 @@ pub fn DetailCard(
     } = use_context();
 
     rsx! {
-        div { class: "xl:sticky xl:top-3.5 rounded-card bg-prism p-px shadow-raised max-xl:h-full max-phone:rounded-none max-phone:p-0",
-            div { class: "flex flex-col rounded-card bg-s1 max-xl:h-full max-phone:rounded-none",
+        div {
+            class: "flex flex-col rounded-card bg-prism p-px shadow-raised xl:sticky xl:top-3.5 max-xl:h-full max-phone:rounded-none max-phone:p-0",
+            class: if !full_length { "xl:max-h-[calc(100dvh-1.75rem)]" },
+            div { class: "flex min-h-0 flex-1 flex-col overflow-hidden rounded-card bg-s1 max-phone:rounded-none",
                 div { class: "flex shrink-0 items-center gap-1.5 border-b border-line pt-safe-top pr-4 pl-1.5 phone:hidden",
                     button {
                         class: "my-2 flex min-h-11 cursor-pointer items-center gap-0.5 rounded-sm pr-3.5 pl-1 font-semibold",
@@ -98,7 +101,7 @@ pub fn DetailCard(
                     }
                     span { class: "truncate text-sm text-t2", aria_hidden: "true", "{name}" }
                 }
-                div { class: "flex flex-col gap-8 px-8 pt-6 pb-8 max-xl:min-h-0 max-xl:flex-1 max-xl:overflow-y-auto max-xl:overscroll-contain
+                div { class: "flex flex-col gap-8 min-h-0 flex-1 overflow-y-auto px-8 pt-6 pb-8 max-xl:overscroll-contain
                         max-phone:gap-6 max-phone:px-4 max-phone:pt-5 max-phone:pb-safe-end",
                     header { class: "flex items-start gap-4",
                         div { class: "min-w-0 flex-1",

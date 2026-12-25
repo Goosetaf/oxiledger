@@ -1,12 +1,12 @@
 @import "tailwindcss" source(none);
 @source "../src";
 
-@custom-variant sheet-open (html:has([data-sheet="open"]) &);
+@custom-variant sheet-open (&:where(html:has([data-sheet="open"]) *));
 @custom-variant card-shown {
   @media (width >= 80rem) {
     @slot;
   }
-  html:has([data-sheet="open"]) & {
+  &:where(html:has([data-sheet="open"]) *) {
     @slot;
   }
 }

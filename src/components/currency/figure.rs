@@ -12,8 +12,7 @@ pub fn AmountFigure(amount: Money) -> Element {
             span { aria_hidden: "true",
                 "{whole}"
                 span { class: "text-[.5em] font-bold whitespace-nowrap text-t2", "{decimals}" }
-                " "
-                span { class: "text-[.4em] font-bold tracking-normal text-t3", "{amount.currency}" }
+                span { class: "text-[.4em] font-bold tracking-normal text-t3", " {amount.currency}" }
             }
         }
     }
