@@ -1,5 +1,8 @@
 use super::{icon, Icon, IconButton, Page};
-use dioxus::prelude::*;
+use dioxus::{
+    html::{geometry::PixelsVector2D, ScrollBehavior},
+    prelude::*,
+};
 use std::rc::Rc;
 
 #[derive(Clone, Copy)]
@@ -85,6 +88,17 @@ pub fn DetailCard(
         onclose,
         ..
     } = use_context();
+    let mut body = use_signal(|| None::<Rc<MountedData>>);
+
+    use_effect(use_reactive((&name, &code), move |_| {
+        if let Some(body) = body.peek().clone() {
+            spawn(async move {
+                let _ = body
+                    .scroll(PixelsVector2D::zero(), ScrollBehavior::Instant)
+                    .await;
+            });
+        }
+    }));
 
     rsx! {
         div {
@@ -101,8 +115,10 @@ pub fn DetailCard(
                     }
                     span { class: "truncate text-sm text-t2", aria_hidden: "true", "{name}" }
                 }
-                div { class: "flex flex-col gap-8 min-h-0 flex-1 overflow-y-auto px-8 pt-6 pb-8 max-xl:overscroll-contain
+                div {
+                    class: "flex flex-col gap-8 min-h-0 flex-1 overflow-y-auto px-8 pt-6 pb-8 max-xl:overscroll-contain
                         max-phone:gap-6 max-phone:px-4 max-phone:pt-5 max-phone:pb-safe-end",
+                    onmounted: move |event| body.set(Some(event.data())),
                     header { class: "flex items-start gap-4",
                         div { class: "min-w-0 flex-1",
                             if let Some(label) = label {
