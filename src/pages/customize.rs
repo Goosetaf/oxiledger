@@ -71,7 +71,7 @@ pub fn Customize() -> Element {
                 div { class: "flex items-center justify-between gap-3",
                     Heading { "Navigation" }
                     Button {
-                        kind: button::Kind::Secondary,
+                        kind: button::Kind::Neutral,
                         size: button::Size::Small,
                         aria_label: "Reset navigation",
                         disabled: navigation == NavPreferences::default(),

@@ -39,7 +39,7 @@ pub fn OidcLogin() -> Element {
                     for provider in &providers {
                         ButtonLink {
                             to: NavigationTarget::External(format!("/auth/oidc/{}/start", provider.id)),
-                            kind: button::Kind::Secondary,
+                            kind: button::Kind::Neutral,
                             class: "w-full",
                             "Sign in with {provider.name}"
                         }

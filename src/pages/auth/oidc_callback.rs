@@ -20,7 +20,7 @@ pub fn OidcCallback() -> Element {
 
             ButtonLink {
                 to: crate::Route::Login {},
-                kind: button::Kind::Secondary,
+                kind: button::Kind::Neutral,
                 "Back to sign in"
             }
         }
