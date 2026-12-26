@@ -2,8 +2,8 @@ use crate::{
     components::{
         currency::input::CurrencyInput,
         ui::{
-            button, Button, ButtonLink, Card, Column, EmptyState, Field, Input, Notice, Page,
-            PageHeader, Select, Tone,
+            button, Button, ButtonLink, Card, EmptyState, Field, Input, Notice, Page, PageHeader,
+            Select, Tone,
         },
     },
     models::{bank_sync::AspspInfo, currency::DEFAULT_CURRENCY},
@@ -314,13 +314,9 @@ pub fn BankConnect(source_id: Option<Uuid>) -> Element {
         Page {
             PageHeader {
                 title: if source_id.is_some() { "Connect bank account" } else { "Add a bank account" },
-                subtitle: if source_id.is_some() {
-                    "Connect this manual bank account to a provider."
-                } else {
-                    "Choose how you want to add a bank account."
-                },
+                subtitle: if source_id.is_some() { "Connect this manual bank account to a provider." } else { "Choose how you want to add a bank account." },
                 ButtonLink {
-                    kind: button::Kind::Secondary,
+                    kind: button::Kind::Neutral,
                     to: crate::Route::BankAccounts {},
                     "Cancel"
                 }
@@ -348,12 +344,12 @@ pub fn BankConnect(source_id: Option<Uuid>) -> Element {
                         }
                     }
                 }
-            }
 
-            if selected_method() == "manual" && source_id.is_none() {
-                ManualBankAccountForm {}
-            } else if !selected_method().is_empty() {
-                BankPicker { provider_id: selected_method(), source_id }
+                if selected_method() == "manual" && source_id.is_none() {
+                    ManualBankAccountForm {}
+                } else if !selected_method().is_empty() {
+                    BankPicker { provider_id: selected_method(), source_id }
+                }
             }
         }
     }
@@ -456,9 +452,7 @@ fn ManualBankAccountForm() -> Element {
             }
 
             div { class: "flex flex-wrap items-center justify-end gap-3",
-                Button {
-                    r#type: "submit",
-                    disabled: submitting(),
+                Button { r#type: "submit", disabled: submitting(),
                     if submitting() {
                         "Saving..."
                     } else {
@@ -524,7 +518,7 @@ fn BankPicker(provider_id: String, source_id: Option<Uuid>) -> Element {
             Notice { "Redirecting to bank authorization..." }
         }
 
-        div { class: "grid gap-4 wide:grid-cols-3",
+        div { class: "grid gap-4 tablet:grid-cols-2",
             Field { label: "Country", r#for: "country-filter",
                 Select {
                     id: "country-filter",
@@ -580,77 +574,64 @@ fn BankPicker(provider_id: String, source_id: Option<Uuid>) -> Element {
         } else if filtered.is_empty() {
             EmptyState { description: "No banks found matching your filter." }
         } else {
-            table { class: "w-full border-separate border-spacing-0",
-                thead {
-                    tr {
-                        Column { "Bank" }
-                        Column { "Country" }
-                        Column { right: true, "Action" }
-                    }
-                }
-                tbody {
-                    for aspsp in filtered {
-                        tr {
-                            td { class: "border-t border-line p-3",
-                                div { class: "flex flex-col gap-2",
-                                    span { class: "font-medium text-t1 wrap-anywhere", "{aspsp.name}" }
-                                }
-                            }
-                            td { class: "border-t border-line p-3 font-figures text-t2", "{aspsp.country}" }
-                            td { class: "border-t border-line p-3 text-right",
-                                Button {
-                                    size: button::Size::Small,
-                                    disabled: selecting(),
-                                    onclick: {
-                                        let institution_id = aspsp
-                                            .institution_id
-                                            .clone()
-                                            .unwrap_or_else(|| aspsp.name.clone());
-                                        let institution_name = aspsp.name.clone();
-                                        let institution_country = aspsp.country.clone();
-                                        let provider_id = provider_id.clone();
-                                        let mut select_error = select_error;
-                                        let mut selecting = selecting;
-                                        let source_id = source_id;
-                                        move |_| {
-                                            let provider_id = provider_id.clone();
-                                            let institution_id = institution_id.clone();
-                                            let institution_name = institution_name.clone();
-                                            let institution_country = institution_country.clone();
-                                            async move {
-                                                select_error.set(None);
-                                                selecting.set(true);
+            ul { role: "list",
+                for aspsp in filtered {
+                    li { class: "flex min-h-14 items-center gap-3 border-t border-line py-2",
+                        span { class: "min-w-0 flex-1 wrap-anywhere", "{aspsp.name}" }
+                        span { class: "font-figures text-sm font-medium text-t3", "{aspsp.country}" }
+                        Button {
+                            kind: button::Kind::Neutral,
+                            size: button::Size::Small,
+                            aria_label: "Connect {aspsp.name}",
+                            disabled: selecting(),
+                            onclick: {
+                                let institution_id = aspsp
+                                    .institution_id
+                                    .clone()
+                                    .unwrap_or_else(|| aspsp.name.clone());
+                                let institution_name = aspsp.name.clone();
+                                let institution_country = aspsp.country.clone();
+                                let provider_id = provider_id.clone();
+                                let mut select_error = select_error;
+                                let mut selecting = selecting;
+                                let source_id = source_id;
+                                move |_| {
+                                    let provider_id = provider_id.clone();
+                                    let institution_id = institution_id.clone();
+                                    let institution_name = institution_name.clone();
+                                    let institution_country = institution_country.clone();
+                                    async move {
+                                        select_error.set(None);
+                                        selecting.set(true);
 
-                                                match start_bank_auth(
-                                                        provider_id.clone(),
-                                                        institution_id,
-                                                        institution_name,
-                                                        institution_country,
-                                                        source_id,
-                                                    )
-                                                    .await
+                                        match start_bank_auth(
+                                                provider_id.clone(),
+                                                institution_id,
+                                                institution_name,
+                                                institution_country,
+                                                source_id,
+                                            )
+                                            .await
+                                        {
+                                            Ok(redirect_url) => {
+                                                #[cfg(feature = "web")]
                                                 {
-                                                    Ok(redirect_url) => {
-                                                        #[cfg(feature = "web")]
-                                                        {
-                                                            use web_sys::window;
-                                                            if let Some(win) = window() {
-                                                                let _ = win.location().set_href(&redirect_url);
-                                                            }
-                                                        }
-                                                        let _ = redirect_url;
-                                                    }
-                                                    Err(e) => {
-                                                        select_error.set(Some(e.to_string()));
-                                                        selecting.set(false);
+                                                    use web_sys::window;
+                                                    if let Some(win) = window() {
+                                                        let _ = win.location().set_href(&redirect_url);
                                                     }
                                                 }
+                                                let _ = redirect_url;
+                                            }
+                                            Err(e) => {
+                                                select_error.set(Some(e.to_string()));
+                                                selecting.set(false);
                                             }
                                         }
-                                    },
-                                    "Connect"
+                                    }
                                 }
-                            }
+                            },
+                            "Connect"
                         }
                     }
                 }

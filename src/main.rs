@@ -22,8 +22,8 @@ use pages::{
         setup::Setup,
     },
     bank_accounts::{
-        connect::BankConnect, detail::BankAccountDetail, edit::BankAccountEdit, list::BankAccounts,
-        map::BankAccountMap, new::NewBankAccount,
+        connect::BankConnect, detail::BankAccountDetail, edit::BankAccountEdit,
+        layout::BankAccountsLayout, list::BankAccounts, map::BankAccountMap, new::NewBankAccount,
     },
     customize::Customize,
     dashboard::Dashboard,
@@ -70,12 +70,14 @@ enum Route {
             NewTransactionFromBank { bank_txn_id: Uuid },
             #[route("/transactions/:id/edit")]
             EditTransaction { id: Uuid },
-            #[route("/bank-accounts")]
-            BankAccounts {},
+            #[layout(BankAccountsLayout)]
+                #[route("/bank-accounts")]
+                BankAccounts {},
+                #[route("/bank-accounts/:id")]
+                BankAccountDetail { id: Uuid },
+            #[end_layout]
             #[route("/bank-accounts/new")]
             NewBankAccount {},
-            #[route("/bank-accounts/:id")]
-            BankAccountDetail { id: Uuid },
             #[route("/bank-accounts/:id/edit")]
             BankAccountEdit { id: Uuid },
             #[route("/bank-accounts/connect?:source_id")]
