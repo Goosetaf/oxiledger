@@ -24,6 +24,7 @@ pub fn IconButton(
     #[props(default)] class: String,
     #[props(default)] disabled: bool,
     onclick: EventHandler<MouseEvent>,
+    onmounted: Option<EventHandler<MountedEvent>>,
     children: Element,
 ) -> Element {
     rsx! {
@@ -33,6 +34,11 @@ pub fn IconButton(
             aria_label: label,
             disabled,
             onclick: move |event| onclick.call(event),
+            onmounted: move |event| {
+                if let Some(callback) = onmounted {
+                    callback.call(event);
+                }
+            },
             {children}
             Tooltip { label: label.clone() }
         }

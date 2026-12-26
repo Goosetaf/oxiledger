@@ -48,6 +48,7 @@ pub fn Button(
     aria_label: Option<String>,
     aria_pressed: Option<bool>,
     onclick: Option<EventHandler<MouseEvent>>,
+    onmounted: Option<EventHandler<MountedEvent>>,
     children: Element,
 ) -> Element {
     rsx! {
@@ -59,6 +60,11 @@ pub fn Button(
             aria_pressed,
             onclick: move |event| {
                 if let Some(callback) = onclick {
+                    callback.call(event);
+                }
+            },
+            onmounted: move |event| {
+                if let Some(callback) = onmounted {
                     callback.call(event);
                 }
             },
