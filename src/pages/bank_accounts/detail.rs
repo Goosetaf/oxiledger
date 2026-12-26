@@ -246,21 +246,7 @@ pub async fn disconnect_bank_account(id: Uuid) -> Result<(), ServerFnError> {
         crate::server::bank_sync_cache::clear_sync_attempt(id);
 
         if let Some(session) = account.session {
-            let remaining = storage
-                .bank_accounts
-                .count_for_connection(session.connection_id)
-                .await?;
-
-            if remaining == 0 {
-                if let Ok(provider) = crate::bank_sync::get_provider(&session.provider_id).await {
-                    let _ = provider.revoke_session(&session.provider_session_id).await;
-                }
-
-                storage
-                    .bank_accounts
-                    .delete_connection(user_id, session.connection_id)
-                    .await?;
-            }
+            super::cleanup_unused_connection(&storage, user_id, session).await?;
         }
     }
 
@@ -416,7 +402,7 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                                 ButtonLink {
                                     size: button::Size::Small,
                                     to: Route::BankConnect {
-                                        source_id: None,
+                                        source_id: Some(id),
                                     },
                                     "Reconnect"
                                 }

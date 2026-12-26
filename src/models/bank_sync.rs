@@ -42,6 +42,8 @@ pub struct BankAccountSummary {
     pub iban: Option<String>,
     pub currency: String,
     pub assignment: Option<BankAccountAssignment>,
+    pub bank_connection_id: Option<Uuid>,
+    pub provider_account_uid: Option<String>,
     pub aspsp_name: Option<String>,
     pub aspsp_country: Option<String>,
     pub provider_id: Option<String>,
@@ -173,6 +175,14 @@ pub struct ProviderBankAccountInfo {
     pub currency: String,
     #[serde(default)]
     pub already_linked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ConnectionMappingData {
+    pub connection_id: Uuid,
+    pub source_bank_account_id: Option<Uuid>,
+    pub provider_accounts: Vec<ProviderBankAccountInfo>,
+    pub existing_accounts: Vec<BankAccountSummary>,
 }
 
 #[cfg(feature = "server")]

@@ -100,6 +100,8 @@ type SummaryRow = (
     Option<String>,
     String,
     bool,
+    Option<Id>,
+    Option<String>,
     Option<String>,
     Option<String>,
     Option<String>,
@@ -165,6 +167,8 @@ fn load_summaries(
             bank_accounts::iban,
             bank_accounts::currency,
             bank_accounts::is_manual,
+            bank_accounts::bank_connection_id,
+            bank_accounts::provider_account_uid,
             bank_connections::aspsp_name.nullable(),
             bank_connections::aspsp_country.nullable(),
             bank_connections::provider_id.nullable(),
@@ -196,6 +200,8 @@ fn load_summaries(
                 iban,
                 currency,
                 is_manual,
+                bank_connection_id,
+                provider_account_uid,
                 aspsp_name,
                 aspsp_country,
                 provider_id,
@@ -207,6 +213,8 @@ fn load_summaries(
                 iban,
                 currency,
                 assignment: assignments.remove(&id.0),
+                bank_connection_id: bank_connection_id.map(|id| id.0),
+                provider_account_uid,
                 aspsp_name,
                 aspsp_country,
                 provider_id,
@@ -614,40 +622,70 @@ impl BankAccountRepository for BankAccountStore {
         connection_id: Uuid,
         account: ProviderAccount,
     ) -> StorageResult<bool> {
-        #[derive(AsChangeset)]
-        #[diesel(table_name = bank_accounts)]
-        struct ProvidedDetails {
-            iban: Option<String>,
-            name: Option<String>,
-        }
+        let keep_non_empty = |existing: Option<String>, incoming: Option<String>| {
+            existing
+                .filter(|value| !value.trim().is_empty())
+                .or(incoming)
+        };
 
         self.db
             .run(move |conn| {
                 write_transaction(conn, |conn| {
                     let currency = normalize_provider_currency(&account.currency)?;
-                    if owned_currency(conn, user_id, id)?.is_none() {
-                        return Ok(false);
-                    }
-                    ensure_currency_matches_active_ledger(conn, id, &currency)?;
-
-                    let updated = diesel::update(
+                    let Some((was_manual, old_currency, existing_name, existing_iban)) =
                         bank_accounts::table
                             .filter(bank_accounts::id.eq(Id(id)))
-                            .filter(bank_accounts::user_id.eq(Id(user_id))),
-                    )
-                    .set((
-                        ProvidedDetails {
-                            iban: account.iban,
-                            name: account.name,
-                        },
-                        bank_accounts::bank_connection_id.eq(Some(Id(connection_id))),
-                        bank_accounts::provider_account_uid.eq(Some(account.uid)),
-                        bank_accounts::currency.eq(currency),
-                        bank_accounts::is_manual.eq(false),
-                        bank_accounts::last_synced_at.eq(None::<Timestamp>),
-                        bank_accounts::balance.eq(None::<MinorUnits>),
-                    ))
-                    .execute(conn)?;
+                            .filter(bank_accounts::user_id.eq(Id(user_id)))
+                            .select((
+                                bank_accounts::is_manual,
+                                bank_accounts::currency,
+                                bank_accounts::name,
+                                bank_accounts::iban,
+                            ))
+                            .first::<(bool, String, Option<String>, Option<String>)>(conn)
+                            .optional()?
+                    else {
+                        return Ok(false);
+                    };
+                    ensure_currency_matches_active_ledger(conn, id, &currency)?;
+
+                    let name = keep_non_empty(existing_name, account.name);
+                    let iban = keep_non_empty(existing_iban, account.iban);
+                    let reset_sync_state = was_manual || old_currency != currency;
+
+                    let updated = if reset_sync_state {
+                        diesel::update(
+                            bank_accounts::table
+                                .filter(bank_accounts::id.eq(Id(id)))
+                                .filter(bank_accounts::user_id.eq(Id(user_id))),
+                        )
+                        .set((
+                            bank_accounts::name.eq(name),
+                            bank_accounts::iban.eq(iban),
+                            bank_accounts::bank_connection_id.eq(Some(Id(connection_id))),
+                            bank_accounts::provider_account_uid.eq(Some(account.uid)),
+                            bank_accounts::currency.eq(currency),
+                            bank_accounts::is_manual.eq(false),
+                            bank_accounts::last_synced_at.eq(None::<Timestamp>),
+                            bank_accounts::balance.eq(None::<MinorUnits>),
+                        ))
+                        .execute(conn)?
+                    } else {
+                        diesel::update(
+                            bank_accounts::table
+                                .filter(bank_accounts::id.eq(Id(id)))
+                                .filter(bank_accounts::user_id.eq(Id(user_id))),
+                        )
+                        .set((
+                            bank_accounts::name.eq(name),
+                            bank_accounts::iban.eq(iban),
+                            bank_accounts::bank_connection_id.eq(Some(Id(connection_id))),
+                            bank_accounts::provider_account_uid.eq(Some(account.uid)),
+                            bank_accounts::currency.eq(currency),
+                            bank_accounts::is_manual.eq(false),
+                        ))
+                        .execute(conn)?
+                    };
                     Ok(updated > 0)
                 })
             })

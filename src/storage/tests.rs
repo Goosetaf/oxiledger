@@ -1404,6 +1404,151 @@ async fn a_manual_bank_account_can_be_connected_and_disconnected() {
 }
 
 #[tokio::test]
+async fn reconnecting_an_existing_account_preserves_identity_name_and_sync_state() {
+    on_each_database(|storage| async move {
+        let id = user(&storage, "ada").await;
+        let ledger_id = personal_ledger(&storage, id).await;
+        storage
+            .ledgers
+            .update(ledger_id, None, Some("SEK"))
+            .await
+            .unwrap();
+        let checking = account(&storage, ledger_id, "Checking", AccountType::Asset).await;
+        let old_conn = connection(&storage, id, None).await;
+        let new_conn = connection(&storage, id, None).await;
+        let bank_accounts = &storage.bank_accounts;
+
+        let bank_account_id = bank_accounts
+            .map_provider_account(
+                id,
+                old_conn,
+                ProviderAccount {
+                    uid: "old-uid".to_string(),
+                    name: Some("Provider Name".to_string()),
+                    iban: Some("SE35 5000 0000 0549 1000 0003".to_string()),
+                    currency: "SEK".to_string(),
+                },
+                Some(assign(ledger_id, checking)),
+            )
+            .await
+            .unwrap();
+        bank_accounts
+            .update(
+                id,
+                bank_account_id,
+                BankAccountUpdate {
+                    name: "My Checking".to_string(),
+                    iban: Some("SE35 5000 0000 0549 1000 0003".to_string()),
+                    assignment: Some(assign(ledger_id, checking)),
+                },
+            )
+            .await
+            .unwrap();
+
+        storage
+            .bank_transactions
+            .import(
+                id,
+                bank_account_id,
+                "SEK",
+                vec![NewBankTransaction {
+                    external_id: "tx-1".to_string(),
+                    date: day(4),
+                    amount: Money::parse("250", "SEK").unwrap(),
+                    original: None,
+                    description: "Salary".to_string(),
+                    reference: None,
+                }],
+                Some(Money::parse("250", "SEK").unwrap()),
+                true,
+            )
+            .await
+            .unwrap();
+        let before = bank_accounts
+            .find(id, bank_account_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(before.last_synced_at.is_some());
+
+        assert!(bank_accounts
+            .connect_to_provider(
+                id,
+                bank_account_id,
+                new_conn,
+                ProviderAccount {
+                    uid: "new-uid".to_string(),
+                    name: Some("Renamed By Provider".to_string()),
+                    iban: None,
+                    currency: "SEK".to_string(),
+                },
+            )
+            .await
+            .unwrap());
+
+        let after = bank_accounts
+            .find(id, bank_account_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(after.bank_connection_id, Some(new_conn));
+        assert_eq!(after.provider_account_uid.as_deref(), Some("new-uid"));
+        assert_eq!(after.name.as_deref(), Some("My Checking"));
+        assert_eq!(after.iban.as_deref(), Some("SE35 5000 0000 0549 1000 0003"));
+        assert_eq!(after.balance, before.balance);
+        assert_eq!(after.last_synced_at, before.last_synced_at);
+        assert_eq!(
+            after.assignment.as_ref().map(|a| a.internal_account_id),
+            Some(checking)
+        );
+        assert_eq!(bank_accounts.count_for_connection(old_conn).await.unwrap(), 0);
+        assert_eq!(bank_accounts.count_for_connection(new_conn).await.unwrap(), 1);
+        assert_eq!(
+            storage
+                .bank_transactions
+                .list_pending(id, bank_account_id)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let listed = bank_accounts.list(id).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].bank_connection_id, Some(new_conn));
+        assert_eq!(listed[0].provider_account_uid.as_deref(), Some("new-uid"));
+
+        bank_accounts
+            .set_assignment(id, bank_account_id, None)
+            .await
+            .unwrap();
+        assert!(bank_accounts
+            .connect_to_provider(
+                id,
+                bank_account_id,
+                new_conn,
+                ProviderAccount {
+                    uid: "new-uid".to_string(),
+                    name: Some("EUR Name".to_string()),
+                    iban: None,
+                    currency: "EUR".to_string(),
+                },
+            )
+            .await
+            .unwrap());
+        let after_currency_change = bank_accounts
+            .find(id, bank_account_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(after_currency_change.currency, "EUR");
+        assert_eq!(after_currency_change.balance, None);
+        assert_eq!(after_currency_change.last_synced_at, None);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_bank_auth_state_can_be_consumed_once_by_its_user() {
     on_each_database(|storage| async move {
         let id = user(&storage, "ada").await;

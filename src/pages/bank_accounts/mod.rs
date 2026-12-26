@@ -74,6 +74,31 @@ pub(super) async fn resolve_assignment_target(
     Ok(target)
 }
 
+#[cfg(feature = "server")]
+pub(super) async fn cleanup_unused_connection(
+    storage: &crate::storage::Storage,
+    user_id: Uuid,
+    session: crate::storage::bank_accounts::ProviderSession,
+) -> Result<(), ServerFnError> {
+    let remaining = storage
+        .bank_accounts
+        .count_for_connection(session.connection_id)
+        .await?;
+
+    if remaining == 0 {
+        if let Ok(provider) = crate::bank_sync::get_provider(&session.provider_id).await {
+            let _ = provider.revoke_session(&session.provider_session_id).await;
+        }
+
+        storage
+            .bank_accounts
+            .delete_connection(user_id, session.connection_id)
+            .await?;
+    }
+
+    Ok(())
+}
+
 #[component]
 pub(super) fn AssignmentFields(
     id_prefix: String,
