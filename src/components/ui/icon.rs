@@ -18,6 +18,7 @@ pub enum Kind {
     Alert,
     Archive,
     Restore,
+    Import,
 }
 
 const TONE: &str = ".28";
@@ -83,6 +84,9 @@ impl Kind {
             },
             Self::Restore => rsx! {
                 path { d: "M4.5 12a7.5 7.5 0 1 0 2.3-5.4L4.5 9M4.5 4.5V9H9" }
+            },
+            Self::Import => rsx! {
+                path { d: "M12 4v10M7.5 9.5 12 14l4.5-4.5M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15" }
             },
         }
     }

@@ -25,7 +25,6 @@ pub enum Expansion {
     #[default]
     None,
     Actions,
-    Details,
 }
 
 #[component]
@@ -33,7 +32,6 @@ pub fn Row(#[props(default)] expansion: Expansion, children: Element) -> Element
     let behavior = match expansion {
         Expansion::None => "",
         Expansion::Actions => "max-tablet:has-checked:bg-s2",
-        Expansion::Details => "has-checked:bg-s2 has-checked:[&+tr]:bg-s2 tablet:has-checked:[&+tr]:table-row max-tablet:has-checked:[&+tr]:block",
     };
     rsx! {
         tr {

@@ -1,12 +1,13 @@
-use super::list_accounts_for_txn;
-use crate::components::ui::{
-    button, table, Button, ButtonLink, Cell, Column, EmptyState, Metric, Metrics, Notice, Page,
-    PageHeader, Row, Table, Tone,
+use crate::{
+    components::ui::{
+        button, icon, Button, ButtonLink, EmptyState, Heading, Icon, Notice, Page, PageHeader, Tone,
+    },
+    models::transaction::{EntryType, Transaction},
+    Route,
 };
+use chrono::{Datelike, Local, NaiveDate, NaiveWeek, Weekday};
 use dioxus::prelude::*;
 use uuid::Uuid;
-
-use crate::models::transaction::{EntryType, JournalEntry, Transaction};
 
 #[get("/api/transactions")]
 async fn list_transactions() -> Result<Vec<Transaction>, ServerFnError> {
@@ -41,194 +42,218 @@ async fn delete_transaction(id: Uuid) -> Result<(), ServerFnError> {
     Ok(())
 }
 
-fn entry_account_label(entry: &JournalEntry) -> String {
-    match (entry.account_code.as_deref(), entry.account_name.as_deref()) {
-        (Some(code), Some(name)) => format!("{} - {}", code, name),
-        (_, Some(name)) => name.to_string(),
-        _ => "Unknown account".to_string(),
-    }
+fn week_of(date: NaiveDate) -> NaiveWeek {
+    date.week(Weekday::Mon)
 }
 
-fn entry_original_label(entry: &JournalEntry) -> Option<String> {
-    let orig = entry.original.as_ref()?;
-    Some(entry.amount.format_receipt("Original:", orig))
+#[derive(Clone, Copy, PartialEq)]
+struct Today(NaiveDate);
+
+impl Today {
+    fn week_label(self, week: NaiveWeek) -> String {
+        if week == week_of(self.0) {
+            return "This week".to_string();
+        }
+        let (first, last) = (week.first_day(), week.last_day());
+        if first.year() != last.year() {
+            return format!(
+                "{} – {}",
+                first.format("%-d %b %Y"),
+                last.format("%-d %b %Y")
+            );
+        }
+        let dates = if first.month() == last.month() {
+            format!("{}–{}", first.day(), last.format("%-d %b"))
+        } else {
+            format!("{} – {}", first.format("%-d %b"), last.format("%-d %b"))
+        };
+        if last.year() == self.0.year() {
+            dates
+        } else {
+            format!("{dates} {}", last.year())
+        }
+    }
+
+    fn day_label(self, date: NaiveDate) -> String {
+        match (self.0 - date).num_days() {
+            0 => "Today".to_string(),
+            1 => "Yesterday".to_string(),
+            _ => date.format("%-d %b").to_string(),
+        }
+    }
 }
 
 #[component]
 pub fn Transactions() -> Element {
-    let mut txns_resource = use_loader(list_transactions)?;
-    let accounts = use_loader(list_accounts_for_txn)?.read().clone();
-    let mut action_error = use_signal(|| None::<String>);
+    let mut transactions = use_loader(list_transactions)?;
+    let server_today = use_server_cached(|| Local::now().date_naive());
+    let mut today = use_signal(|| server_today);
 
-    let handle_delete = move |id: Uuid| async move {
-        action_error.set(None);
+    use_effect(move || today.set(Local::now().date_naive()));
+
+    let today = Today(today());
+    let transactions_by_date = transactions.read();
+    let count = transactions_by_date.len();
+    let weeks = transactions_by_date
+        .chunk_by(|a, b| week_of(a.date) == week_of(b.date))
+        .map(|week| (week_of(week[0].date), week.to_vec()));
+
+    rsx! {
+        div { class: "max-w-4xl",
+            Page {
+                PageHeader {
+                    title: "Transactions",
+                    subtitle: (count > 0).then(|| format!("{count} in total")),
+                }
+
+                if count == 0 {
+                    EmptyState {
+                        title: "No transactions yet",
+                        description: "Use New transaction to post your first balanced transaction.",
+                    }
+                }
+
+                for (week , week_transactions) in weeks {
+                    section { key: "{week.first_day()}",
+                        Heading { class: "mb-2.5 px-1.5", {today.week_label(week)} }
+                        ul { class: "rounded-card bg-s1 p-1.5 max-phone:p-1", role: "list",
+                            for transaction in week_transactions {
+                                TransactionRow {
+                                    key: "{transaction.id}",
+                                    transaction,
+                                    today,
+                                    ondeleted: move |_| transactions.restart(),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn TransactionRow(transaction: Transaction, today: Today, ondeleted: EventHandler) -> Element {
+    let mut expanded = use_signal(|| false);
+    let mut delete_error = use_signal(|| None::<String>);
+
+    let id = transaction.id;
+    let total = transaction
+        .total()
+        .map_or_else(|| "Overflow".to_string(), |total| total.to_string());
+    let sides = [EntryType::Debit, EntryType::Credit];
+
+    let handle_delete = move |_| async move {
+        delete_error.set(None);
         match delete_transaction(id).await {
-            Ok(_) => txns_resource.restart(),
-            Err(err) => action_error.set(Some(err.to_string())),
+            Ok(_) => ondeleted.call(()),
+            Err(err) => delete_error.set(Some(err.to_string())),
         }
     };
 
-    let txns = txns_resource.read().clone();
-
-    let transaction_count = txns.len();
-    let line_count: usize = txns.iter().map(|txn| txn.entries.len()).sum();
-    let transaction_rows: Vec<_> = txns
-        .iter()
-        .map(|txn| {
-            let formatted_total = txn
-                .total()
-                .map(|money| money.to_string())
-                .unwrap_or_else(|| "Overflow".to_string());
-            (txn.id, txn.clone(), formatted_total)
-        })
-        .collect();
-
     rsx! {
-        Page {
-            PageHeader {
-                title: "Transactions",
-                subtitle: "Review activity and create manual entries.",
-                hide_subtitle_on_mobile: true,
-                ButtonLink {
-                    class: "max-tablet:hidden",
-                    to: crate::Route::NewTransaction {},
-                    "New transaction"
-                }
-            }
-
-            Metrics { class: "max-tablet:hidden",
-                Metric { label: "Transactions", "{transaction_count}" }
-                Metric { label: "Entry Lines", "{line_count}" }
-                Metric { label: "Active Accounts", "{accounts.len()}" }
-            }
-
-            section { class: "min-w-0 rounded-card bg-s1",
-
-                if let Some(err) = action_error() {
-                    Notice { tone: Tone::Error, "{err}" }
-                }
-
-                if txns.is_empty() {
-                    EmptyState {
-                        title: "No transactions yet",
-                        description: "Open the composer and post your first balanced transaction.",
+        li { class: "border-line not-first:border-t",
+            button {
+                class: "group/row flex min-h-18 w-full cursor-pointer items-center gap-4 rounded-lg px-3.5 py-2.5 text-left
+                    -outline-offset-3 transition-colors not-aria-expanded:hover:bg-s2 max-phone:gap-3 max-phone:px-2.5",
+                r#type: "button",
+                aria_expanded: "{expanded}",
+                aria_controls: "transaction-{id}",
+                onclick: move |_| expanded.toggle(),
+                span { class: "min-w-0 flex-1",
+                    span { class: "line-clamp-2 leading-snug font-medium wrap-anywhere group-aria-expanded/row:line-clamp-none",
+                        "{transaction.description}"
                     }
-                } else {
-                    Table {
-                        thead {
-                            tr {
-                                Column { "Date" }
-                                Column { "Transaction" }
-                                Column { "Reference" }
-                                Column { right: true, "Amount" }
+                    span { class: "mt-0.5 flex items-center gap-x-2 text-sm text-t2 max-phone:flex-wrap",
+                        span { class: "truncate", {transaction.accounts_label()} }
+                        if transaction.is_from_bank() {
+                            span { class: "flex shrink-0 items-center gap-1 text-t3",
+                                Icon { kind: icon::Kind::Import, class: "size-4" }
+                                "From bank"
                             }
                         }
-                        tbody {
-                            for (txn_id , txn , total) in transaction_rows {
-                                Row { expansion: table::Expansion::Details,
-                                    Cell {
-                                        kind: table::Kind::Date,
-                                        toggle: "txn-{txn_id}-toggle",
-                                        "{txn.date}"
+                    }
+                }
+                span { class: "shrink-0 text-right",
+                    span { class: "block font-figures font-bold tabular-nums", "{total}" }
+                    time { class: "block text-sm text-t3", datetime: "{transaction.date}",
+                        {today.day_label(transaction.date)}
+                    }
+                }
+                Icon {
+                    kind: icon::Kind::Chevron,
+                    class: "size-5.5 text-t2 transition-transform duration-500 ease-spring group-aria-expanded/row:rotate-180",
+                }
+            }
+            div {
+                id: "transaction-{id}",
+                class: "grid transition-[grid-template-rows] duration-500 ease-settle",
+                class: if expanded() { "grid-rows-[1fr]" } else { "grid-rows-[0fr]" },
+                "inert": if !expanded() { "true" },
+                div { class: "min-h-0 overflow-hidden",
+                    div {
+                        class: "mx-3.5 mb-3.5 rounded-lg bg-s2 px-4 pt-3.5 pb-3 transition duration-500 ease-spring
+                            max-phone:mx-2 max-phone:mb-2.5 max-phone:p-3 max-narrow:mx-0",
+                        class: if !expanded() { "-translate-y-2.5 scale-98 opacity-0" },
+                        table { class: "w-full text-sm phone:text-base",
+                            thead { class: "text-xs text-t3 *:*:pb-1.5 *:*:font-medium",
+                                tr {
+                                    th { class: "text-left", "Account" }
+                                    for side in sides {
+                                        th { class: "pl-2.5 text-right", "{side}" }
                                     }
-                                    Cell {
-                                        kind: table::Kind::Name,
-                                        toggle: "txn-{txn_id}-toggle",
-                                        "{txn.description}"
-                                    }
-                                    Cell {
-                                        kind: table::Kind::Meta,
-                                        toggle: "txn-{txn_id}-toggle",
-                                        class: "tablet:text-t2",
-                                        {txn.reference.clone().unwrap_or_else(|| "".to_string())}
-                                    }
-                                    Cell {
-                                        kind: table::Kind::Amount,
-                                        toggle: "txn-{txn_id}-toggle",
-                                        expandable: true,
-                                        "{total}"
-                                        input {
-                                            id: "txn-{txn_id}-toggle",
-                                            class: "sr-only",
-                                            aria_label: "Show details for {txn.description}",
-                                            r#type: "checkbox",
-                                            r#autocomplete: "off",
+                                }
+                            }
+                            tbody { class: "align-baseline",
+                                for entry in &transaction.entries {
+                                    tr { class: "border-t border-line",
+                                        td { class: "py-2",
+                                            div { class: "gap-x-2 wrap-anywhere phone:flex phone:items-baseline",
+                                                if let Some(code) = &entry.account_code {
+                                                    span { class: "shrink-0 font-figures text-xs font-semibold tabular-nums text-t3 max-phone:block", "{code}" }
+                                                }
+                                                {entry.account_display_name()}
+                                            }
+                                            if let Some(memo) = &entry.memo {
+                                                p { class: "text-sm wrap-anywhere text-t2", "{memo}" }
+                                            }
+                                            if let Some(original) = entry.original_label() {
+                                                p { class: "font-figures text-sm wrap-anywhere tabular-nums text-t3", "{original}" }
+                                            }
+                                        }
+                                        for side in sides {
+                                            td { class: "py-2 pl-2.5 text-right font-figures font-semibold tabular-nums phone:w-30 max-narrow:text-xs",
+                                                if entry.entry_type == side {
+                                                    {entry.amount.format_amount()}
+                                                }
+                                            }
                                         }
                                     }
                                 }
-
-                                tr { class: "hidden max-tablet:*:block",
-                                    td { colspan: 4,
-                                        div { class: "flex flex-col gap-3 px-4 pb-4 tablet:pt-3",
-                                            table { class: "w-full text-sm tablet:text-base [&_td]:py-3 [&_td]:align-top [&_tr:not(:first-child)]:border-t [&_tr]:border-line",
-                                                thead {
-                                                    tr {
-                                                        Column { "Account" }
-                                                        Column { right: true,
-                                                            "Debit"
-                                                        }
-                                                        Column { right: true,
-                                                            "Credit"
-                                                        }
-                                                    }
-                                                }
-                                                tbody {
-                                                    for entry in txn.entries {
-                                                        tr {
-                                                            td {
-                                                                div { class: "flex flex-col gap-0.5 tablet:gap-2",
-                                                                    span {
-                                                                        "{entry_account_label(&entry)}"
-                                                                    }
-                                                                    if let Some(memo) = entry.memo.clone() {
-                                                                        span { class: "text-sm text-t3",
-                                                                            "{memo}"
-                                                                        }
-                                                                    }
-                                                                    if let Some(original) = entry_original_label(&entry) {
-                                                                        span { class: "text-sm text-t3 font-figures tabular-nums",
-                                                                            "{original}"
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                            td { class: "text-right font-figures tabular-nums font-semibold",
-                                                                if entry.entry_type == EntryType::Debit {
-                                                                    "{entry.amount.format_amount()}"
-                                                                } else {
-                                                                    ""
-                                                                }
-                                                            }
-                                                            td { class: "text-right font-figures tabular-nums font-semibold",
-                                                                if entry.entry_type == EntryType::Credit {
-                                                                    "{entry.amount.format_amount()}"
-                                                                } else {
-                                                                    ""
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            div { class: "flex flex-wrap items-center gap-2 tablet:justify-end",
-                                                ButtonLink {
-                                                    kind: button::Kind::Secondary,
-                                                    size: button::Size::Small,
-                                                    to: crate::Route::EditTransaction {
-                                                        id: txn.id,
-                                                    },
-                                                    "Edit"
-                                                }
-                                                Button {
-                                                    kind: button::Kind::Danger,
-                                                    size: button::Size::Small,
-                                                    class: "max-tablet:ml-auto",
-                                                    onclick: move |_| handle_delete(txn.id),
-                                                    "Delete"
-                                                }
-                                            }
-                                        }
-                                    }
+                            }
+                        }
+                        if let Some(error) = delete_error() {
+                            Notice { tone: Tone::Error, class: "mt-2.5", "{error}" }
+                        }
+                        div { class: "mt-2.5 flex flex-wrap items-center gap-2.5",
+                            if let Some(reference) = &transaction.reference {
+                                p { class: "text-sm wrap-anywhere text-t2", "Reference {reference}" }
+                            }
+                            div { class: "ml-auto flex gap-2.5",
+                                ButtonLink {
+                                    kind: button::Kind::Secondary,
+                                    size: button::Size::Small,
+                                    to: Route::EditTransaction { id },
+                                    Icon { kind: icon::Kind::Edit, class: "size-4.5" }
+                                    "Edit"
+                                }
+                                Button {
+                                    kind: button::Kind::Danger,
+                                    size: button::Size::Small,
+                                    onclick: handle_delete,
+                                    Icon { kind: icon::Kind::Delete, class: "size-4.5" }
+                                    "Delete"
                                 }
                             }
                         }
@@ -236,5 +261,41 @@ pub fn Transactions() -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn date(text: &str) -> NaiveDate {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn weeks_run_from_monday_to_sunday() {
+        assert!(week_of(date("2026-10-19")) == week_of(date("2026-10-25")));
+        assert!(week_of(date("2026-10-25")) != week_of(date("2026-10-26")));
+        assert!(week_of(date("2026-12-28")) == week_of(date("2027-01-03")));
+    }
+
+    #[test]
+    fn week_headings_show_the_year_only_when_it_is_needed() {
+        let today = Today(date("2026-10-26"));
+        for (day, expected) in [
+            ("2026-11-01", "This week"),
+            ("2026-10-25", "19–25 Oct"),
+            ("2026-10-01", "28 Sep – 4 Oct"),
+            ("2027-01-01", "28 Dec 2026 – 3 Jan 2027"),
+            ("2026-01-01", "29 Dec 2025 – 4 Jan 2026"),
+            ("2025-10-26", "20–26 Oct 2025"),
+            ("2025-10-01", "29 Sep – 5 Oct 2025"),
+        ] {
+            assert_eq!(today.week_label(week_of(date(day))), expected);
+        }
+        assert_eq!(
+            Today(date("2026-12-28")).week_label(week_of(date("2027-01-03"))),
+            "This week"
+        );
     }
 }
