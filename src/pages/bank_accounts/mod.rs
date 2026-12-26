@@ -17,12 +17,12 @@ pub mod new;
 pub(super) fn parse_assignment_selection(
     ledger_id: &str,
     internal_account_id: &str,
-) -> Result<(Option<Uuid>, Option<Uuid>), String> {
+) -> Result<Option<crate::models::bank_sync::BankAccountAssignmentTarget>, String> {
     let ledger = ledger_id.trim();
     let account = internal_account_id.trim();
 
     if ledger.is_empty() && account.is_empty() {
-        return Ok((None, None));
+        return Ok(None);
     }
     if ledger.is_empty() {
         return Err("Select a ledger for the chosen ledger account.".to_string());
@@ -39,46 +39,38 @@ pub(super) fn parse_assignment_selection(
     let account_uuid =
         Uuid::parse_str(account).map_err(|_| "Invalid ledger account selection.".to_string())?;
 
-    Ok((Some(ledger_uuid), Some(account_uuid)))
+    Ok(Some(
+        crate::models::bank_sync::BankAccountAssignmentTarget {
+            ledger_id: ledger_uuid,
+            internal_account_id: account_uuid,
+        },
+    ))
 }
 
 #[cfg(feature = "server")]
 pub(super) async fn resolve_assignment_target(
     storage: &crate::storage::Storage,
     user_id: Uuid,
-    ledger_id: Option<Uuid>,
-    internal_account_id: Option<Uuid>,
+    target: Option<crate::models::bank_sync::BankAccountAssignmentTarget>,
     existing: Option<&BankAccountAssignment>,
-) -> Result<Option<crate::storage::bank_accounts::BankAccountAssignmentTarget>, ServerFnError> {
-    use crate::{
-        models::ledger::LedgerRole,
-        storage::bank_accounts::BankAccountAssignmentTarget,
-    };
+) -> Result<Option<crate::models::bank_sync::BankAccountAssignmentTarget>, ServerFnError> {
+    use crate::models::ledger::LedgerRole;
 
-    match (ledger_id, internal_account_id) {
-        (Some(ledger_id), Some(internal_account_id)) => {
-            let unchanged = existing.is_some_and(|a| {
-                a.ledger_id == ledger_id && a.internal_account_id == internal_account_id
-            });
-            if !unchanged {
-                crate::server::auth::require_writable_ledger_for(
-                    storage,
-                    user_id,
-                    ledger_id,
-                    LedgerRole::Editor,
-                )
-                .await?;
-            }
-            Ok(Some(BankAccountAssignmentTarget {
-                ledger_id,
-                internal_account_id,
-            }))
+    if let Some(target) = target {
+        let unchanged = existing.is_some_and(|a| {
+            a.ledger_id == target.ledger_id && a.internal_account_id == target.internal_account_id
+        });
+        if !unchanged {
+            crate::server::auth::require_writable_ledger_for(
+                storage,
+                user_id,
+                target.ledger_id,
+                LedgerRole::Editor,
+            )
+            .await?;
         }
-        (None, None) => Ok(None),
-        _ => Err(ServerFnError::new(
-            "Both ledger and ledger account are required to assign a bank account",
-        )),
     }
+    Ok(target)
 }
 
 #[component]
@@ -97,12 +89,7 @@ pub(super) fn AssignmentFields(
     let eligible_ledgers: Vec<_> = active_ledger
         .ledgers()
         .into_iter()
-        .filter(|l| {
-            !l.archived
-                && l.role.can_edit()
-                && !normalized_currency.is_empty()
-                && l.base_currency.eq_ignore_ascii_case(&normalized_currency)
-        })
+        .filter(|l| l.can_assign_currency(&normalized_currency))
         .collect();
 
     let preserved_assignment = current_assignment
@@ -209,13 +196,18 @@ mod tests {
 
     #[test]
     fn parse_assignment_selection_requires_both_or_neither() {
-        assert_eq!(parse_assignment_selection("", ""), Ok((None, None)));
+        assert_eq!(parse_assignment_selection("", ""), Ok(None));
 
         let ledger = Uuid::new_v4();
         let account = Uuid::new_v4();
         assert_eq!(
             parse_assignment_selection(&ledger.to_string(), &account.to_string()),
-            Ok((Some(ledger), Some(account)))
+            Ok(Some(
+                crate::models::bank_sync::BankAccountAssignmentTarget {
+                    ledger_id: ledger,
+                    internal_account_id: account,
+                }
+            ))
         );
 
         assert!(parse_assignment_selection(&ledger.to_string(), "").is_err());

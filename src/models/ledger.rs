@@ -84,6 +84,19 @@ pub struct LedgerSummary {
     pub currency_locked: bool,
 }
 
+impl LedgerSummary {
+    pub fn can_write(&self) -> bool {
+        self.role.can_edit() && !self.archived
+    }
+
+    pub fn can_assign_currency(&self, currency: &str) -> bool {
+        let normalized = currency.trim();
+        self.can_write()
+            && !normalized.is_empty()
+            && self.base_currency.eq_ignore_ascii_case(normalized)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LedgerMember {
     pub user_id: Uuid,

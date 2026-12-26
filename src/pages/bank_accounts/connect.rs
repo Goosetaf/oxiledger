@@ -373,12 +373,7 @@ fn ManualBankAccountForm() -> Element {
         let still_valid = Uuid::parse_str(&selected_ledger)
             .ok()
             .and_then(|id| active_ledger.for_id(id))
-            .is_some_and(|l| {
-                !l.archived
-                    && l.role.can_edit()
-                    && l.base_currency
-                        .eq_ignore_ascii_case(current_currency.trim())
-            });
+            .is_some_and(|l| l.can_assign_currency(&current_currency));
         if !still_valid {
             ledger_id_str.set(String::new());
             internal_account_id_str.set(String::new());
@@ -389,7 +384,7 @@ fn ManualBankAccountForm() -> Element {
         e.prevent_default();
         local_error.set(None);
 
-        let (ledger_id, internal_account_id) =
+        let assignment =
             match super::parse_assignment_selection(&ledger_id_str(), &internal_account_id_str()) {
                 Ok(selection) => selection,
                 Err(err) => {
@@ -404,15 +399,7 @@ fn ManualBankAccountForm() -> Element {
         let name = name();
         let currency = currency();
         spawn(async move {
-            match super::new::create_manual_bank_account(
-                name,
-                iban,
-                currency,
-                ledger_id,
-                internal_account_id,
-            )
-            .await
-            {
+            match super::new::create_manual_bank_account(name, iban, currency, assignment).await {
                 Ok(_) => {
                     let _ = nav.push(crate::Route::BankAccounts {});
                 }

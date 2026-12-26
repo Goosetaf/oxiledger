@@ -4,34 +4,46 @@ use crate::components::ui::{
 };
 use crate::layouts::signed_in::use_active_ledger;
 use crate::models::{
-    currency::{Money, DEFAULT_CURRENCY},
+    currency::Money,
     transaction::{net_position, AccountBalance},
 };
 use dioxus::prelude::*;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct DashboardBalances {
+    currency: String,
+    balances: Vec<AccountBalance>,
+}
+
 #[get("/api/ledgers/:ledger_id/balances")]
-async fn get_account_balances(ledger_id: Uuid) -> Result<Vec<AccountBalance>, ServerFnError> {
+async fn get_account_balances(ledger_id: Uuid) -> Result<DashboardBalances, ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::models::ledger::LedgerRole;
         use crate::server::auth::require_ledger_role;
 
         let (storage, access) = require_ledger_role(ledger_id, LedgerRole::Viewer).await?;
+        let balances = storage.accounts.balances(access.ledger_id()).await?;
 
-        return Ok(storage.accounts.balances(access.ledger_id()).await?);
+        return Ok(DashboardBalances {
+            currency: access.base_currency().to_string(),
+            balances,
+        });
     }
 
     #[allow(unreachable_code)]
-    Ok(vec![])
+    Err(ServerFnError::new("Server only"))
 }
 
 #[component]
 pub fn Dashboard(ledger_id: Uuid) -> Element {
     let active_ledger = use_active_ledger();
-    let balances = use_loader(use_reactive!(|ledger_id| get_account_balances(ledger_id)))?
+    let data = use_loader(use_reactive!(|ledger_id| get_account_balances(ledger_id)))?
         .read()
         .clone();
+    let balances = data.balances;
     let can_write = active_ledger.can_write(ledger_id);
 
     let active_accounts = balances.len();
@@ -40,11 +52,7 @@ pub fn Dashboard(ledger_id: Uuid) -> Element {
         .filter(|balance| balance.balance.amount >= 0)
         .count();
     let total_balance = if balances.is_empty() {
-        let currency = active_ledger
-            .for_id(ledger_id)
-            .map(|l| l.base_currency)
-            .unwrap_or_else(|| DEFAULT_CURRENCY.to_string());
-        Some(Money::zero(currency))
+        Some(Money::zero(data.currency))
     } else {
         net_position(&balances)
     };

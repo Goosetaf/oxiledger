@@ -5,12 +5,7 @@ use uuid::Uuid;
 use super::StorageResult;
 use crate::bank_sync::provider::ProviderBankAccount;
 use crate::models::bank_sync::{BankAccountRecord, BankAccountSummary};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BankAccountAssignmentTarget {
-    pub ledger_id: Uuid,
-    pub internal_account_id: Uuid,
-}
+pub use crate::models::bank_sync::BankAccountAssignmentTarget;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BankAccountDetails {

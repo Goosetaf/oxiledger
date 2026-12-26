@@ -201,7 +201,8 @@ fn unlink_bank_transactions(
         diesel::update(
             bank_transactions::table
                 .filter(bank_transactions::ledger_id.eq(Some(Id(ledger_id))))
-                .filter(bank_transactions::id.eq_any(linked_ids)),
+                .filter(bank_transactions::id.eq_any(linked_ids))
+                .filter(bank_transactions::status.eq("linked")),
         )
         .set(bank_transactions::status.eq("pending"))
         .execute(conn)?;

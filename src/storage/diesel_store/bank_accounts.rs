@@ -233,25 +233,23 @@ fn owned_currency(conn: &mut DbConnection, user_id: Uuid, id: Uuid) -> QueryResu
         .optional()
 }
 
-fn active_ledger_currency(
-    conn: &mut DbConnection,
-    bank_account_id: Uuid,
-) -> QueryResult<Option<String>> {
-    baa::table
-        .inner_join(ledgers::table)
-        .filter(baa::bank_account_id.eq(Id(bank_account_id)))
-        .filter(baa::effective_to.is_null())
-        .select(ledgers::base_currency)
-        .first::<String>(conn)
-        .optional()
-}
-
 fn ensure_currency_matches_active_ledger(
     conn: &mut DbConnection,
     bank_account_id: Uuid,
     currency: &str,
 ) -> StorageResult<()> {
-    if let Some(ledger_currency) = active_ledger_currency(conn, bank_account_id)? {
+    let active_ledger_id = baa::table
+        .filter(baa::bank_account_id.eq(Id(bank_account_id)))
+        .filter(baa::effective_to.is_null())
+        .select(baa::ledger_id)
+        .first::<Id>(conn)
+        .optional()?;
+    if let Some(ledger_id) = active_ledger_id {
+        let (_, ledger_currency, _) = super::ledgers::lock_ledger_state(
+            conn,
+            ledger_id.0,
+            super::ledgers::LockMode::Shared,
+        )?;
         if ledger_currency != currency {
             return Err(StorageError::Conflict(format!(
                 "Provider account currency ({currency}) does not match assigned ledger currency ({ledger_currency})"
@@ -288,24 +286,17 @@ fn apply_assignment(
     }
 
     if let Some(target) = target {
-        let ledger = if let DbConnection::Postgres(pg) = conn {
-            ledgers::table
-                .find(Id(target.ledger_id))
-                .for_share()
-                .select((ledgers::base_currency, ledgers::archived_at))
-                .first::<(String, Option<Timestamp>)>(pg)
-                .optional()?
-        } else {
-            ledgers::table
-                .find(Id(target.ledger_id))
-                .select((ledgers::base_currency, ledgers::archived_at))
-                .first::<(String, Option<Timestamp>)>(conn)
-                .optional()?
-        };
-
-        let Some((base_currency, archived_at)) = ledger else {
-            return Err(StorageError::Conflict("Target ledger not found".to_string()));
-        };
+        let (_, base_currency, archived_at) = super::ledgers::lock_ledger_state(
+            conn,
+            target.ledger_id,
+            super::ledgers::LockMode::Shared,
+        )
+        .map_err(|err| match err {
+            StorageError::Other(msg) if msg == "Ledger not found" => {
+                StorageError::Conflict("Target ledger not found".to_string())
+            }
+            other => other,
+        })?;
         if archived_at.is_some() {
             return Err(StorageError::Conflict(
                 "Cannot assign a bank account to an archived ledger".to_string(),
@@ -319,7 +310,7 @@ fn apply_assignment(
             .select(lm::role)
             .first::<LedgerRole>(conn)
             .optional()?;
-        if role.is_none_or(|role| role < LedgerRole::Editor) {
+        if role.is_none_or(|role| !role.can_edit()) {
             return Err(StorageError::Conflict(
                 "You need editor or owner access to assign a bank account to this ledger"
                     .to_string(),

@@ -377,10 +377,7 @@ pub async fn suggest_transfer_matches(
 #[component]
 pub fn NewTransaction(ledger_id: Uuid) -> Element {
     let active_ledger = use_active_ledger();
-    let Some(ledger) = active_ledger
-        .for_id(ledger_id)
-        .filter(|l| l.role.can_edit() && !l.archived)
-    else {
+    let Some(ledger) = active_ledger.for_id(ledger_id).filter(|l| l.can_write()) else {
         return rsx! {
             Page {
                 Notice { "You have read-only access to this ledger." }
@@ -427,7 +424,6 @@ fn NewTransactionForm(ledger_id: Uuid, ledger_currency: String) -> Element {
                 &entry_rows(),
                 &currency_for_submit,
                 &txn_date(),
-                chrono::Local::now().date_naive(),
                 txn_desc(),
                 txn_ref(),
             ) {

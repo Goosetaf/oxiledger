@@ -83,8 +83,7 @@ async fn find_provider_account(
 pub async fn map_bank_account(
     connection_id: Uuid,
     provider_account_uid: String,
-    ledger_id: Option<Uuid>,
-    internal_account_id: Option<Uuid>,
+    assignment: Option<crate::models::bank_sync::BankAccountAssignmentTarget>,
 ) -> Result<Uuid, ServerFnError> {
     #[cfg(feature = "server")]
     {
@@ -92,8 +91,7 @@ pub async fn map_bank_account(
         let (_, account) =
             find_provider_account(&storage, user_id, connection_id, &provider_account_uid).await?;
         let assignment =
-            super::resolve_assignment_target(&storage, user_id, ledger_id, internal_account_id, None)
-                .await?;
+            super::resolve_assignment_target(&storage, user_id, assignment, None).await?;
 
         return Ok(storage
             .bank_accounts
@@ -269,7 +267,10 @@ fn BankAccountMapForm(
     });
     let mut selected_uid: Signal<Option<String>> = use_signal(|| {
         if source_bank_account_id.is_some() {
-            provider_accounts.first().map(|a| a.uid.clone())
+            provider_accounts
+                .iter()
+                .find(|a| !a.already_linked)
+                .map(|a| a.uid.clone())
         } else {
             None
         }
@@ -323,7 +324,7 @@ fn BankAccountMapForm(
                 continue;
             }
             match super::parse_assignment_selection(&row.ledger_id, &row.internal_account_id) {
-                Ok((ledger_id, internal_id)) => parsed.push((row, ledger_id, internal_id)),
+                Ok(assignment) => parsed.push((row, assignment)),
                 Err(err) => {
                     let label = row
                         .name
@@ -337,8 +338,8 @@ fn BankAccountMapForm(
             }
         }
 
-        for (row, ledger_id, internal_id) in parsed {
-            match map_bank_account(connection_id, row.uid.clone(), ledger_id, internal_id).await {
+        for (row, assignment) in parsed {
+            match map_bank_account(connection_id, row.uid.clone(), assignment).await {
                 Ok(_) => {}
                 Err(e) => {
                     mapping_error.set(Some(e.to_string()));
@@ -387,6 +388,7 @@ fn BankAccountMapForm(
                                             r#type: "radio",
                                             name: "provider-account",
                                             value: "{account.uid}",
+                                            disabled: account.already_linked,
                                             checked: selected_uid() == Some(account.uid.clone()),
                                             oninput: move |event| selected_uid.set(Some(event.value())),
                                         }

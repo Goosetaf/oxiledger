@@ -168,7 +168,6 @@ fn EditTransactionForm(
                 &entry_rows(),
                 &currency_for_submit,
                 &txn_date(),
-                transaction.date,
                 txn_desc(),
                 txn_ref(),
             ) {

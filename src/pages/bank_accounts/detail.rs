@@ -4,7 +4,6 @@ use crate::components::ui::{
 };
 use crate::models::bank_sync::{
     BankAccountBalanceComparison, BankAccountSummary, BankTransaction, BankTransactionOverview,
-    SyncResult,
 };
 use crate::models::currency::Money;
 use dioxus::prelude::*;
@@ -217,14 +216,6 @@ pub async fn dismiss_bank_transaction(id: Uuid) -> Result<(), ServerFnError> {
     Ok(())
 }
 
-#[post("/api/bank-accounts/:id/sync")]
-pub async fn sync_bank_account_detail(
-    id: Uuid,
-    force: Option<bool>,
-) -> Result<SyncResult, ServerFnError> {
-    super::list::sync_bank_account(id, force).await
-}
-
 #[post("/api/bank-accounts/:id/disconnect")]
 pub async fn disconnect_bank_account(id: Uuid) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
@@ -319,7 +310,7 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
         action_warning.set(None);
         action_success.set(None);
         syncing.set(true);
-        match sync_bank_account_detail(id, Some(true)).await {
+        match super::list::sync_bank_account(id, Some(true)).await {
             Ok(result) => {
                 if result.rejected_count > 0 {
                     action_warning.set(Some(result.summary_message()));

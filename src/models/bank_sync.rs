@@ -4,6 +4,12 @@ use uuid::Uuid;
 
 use super::currency::Money;
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BankAccountAssignmentTarget {
+    pub ledger_id: Uuid,
+    pub internal_account_id: Uuid,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BankAccountAssignment {
     pub id: Uuid,

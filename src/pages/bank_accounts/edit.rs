@@ -28,8 +28,7 @@ async fn update_bank_account(
     id: Uuid,
     name: String,
     iban: Option<String>,
-    ledger_id: Option<Uuid>,
-    internal_account_id: Option<Uuid>,
+    assignment: Option<crate::models::bank_sync::BankAccountAssignmentTarget>,
 ) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
     {
@@ -44,8 +43,7 @@ async fn update_bank_account(
         let assignment = super::resolve_assignment_target(
             &storage,
             user_id,
-            ledger_id,
-            internal_account_id,
+            assignment,
             existing.assignment.as_ref(),
         )
         .await?;
@@ -128,7 +126,7 @@ fn BankAccountEditForm(id: Uuid, account: BankAccountRecord) -> Element {
             submitting.set(true);
             form_error.set(None);
 
-            let (selected_ledger, selected_internal_account) =
+            let assignment =
                 match super::parse_assignment_selection(&ledger_id(), &internal_account_id()) {
                     Ok(selection) => selection,
                     Err(err) => {
@@ -147,15 +145,7 @@ fn BankAccountEditForm(id: Uuid, account: BankAccountRecord) -> Element {
                 }
             };
 
-            match update_bank_account(
-                id,
-                name(),
-                iban_value,
-                selected_ledger,
-                selected_internal_account,
-            )
-            .await
-            {
+            match update_bank_account(id, name(), iban_value, assignment).await {
                 Ok(_) => {
                     let _ = nav.push(crate::Route::BankAccountDetail { id });
                 }

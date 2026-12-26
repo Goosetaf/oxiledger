@@ -20,10 +20,7 @@ fn transfer_description(from_account: &str, to_account: &str) -> String {
 #[component]
 pub fn NewTransactionFromBank(ledger_id: Uuid, bank_txn_id: Uuid) -> Element {
     let active_ledger = use_active_ledger();
-    let Some(ledger) = active_ledger
-        .for_id(ledger_id)
-        .filter(|l| l.role.can_edit() && !l.archived)
-    else {
+    let Some(ledger) = active_ledger.for_id(ledger_id).filter(|l| l.can_write()) else {
         return rsx! {
             Page {
                 Notice { "You have read-only access to this ledger." }
@@ -142,7 +139,6 @@ fn NewTransactionFromBankForm(
                 &entry_rows(),
                 &currency_for_submit,
                 &txn_date(),
-                prefill.date,
                 txn_desc(),
                 txn_ref(),
             ) {

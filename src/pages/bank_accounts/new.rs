@@ -6,8 +6,7 @@ pub async fn create_manual_bank_account(
     name: String,
     iban: Option<String>,
     currency: String,
-    ledger_id: Option<Uuid>,
-    internal_account_id: Option<Uuid>,
+    assignment: Option<crate::models::bank_sync::BankAccountAssignmentTarget>,
 ) -> Result<Uuid, ServerFnError> {
     #[cfg(feature = "server")]
     {
@@ -17,8 +16,7 @@ pub async fn create_manual_bank_account(
 
         let (storage, user_id) = crate::server::auth::auth_context().await?;
         let assignment =
-            super::resolve_assignment_target(&storage, user_id, ledger_id, internal_account_id, None)
-                .await?;
+            super::resolve_assignment_target(&storage, user_id, assignment, None).await?;
 
         let name_trimmed = name.trim().to_string();
         if name_trimmed.is_empty() {

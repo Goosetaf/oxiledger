@@ -99,8 +99,7 @@ impl ActiveLedgerStore {
     }
 
     pub fn can_write(&self, ledger_id: Uuid) -> bool {
-        self.for_id(ledger_id)
-            .is_some_and(|l| l.role.can_edit() && !l.archived)
+        self.for_id(ledger_id).is_some_and(|l| l.can_write())
     }
 
     pub fn pending_invitations(&self) -> usize {

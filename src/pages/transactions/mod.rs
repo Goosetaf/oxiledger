@@ -28,12 +28,12 @@ pub(super) fn build_transaction_request(
     rows: &[crate::components::transactions::form::EntryRow],
     currency: &str,
     date_text: &str,
-    fallback_date: chrono::NaiveDate,
     description: String,
     reference: String,
 ) -> Result<crate::models::transaction::CreateTransactionRequest, String> {
     let entries = new::entry_rows_to_inputs(rows, currency)?;
-    let date = chrono::NaiveDate::parse_from_str(date_text, "%Y-%m-%d").unwrap_or(fallback_date);
+    let date = chrono::NaiveDate::parse_from_str(date_text.trim(), "%Y-%m-%d")
+        .map_err(|_| "Enter a valid transaction date".to_string())?;
     let reference = (!reference.trim().is_empty()).then_some(reference);
     Ok(crate::models::transaction::CreateTransactionRequest {
         date,

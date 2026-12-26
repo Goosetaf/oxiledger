@@ -100,26 +100,32 @@ pub fn ledger_currency(conn: &mut DbConnection, ledger_id: Uuid) -> QueryResult<
         .unwrap_or_else(|| DEFAULT_CURRENCY.to_string()))
 }
 
-fn lock_ledger_state(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LockMode {
+    Shared,
+    Exclusive,
+}
+
+pub(super) fn lock_ledger_state(
     conn: &mut DbConnection,
     ledger_id: Uuid,
-    for_update: bool,
+    mode: LockMode,
 ) -> StorageResult<(LedgerKind, String, Option<Timestamp>)> {
     type Row = (LedgerKind, String, Option<Timestamp>);
-    let found = match conn {
-        DbConnection::Postgres(pg) if for_update => ledgers::table
+    let found = match (conn, mode) {
+        (DbConnection::Postgres(pg), LockMode::Exclusive) => ledgers::table
             .find(Id(ledger_id))
             .for_update()
             .select((ledgers::kind, ledgers::base_currency, ledgers::archived_at))
             .first::<Row>(pg)
             .optional()?,
-        DbConnection::Postgres(pg) => ledgers::table
+        (DbConnection::Postgres(pg), LockMode::Shared) => ledgers::table
             .find(Id(ledger_id))
             .for_share()
             .select((ledgers::kind, ledgers::base_currency, ledgers::archived_at))
             .first::<Row>(pg)
             .optional()?,
-        _ => ledgers::table
+        (conn, _) => ledgers::table
             .find(Id(ledger_id))
             .select((ledgers::kind, ledgers::base_currency, ledgers::archived_at))
             .first::<Row>(conn)
@@ -168,7 +174,7 @@ pub fn ledger_currency_for_posting(
     conn: &mut DbConnection,
     ledger_id: Uuid,
 ) -> StorageResult<String> {
-    let (_, base_currency, archived_at) = lock_ledger_state(conn, ledger_id, false)?;
+    let (_, base_currency, archived_at) = lock_ledger_state(conn, ledger_id, LockMode::Shared)?;
     if archived_at.is_some() {
         return Err(StorageError::Conflict(
             "This ledger is archived and read-only".into(),
@@ -370,7 +376,7 @@ fn mutate_member(
     if next_role.is_none() && require_other_active {
         lock_user_row(conn, target_user_id)?;
     }
-    let (_, _, archived_at) = lock_ledger_state(conn, ledger_id, true)?;
+    let (_, _, archived_at) = lock_ledger_state(conn, ledger_id, LockMode::Exclusive)?;
     if archived_at.is_some() && (next_role.is_some() || !require_other_active) {
         return Err(StorageError::Conflict(
             "This ledger is archived and read-only".into(),
@@ -563,7 +569,7 @@ impl LedgerRepository for LedgerStore {
         self.db
             .transaction(move |conn| {
                 let (_, current_currency, archived_at) =
-                    lock_ledger_state(conn, ledger_id, true)?;
+                    lock_ledger_state(conn, ledger_id, LockMode::Exclusive)?;
                 if archived_at.is_some() {
                     return Err(StorageError::Conflict(
                         "This ledger is archived and read-only".into(),
@@ -619,7 +625,7 @@ impl LedgerRepository for LedgerStore {
                 if archived {
                     lock_user_row(conn, user_id)?;
                 }
-                lock_ledger_state(conn, ledger_id, true)?;
+                lock_ledger_state(conn, ledger_id, LockMode::Exclusive)?;
                 if archived {
                     ensure_other_active_ledger(conn, user_id, ledger_id)?;
                 }
@@ -652,7 +658,7 @@ impl LedgerRepository for LedgerStore {
     ) -> StorageResult<Uuid> {
         self.db
             .transaction(move |conn| {
-                let (kind, _, archived_at) = lock_ledger_state(conn, ledger_id, false)?;
+                let (kind, _, archived_at) = lock_ledger_state(conn, ledger_id, LockMode::Shared)?;
                 if kind != LedgerKind::Shared {
                     return Err(StorageError::Conflict(
                         "Only shared ledgers can have invited members".into(),
@@ -732,7 +738,7 @@ impl LedgerRepository for LedgerStore {
                 else {
                     return Ok(None);
                 };
-                let (_, _, archived_at) = lock_ledger_state(conn, ledger_id.0, false)?;
+                let (_, _, archived_at) = lock_ledger_state(conn, ledger_id.0, LockMode::Shared)?;
                 if accept && archived_at.is_some() {
                     return Err(StorageError::Conflict("This ledger has been archived".into()));
                 }
@@ -785,7 +791,7 @@ impl LedgerRepository for LedgerStore {
     ) -> StorageResult<bool> {
         self.db
             .transaction(move |conn| {
-                let (_, _, archived_at) = lock_ledger_state(conn, ledger_id, false)?;
+                let (_, _, archived_at) = lock_ledger_state(conn, ledger_id, LockMode::Shared)?;
                 if archived_at.is_some() {
                     return Err(StorageError::Conflict(
                         "This ledger is archived and read-only".into(),
