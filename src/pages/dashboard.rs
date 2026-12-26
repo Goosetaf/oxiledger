@@ -2,10 +2,7 @@ use crate::components::ui::{
     metrics, table, ButtonLink, Cell, Column, EmptyState, Heading, Metric, Metrics, Page,
     PageHeader, Row, Table,
 };
-use crate::models::{
-    currency::{Money, DEFAULT_CURRENCY},
-    transaction::AccountBalance,
-};
+use crate::models::transaction::{net_position, AccountBalance};
 use dioxus::prelude::*;
 
 #[get("/api/dashboard/balances")]
@@ -33,15 +30,7 @@ pub fn Dashboard() -> Element {
         .iter()
         .filter(|balance| balance.balance.amount >= 0)
         .count();
-    let display_currency = balances
-        .first()
-        .map(|balance| balance.balance.currency.as_str())
-        .unwrap_or(DEFAULT_CURRENCY);
-    let total_balance = balances
-        .iter()
-        .try_fold(Money::zero(display_currency), |acc, balance| {
-            acc.checked_add(&balance.balance)
-        });
+    let total_balance = net_position(&balances);
     let formatted_total = total_balance
         .as_ref()
         .map(ToString::to_string)

@@ -237,6 +237,7 @@ impl AccountRepository for AccountStore {
                         account_id: account.id,
                         account_name: account.name,
                         account_code: account.code,
+                        account_type: account.account_type,
                     })
                     .collect())
             })
