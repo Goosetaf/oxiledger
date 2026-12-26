@@ -7,7 +7,6 @@ pub fn Confirm(
     question: String,
     action: String,
     trigger: ReadSignal<Option<Rc<MountedData>>>,
-    #[props(default)] disabled: bool,
     onconfirm: EventHandler,
     onclose: EventHandler,
 ) -> Element {
@@ -36,7 +35,6 @@ pub fn Confirm(
             Button {
                 kind: button::Kind::Danger,
                 size: button::Size::Small,
-                disabled,
                 onclick: move |_| async move {
                     close().await;
                     onconfirm.call(());

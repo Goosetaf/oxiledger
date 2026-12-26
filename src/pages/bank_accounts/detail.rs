@@ -352,7 +352,10 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                     IconButton {
                         label: if syncing { "Syncing..." } else { "Sync now" },
                         disabled: busy,
-                        onclick: move |_| run((id, Action::Sync)),
+                        onclick: move |_| {
+                            confirming.set(None);
+                            run((id, Action::Sync));
+                        },
                         Icon {
                             kind: icon::Kind::Sync,
                             class: if syncing { "size-5.5 animate-spin" } else { "size-5.5" },
@@ -449,7 +452,6 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                                 question: "Disconnect {account.display_name()}?",
                                 action: "Confirm disconnect",
                                 trigger: disconnect_button,
-                                disabled: busy,
                                 onconfirm: move |_| run((id, Action::Disconnect)),
                                 onclose: move |_| confirming.set(None),
                             }
@@ -459,7 +461,6 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                                 question: "Remove {account.display_name()}?",
                                 action: "Confirm remove",
                                 trigger: remove_button,
-                                disabled: busy,
                                 onconfirm: move |_| run((id, Action::Remove)),
                                 onclose: move |_| confirming.set(None),
                             }
