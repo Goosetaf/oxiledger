@@ -118,7 +118,7 @@ pub fn Transactions() -> Element {
                 if count == 0 {
                     EmptyState {
                         title: "No transactions yet",
-                        description: "Open the composer and post your first balanced transaction.",
+                        description: "Use New transaction to post your first balanced transaction.",
                     }
                 }
 
