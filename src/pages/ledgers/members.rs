@@ -19,7 +19,7 @@ pub(super) fn MembersSection(
     members: Vec<LedgerMember>,
     pending_invitations: Vec<LedgerInvitation>,
     mut busy: Signal<bool>,
-    on_event: EventHandler<(Tone, String, bool)>,
+    on_event: EventHandler<(Tone, String)>,
 ) -> Element {
     let mut invite_identifier = use_signal(String::new);
     let mut invite_role = use_signal(|| LedgerRole::Editor);
@@ -31,11 +31,7 @@ pub(super) fn MembersSection(
         }
         let identifier = invite_identifier().trim().to_string();
         if identifier.is_empty() {
-            on_event.call((
-                Tone::Error,
-                "Enter a username or email address.".into(),
-                false,
-            ));
+            on_event.call((Tone::Error, "Enter a username or email address.".into()));
             return;
         }
         let role = invite_role();
@@ -44,9 +40,9 @@ pub(super) fn MembersSection(
             let outcome = match invite_ledger_member(ledger_id, identifier, role).await {
                 Ok(_) => {
                     invite_identifier.set(String::new());
-                    (Tone::Success, "Invitation sent.".into(), false)
+                    (Tone::Success, "Invitation sent.".into())
                 }
-                Err(err) => (Tone::Error, err.to_string(), false),
+                Err(err) => (Tone::Error, err.to_string()),
             };
             busy.set(false);
             on_event.call(outcome);
@@ -66,7 +62,7 @@ pub(super) fn MembersSection(
                         writable_owner,
                         sole_owner,
                         busy,
-                        on_updated: move |(tone, msg)| on_event.call((tone, msg, true)),
+                        on_updated: on_event,
                     }
                 }
             }
@@ -83,7 +79,7 @@ pub(super) fn MembersSection(
                             invite,
                             writable_owner,
                             busy,
-                            on_revoked: move |(tone, msg)| on_event.call((tone, msg, false)),
+                            on_revoked: on_event,
                         }
                     }
                 }

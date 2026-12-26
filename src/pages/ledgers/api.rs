@@ -10,7 +10,7 @@ use crate::server::auth::{auth_context, require_ledger_role, require_writable_le
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LedgersOverview {
-    pub ledgers: Vec<LedgerSummary>,
+    pub ledgers: Vec<LedgerDetails>,
     pub pending_invitations: Vec<LedgerInvitation>,
 }
 
@@ -24,7 +24,28 @@ pub async fn get_ledgers_overview() -> Result<LedgersOverview, ServerFnError> {
     #[cfg(feature = "server")]
     {
         let (storage, user_id) = auth_context().await?;
-        let ledgers = storage.ledgers.list_for_user(user_id, true).await?;
+        let summaries = storage.ledgers.list_for_user(user_id, true).await?;
+        let mut ledgers = Vec::with_capacity(summaries.len());
+        for summary in summaries {
+            let details = if summary.kind == LedgerKind::Shared {
+                storage
+                    .ledgers
+                    .find_details(user_id, summary.id)
+                    .await?
+                    .unwrap_or(LedgerDetails {
+                        ledger: summary,
+                        members: Vec::new(),
+                        pending_invitations: Vec::new(),
+                    })
+            } else {
+                LedgerDetails {
+                    ledger: summary,
+                    members: Vec::new(),
+                    pending_invitations: Vec::new(),
+                }
+            };
+            ledgers.push(details);
+        }
         let pending_invitations = storage
             .ledgers
             .list_pending_invitations_for_user(user_id)
@@ -33,22 +54,6 @@ pub async fn get_ledgers_overview() -> Result<LedgersOverview, ServerFnError> {
             ledgers,
             pending_invitations,
         });
-    }
-
-    #[allow(unreachable_code)]
-    Err(ServerFnError::new("Server only"))
-}
-
-#[get("/api/ledgers/:ledger_id/details")]
-pub async fn get_ledger_details(ledger_id: Uuid) -> Result<LedgerDetails, ServerFnError> {
-    #[cfg(feature = "server")]
-    {
-        let (storage, access) = require_ledger_role(ledger_id, LedgerRole::Viewer).await?;
-        return storage
-            .ledgers
-            .find_details(access.user_id(), access.ledger_id())
-            .await?
-            .ok_or_else(|| ServerFnError::new("Ledger not found"));
     }
 
     #[allow(unreachable_code)]

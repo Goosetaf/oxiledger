@@ -15,7 +15,7 @@ use crate::{
         Tone,
     },
     layouts::signed_in::use_active_ledger,
-    models::ledger::{LedgerKind, LedgerSummary},
+    models::ledger::{LedgerDetails, LedgerKind, LedgerSummary},
     Route,
 };
 use dioxus::prelude::*;
@@ -65,7 +65,7 @@ pub fn LedgersSettings() -> Element {
 
     let overview = overview_loader.read().clone();
     let (archived_ledgers, active_ledgers): (Vec<_>, Vec<_>) =
-        overview.ledgers.into_iter().partition(|l| l.archived);
+        overview.ledgers.into_iter().partition(|d| d.ledger.archived);
     let active_count = active_ledgers.len();
     let archived_count = archived_ledgers.len();
     let active_id = active_ledger.active_id();
@@ -164,7 +164,7 @@ pub fn LedgersSettings() -> Element {
 
 #[component]
 fn LedgerList(
-    ledgers: Vec<LedgerSummary>,
+    ledgers: Vec<LedgerDetails>,
     active_id: Option<Uuid>,
     expanded_id: Option<Uuid>,
     active_count: usize,
@@ -174,12 +174,12 @@ fn LedgerList(
 ) -> Element {
     rsx! {
         div { class: "flex flex-col gap-3",
-            for ledger in ledgers {
+            for details in ledgers {
                 LedgerCard {
-                    key: "{ledger.id}",
-                    is_active: active_id == Some(ledger.id),
-                    expanded: expanded_id == Some(ledger.id),
-                    ledger,
+                    key: "{details.ledger.id}",
+                    is_active: active_id == Some(details.ledger.id),
+                    expanded: expanded_id == Some(details.ledger.id),
+                    details,
                     active_count,
                     on_toggle,
                     on_changed,
@@ -192,7 +192,7 @@ fn LedgerList(
 
 #[component]
 fn LedgerCard(
-    ledger: LedgerSummary,
+    details: LedgerDetails,
     is_active: bool,
     expanded: bool,
     active_count: usize,
@@ -200,6 +200,7 @@ fn LedgerCard(
     on_changed: EventHandler<()>,
     on_lifecycle: EventHandler<(Tone, String)>,
 ) -> Element {
+    let ledger = &details.ledger;
     let ledger_id = ledger.id;
     let is_shared = ledger.kind == LedgerKind::Shared;
 
@@ -257,7 +258,7 @@ fn LedgerCard(
 
             if expanded {
                 LedgerDetailPanel {
-                    ledger_id,
+                    details,
                     active_count,
                     on_changed,
                     on_lifecycle,

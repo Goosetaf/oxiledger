@@ -1,8 +1,5 @@
 use super::{
-    api::{
-        get_ledger_details, remove_ledger_member, rename_ledger, set_ledger_archived,
-        update_ledger_currency,
-    },
+    api::{remove_ledger_member, rename_ledger, set_ledger_archived, update_ledger_currency},
     members::MembersSection,
 };
 use crate::{
@@ -11,63 +8,28 @@ use crate::{
         ui::{button, Button, Field, Input, Notice, Tone},
     },
     layouts::signed_in::use_active_ledger,
-    models::ledger::LedgerKind,
+    models::ledger::{LedgerDetails, LedgerKind},
 };
 use dioxus::prelude::*;
-use uuid::Uuid;
 
 #[component]
 pub(super) fn LedgerDetailPanel(
-    ledger_id: Uuid,
+    details: LedgerDetails,
     active_count: usize,
     on_changed: EventHandler<()>,
     on_lifecycle: EventHandler<(Tone, String)>,
 ) -> Element {
     let current_user_id = use_active_ledger().user_id();
-    let mut details_resource =
-        use_resource(use_reactive!(|ledger_id| get_ledger_details(ledger_id)));
+    let ledger = details.ledger;
+    let ledger_id = ledger.id;
+    let members = details.members;
+    let pending_invitations = details.pending_invitations;
 
-    let mut name_input = use_signal(String::new);
-    let mut currency_input = use_signal(String::new);
-    let mut synced_pair = use_signal(|| None::<(String, String)>);
+    let mut name_input = use_signal(|| ledger.name.clone());
+    let mut currency_input = use_signal(|| ledger.base_currency.clone());
     let mut busy = use_signal(|| false);
     let mut status = use_signal(|| None::<(Tone, String)>);
 
-    use_effect(move || {
-        if let Some(Ok(details)) = details_resource.read().as_ref() {
-            let pair = (
-                details.ledger.name.clone(),
-                details.ledger.base_currency.clone(),
-            );
-            if synced_pair.peek().as_ref() != Some(&pair) {
-                name_input.set(pair.0.clone());
-                currency_input.set(pair.1.clone());
-                synced_pair.set(Some(pair));
-            }
-        }
-    });
-
-    let details = match details_resource() {
-        None => {
-            return rsx! {
-                div { class: "border-t border-line px-4 py-4 tablet:px-6",
-                    Notice { "Loading ledger details..." }
-                }
-            };
-        }
-        Some(Err(err)) => {
-            return rsx! {
-                div { class: "border-t border-line px-4 py-4 tablet:px-6",
-                    Notice { tone: Tone::Error, "Failed to load ledger details: {err}" }
-                }
-            };
-        }
-        Some(Ok(details)) => details,
-    };
-
-    let ledger = details.ledger;
-    let members = details.members;
-    let pending_invitations = details.pending_invitations;
     let is_owner = ledger.role.is_owner();
     let writable_owner = is_owner && !ledger.archived;
     let is_shared = ledger.kind == LedgerKind::Shared;
@@ -92,10 +54,10 @@ pub(super) fn LedgerDetailPanel(
         status.set(None);
         busy.set(true);
         spawn(async move {
-            match rename_ledger(ledger_id, next_name).await {
+            match rename_ledger(ledger_id, next_name.clone()).await {
                 Ok(()) => {
+                    name_input.set(next_name);
                     status.set(Some((Tone::Success, "Ledger renamed.".into())));
-                    details_resource.restart();
                     on_changed.call(());
                 }
                 Err(err) => status.set(Some((Tone::Error, err.to_string()))),
@@ -120,7 +82,6 @@ pub(super) fn LedgerDetailPanel(
                         Tone::Success,
                         format!("Base currency updated to {updated}."),
                     )));
-                    details_resource.restart();
                     on_changed.call(());
                 }
                 Err(err) => status.set(Some((Tone::Error, err.to_string()))),
@@ -208,13 +169,10 @@ pub(super) fn LedgerDetailPanel(
                     members,
                     pending_invitations,
                     busy,
-                    on_event: move |(tone, msg, refresh_overview)| {
+                    on_event: move |(tone, msg)| {
                         status.set(Some((tone, msg)));
                         if tone != Tone::Error {
-                            details_resource.restart();
-                            if refresh_overview {
-                                on_changed.call(());
-                            }
+                            on_changed.call(());
                         }
                     },
                 }
