@@ -2,8 +2,8 @@ use super::layout::{Action, BankAccountsContext};
 use crate::components::{
     currency::figure::AmountFigure,
     ui::{
-        button, icon, input, Button, ButtonLink, DetailCard, DetailSection, Fact, Facts, Field,
-        Icon, IconButton, IconLink, Input, Notice, Tone,
+        button, icon, input, Button, ButtonLink, Confirm, DetailCard, DetailSection, Fact, Facts,
+        Field, Icon, IconButton, IconLink, Input, Notice, Tone,
     },
 };
 use crate::models::bank_sync::{
@@ -308,7 +308,13 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
             Ok::<_, ServerFnError>((comparison, latest))
         }
     });
-    let mut confirm_disconnect = use_signal(|| false);
+    let mut confirming = use_signal(|| None::<Action>);
+    let mut disconnect_button = use_signal(|| None);
+    let mut remove_button = use_signal(|| None);
+
+    use_effect(use_reactive(&use_route::<Route>(), move |_| {
+        confirming.set(None)
+    }));
 
     use_drop(move || {
         notices.write().remove(&id);
@@ -420,24 +426,12 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                                 kind: button::Kind::Neutral,
                                 size: button::Size::Small,
                                 disabled: busy,
-                                onclick: move |_| confirm_disconnect.toggle(),
-                                if confirm_disconnect() {
-                                    "Cancel"
+                                onclick: move |_| confirming.set(Some(Action::Disconnect)),
+                                onmounted: move |event: MountedEvent| disconnect_button.set(Some(event.data())),
+                                if action == Some(Action::Disconnect) {
+                                    "Disconnecting..."
                                 } else {
                                     "Disconnect"
-                                }
-                            }
-                            if confirm_disconnect() {
-                                Button {
-                                    kind: button::Kind::Danger,
-                                    size: button::Size::Small,
-                                    disabled: busy,
-                                    onclick: move |_| run((id, Action::Disconnect)),
-                                    if action == Some(Action::Disconnect) {
-                                        "Disconnecting..."
-                                    } else {
-                                        "Confirm disconnect"
-                                    }
                                 }
                             }
                         }
@@ -446,8 +440,29 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                             size: button::Size::Small,
                             class: "ml-auto",
                             disabled: busy,
-                            onclick: move |_| run((id, Action::Remove)),
+                            onclick: move |_| confirming.set(Some(Action::Remove)),
+                            onmounted: move |event: MountedEvent| remove_button.set(Some(event.data())),
                             "Remove"
+                        }
+                        if confirming() == Some(Action::Disconnect) {
+                            Confirm {
+                                question: "Disconnect {account.display_name()}?",
+                                action: "Confirm disconnect",
+                                trigger: disconnect_button,
+                                disabled: busy,
+                                onconfirm: move |_| run((id, Action::Disconnect)),
+                                onclose: move |_| confirming.set(None),
+                            }
+                        }
+                        if confirming() == Some(Action::Remove) {
+                            Confirm {
+                                question: "Remove {account.display_name()}?",
+                                action: "Confirm remove",
+                                trigger: remove_button,
+                                disabled: busy,
+                                onconfirm: move |_| run((id, Action::Remove)),
+                                onclose: move |_| confirming.set(None),
+                            }
                         }
                     }
                 }
