@@ -1,4 +1,4 @@
-use crate::components::ui::{button, Button, Notice, Page, Tone};
+use crate::components::ui::{button, icon, Button, Icon, Notice, Page, Tone};
 use crate::{
     components::transactions::form::{EntryRow, TransactionForm},
     models::transaction::CreateTransactionRequest,
@@ -120,77 +120,111 @@ pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
         }
     };
 
-    rsx! {
-        div { class: "flex flex-col gap-6",
+    let source = rsx! {
+        div { class: "mb-6 flex flex-col gap-2.5",
+            SourceStrip {
+                icon: icon::Kind::Bank,
+                title: prefill.description,
+                note: prefill.internal_account_name.map(|account| format!("{account},")),
+                date: prefill.date,
+                span { class: "ml-auto font-figures font-bold tabular-nums", "{prefill.amount}" }
+            }
             for suggestion in transfer_suggestions {
-                Page {
-                    Notice {
-                        div { class: "flex flex-wrap items-center gap-3",
-                            div { class: "flex flex-col gap-2",
-                                strong { "Possible internal transfer" }
-                                span { class: "text-t2",
-                                    "Match {suggestion.internal_account_name.as_deref().unwrap_or(\"Unknown account\")} {suggestion.amount} on {suggestion.date}"
+                SourceStrip {
+                    icon: icon::Kind::Link,
+                    title: "Possible internal transfer",
+                    note: format!(
+                        "Match {} {} on",
+                        suggestion.internal_account_name.as_deref().unwrap_or("Unknown account"),
+                        suggestion.amount,
+                    ),
+                    date: suggestion.date,
+                    Button {
+                        kind: button::Kind::Secondary,
+                        size: button::Size::Small,
+                        onclick: {
+                            let source_account_name = source_account_name.clone();
+                            move |_| {
+                                let prefilled = EntryRow::from_bank_prefill(&suggestion);
+                                let mut rows = entry_rows.write();
+                                if let Some(blank_row) = rows
+                                    .iter_mut()
+                                    .find(|row| {
+                                        !row.is_locked() && row.account_id_str.is_empty()
+                                            && row.memo.trim().is_empty()
+                                            && row.debit_amount_str.trim().is_empty()
+                                            && row.credit_amount_str.trim().is_empty()
+                                            && !row.has_original_input()
+                                    })
+                                {
+                                    *blank_row = prefilled;
+                                } else {
+                                    rows.push(prefilled);
                                 }
+                                txn_desc
+                                    .set(
+                                        transfer_description(
+                                            &source_account_name,
+                                            suggestion
+                                                .internal_account_name
+                                                .as_deref()
+                                                .unwrap_or("Unknown account"),
+                                        ),
+                                    );
                             }
-                            Button {
-                                kind: button::Kind::Secondary,
-                                size: button::Size::Small,
-                                onclick: {
-                                    let source_account_name = source_account_name.clone();
-                                    let suggestion = suggestion.clone();
-                                    move |_| {
-                                        let prefilled = EntryRow::from_bank_prefill(&suggestion);
-                                        let mut rows = entry_rows.write();
-                                        if let Some(blank_row) = rows
-                                            .iter_mut()
-                                            .find(|row| {
-                                                !row.is_locked() && row.account_id_str.is_empty()
-                                                    && row.memo.trim().is_empty()
-                                                    && row.debit_amount_str.trim().is_empty()
-                                                    && row.credit_amount_str.trim().is_empty()
-                                                    && !row.has_original_input()
-                                            })
-                                        {
-                                            *blank_row = prefilled;
-                                        } else {
-                                            rows.push(prefilled);
-                                        }
-                                        txn_desc
-                                            .set(
-                                                transfer_description(
-                                                    &source_account_name,
-                                                    suggestion
-                                                        .internal_account_name
-                                                        .as_deref()
-                                                        .unwrap_or("Unknown account"),
-                                                ),
-                                            );
-                                    }
-                                },
-                                "Match as transfer"
-                            }
-                        }
+                        },
+                        "Match as transfer"
                     }
                 }
             }
+        }
+    };
 
-            TransactionForm {
-                heading: "New transaction from bank".to_string(),
-                subtitle: "The highlighted row is linked to a bank transaction and is read-only. Only same-date bank transactions can be linked together."
-                    .to_string(),
-                submit_label: "Save transaction".to_string(),
-                submitting_label: "Saving transaction...".to_string(),
-                currency: form_currency,
-                accounts,
-                pending_bank_txns: pending_bank_txns_resource,
-                txn_date,
-                txn_desc,
-                txn_ref,
-                entry_rows,
-                form_error,
-                submitting,
-                onsubmit: handle_submit,
+    rsx! {
+        TransactionForm {
+            heading: "New transaction from bank".to_string(),
+            subtitle: "The line marked From bank is linked to a bank transaction and is read-only. Only same-date bank transactions can be linked together."
+                .to_string(),
+            submit_label: "Save transaction".to_string(),
+            submitting_label: "Saving transaction...".to_string(),
+            currency: form_currency,
+            accounts,
+            pending_bank_txns: pending_bank_txns_resource,
+            txn_date,
+            txn_desc,
+            txn_ref,
+            entry_rows,
+            form_error,
+            submitting,
+            onsubmit: handle_submit,
+            source,
+        }
+    }
+}
+
+#[component]
+fn SourceStrip(
+    icon: icon::Kind,
+    title: String,
+    note: Option<String>,
+    date: chrono::NaiveDate,
+    children: Element,
+) -> Element {
+    rsx! {
+        div { class: "flex flex-wrap items-center gap-x-3.5 gap-y-2.5 rounded-lg bg-s2 px-3.5 py-3",
+            span { class: "grid size-10 shrink-0 place-items-center rounded-sm bg-s3 text-t2",
+                Icon { kind: icon }
             }
+            div { class: "min-w-0 flex-1 basis-28",
+                p { class: "font-medium wrap-anywhere", "{title}" }
+                p { class: "text-sm text-t2 wrap-anywhere",
+                    if let Some(note) = note {
+                        "{note} "
+                    }
+                    span { class: "whitespace-nowrap", "{date}" }
+                }
+            }
+            {children}
         }
     }
 }
