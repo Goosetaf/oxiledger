@@ -118,6 +118,7 @@ impl Route {
             | Route::OidcLogin {}
             | Route::OidcCallback {}
             | Route::Customize {}
+            | Route::LedgersSettings {}
             | Route::NotFound { .. } => None,
         }
     }

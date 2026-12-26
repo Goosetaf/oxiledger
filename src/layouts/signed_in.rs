@@ -82,6 +82,7 @@ async fn logout_action() -> Result<(), ServerFnError> {
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct ActiveLedgerStore {
+    user_id: Uuid,
     ledgers: Signal<Vec<LedgerSummary>>,
     active_id: Signal<Uuid>,
     pending_invitations: Signal<usize>,
@@ -90,6 +91,10 @@ pub struct ActiveLedgerStore {
 }
 
 impl ActiveLedgerStore {
+    pub fn user_id(&self) -> Uuid {
+        self.user_id
+    }
+
     pub fn ledgers(&self) -> Vec<LedgerSummary> {
         (self.ledgers)()
     }
@@ -265,9 +270,11 @@ fn Shell(user: CurrentUser, initial_ledgers: Vec<LedgerSummary>) -> Element {
             if let Ok(Some(session)) = get_current_user().await {
                 pending_invitations.set(session.user.pending_invitations);
                 let current_id = *active_id.peek();
+                let cur = current_route.peek().clone();
+                let desired_id = cur.ledger_id().or(Some(current_id));
                 let next_active = resolve_ledger_id(
                     &session.ledgers,
-                    Some(current_id),
+                    desired_id,
                     session.user.preferences.last_active_ledger_id,
                 );
                 ledgers.set(session.ledgers);
@@ -275,9 +282,10 @@ fn Shell(user: CurrentUser, initial_ledgers: Vec<LedgerSummary>) -> Element {
                     if next_id != current_id {
                         active_id.set(next_id);
                         persist_active(next_id);
-                        let cur = current_route.peek().clone();
                         if let Some(next_route) = cur.for_ledger(next_id) {
-                            nav.push(next_route);
+                            if next_route != cur {
+                                nav.push(next_route);
+                            }
                         }
                     }
                 }
@@ -286,6 +294,7 @@ fn Shell(user: CurrentUser, initial_ledgers: Vec<LedgerSummary>) -> Element {
     });
 
     let active_ledger = use_context_provider(|| ActiveLedgerStore {
+        user_id: user.id,
         ledgers,
         active_id,
         pending_invitations,
@@ -442,7 +451,10 @@ fn Shell(user: CurrentUser, initial_ledgers: Vec<LedgerSummary>) -> Element {
                     }
                     Link {
                         to: Route::Customize {},
-                        class: sidebar_link(matches!(route, Route::Customize {})),
+                        class: sidebar_link(matches!(
+                            route,
+                            Route::Customize {} | Route::LedgersSettings {}
+                        )),
                         aria_label: if invite_count > 0 { format!("Customize ({invite_count} pending invitations)") } else { "Customize".to_string() },
                         onclick: move |_| close_menu(menu_open),
                         span { class: "relative shrink-0",

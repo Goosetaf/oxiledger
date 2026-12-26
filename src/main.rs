@@ -32,6 +32,7 @@ use pages::{
     customize::Customize,
     dashboard::Dashboard,
     errors::not_found::NotFound,
+    ledgers::LedgersSettings,
     transactions::{
         edit::EditTransaction, from_bank::NewTransactionFromBank, list::Transactions,
         new::NewTransaction,
@@ -90,6 +91,8 @@ enum Route {
             BankAccountMap { connection_id: Uuid },
             #[route("/customize")]
             Customize {},
+            #[route("/customize/ledgers")]
+            LedgersSettings {},
         #[route("/:..segments")]
         NotFound { segments: Vec<String> },
 }
@@ -118,6 +121,7 @@ impl Route {
             | Route::BankConnect { .. }
             | Route::BankAccountMap { .. }
             | Route::Customize {}
+            | Route::LedgersSettings {}
             | Route::NotFound { .. } => None,
         }
     }
@@ -145,6 +149,7 @@ impl Route {
             | Route::BankConnect { .. }
             | Route::BankAccountMap { .. }
             | Route::Customize {}
+            | Route::LedgersSettings {}
             | Route::NotFound { .. } => None,
         }
     }
@@ -169,6 +174,7 @@ impl Route {
             Route::BankAccountDetail { .. } | Route::BankAccountEdit { .. } => "Bank Account",
             Route::BankAccountMap { .. } => "Map Bank Accounts",
             Route::Customize {} => "Customize",
+            Route::LedgersSettings {} => "Ledgers",
             Route::NotFound { .. } => "Page Not Found",
         }
     }
