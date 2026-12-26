@@ -315,11 +315,6 @@ pub fn BankConnect(source_id: Option<Uuid>) -> Element {
             PageHeader {
                 title: if source_id.is_some() { "Connect bank account" } else { "Add a bank account" },
                 subtitle: if source_id.is_some() { "Connect this manual bank account to a provider." } else { "Choose how you want to add a bank account." },
-                ButtonLink {
-                    kind: button::Kind::Neutral,
-                    to: crate::Route::BankAccounts {},
-                    "Cancel"
-                }
             }
 
             Card {
@@ -452,6 +447,11 @@ fn ManualBankAccountForm() -> Element {
             }
 
             div { class: "flex flex-wrap items-center justify-end gap-3",
+                ButtonLink {
+                    kind: button::Kind::Neutral,
+                    to: crate::Route::BankAccounts {},
+                    "Cancel"
+                }
                 Button { r#type: "submit", disabled: submitting(),
                     if submitting() {
                         "Saving..."
