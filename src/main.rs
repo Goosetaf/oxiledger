@@ -32,7 +32,7 @@ use pages::{
     customize::Customize,
     dashboard::Dashboard,
     errors::not_found::NotFound,
-    ledgers::LedgersSettings,
+    ledgers::Ledgers,
     transactions::{
         edit::EditTransaction, from_bank::NewTransactionFromBank, list::Transactions,
         new::NewTransaction,
@@ -61,6 +61,8 @@ enum Route {
         #[layout(SignedInLayout)]
             #[route("/")]
             Home {},
+            #[route("/ledgers?:create")]
+            Ledgers { create: Option<bool> },
             #[route("/ledgers/:ledger_id")]
             Dashboard { ledger_id: Uuid },
             #[route("/ledgers/:ledger_id/accounts")]
@@ -91,8 +93,6 @@ enum Route {
             BankAccountMap { connection_id: Uuid },
             #[route("/customize")]
             Customize {},
-            #[route("/customize/ledgers")]
-            LedgersSettings {},
         #[route("/:..segments")]
         NotFound { segments: Vec<String> },
 }
@@ -114,6 +114,7 @@ impl Route {
             | Route::OidcLogin {}
             | Route::OidcCallback {}
             | Route::Home {}
+            | Route::Ledgers { .. }
             | Route::BankAccounts {}
             | Route::NewBankAccount {}
             | Route::BankAccountDetail { .. }
@@ -121,7 +122,6 @@ impl Route {
             | Route::BankConnect { .. }
             | Route::BankAccountMap { .. }
             | Route::Customize {}
-            | Route::LedgersSettings {}
             | Route::NotFound { .. } => None,
         }
     }
@@ -142,6 +142,7 @@ impl Route {
             | Route::OidcLogin {}
             | Route::OidcCallback {}
             | Route::Home {}
+            | Route::Ledgers { .. }
             | Route::BankAccounts {}
             | Route::NewBankAccount {}
             | Route::BankAccountDetail { .. }
@@ -149,7 +150,6 @@ impl Route {
             | Route::BankConnect { .. }
             | Route::BankAccountMap { .. }
             | Route::Customize {}
-            | Route::LedgersSettings {}
             | Route::NotFound { .. } => None,
         }
     }
@@ -162,6 +162,7 @@ impl Route {
             Route::OidcLogin {} => "Sign In",
             Route::OidcCallback {} => "Signing In",
             Route::Home {} | Route::Dashboard { .. } => "Dashboard Overview",
+            Route::Ledgers { .. } => "Ledgers",
             Route::Accounts { .. } | Route::NewAccount { .. } | Route::EditAccount { .. } => {
                 "Accounts"
             }
@@ -174,7 +175,6 @@ impl Route {
             Route::BankAccountDetail { .. } | Route::BankAccountEdit { .. } => "Bank Account",
             Route::BankAccountMap { .. } => "Map Bank Accounts",
             Route::Customize {} => "Customize",
-            Route::LedgersSettings {} => "Ledgers",
             Route::NotFound { .. } => "Page Not Found",
         }
     }
@@ -237,4 +237,33 @@ fn server_main() {
             .layer(Extension(oidc_config))
             .layer(Extension(storage)))
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Route;
+    use std::str::FromStr;
+    use uuid::Uuid;
+
+    #[test]
+    fn ledgers_routes_parse_without_colliding_with_dashboard() {
+        let ledger_id = Uuid::new_v4();
+
+        assert_eq!(
+            Route::from_str("/ledgers").ok(),
+            Some(Route::Ledgers { create: None })
+        );
+        assert_eq!(
+            Route::from_str("/ledgers?create=true").ok(),
+            Some(Route::Ledgers { create: Some(true) })
+        );
+        assert_eq!(
+            Route::from_str(&format!("/ledgers/{ledger_id}")).ok(),
+            Some(Route::Dashboard { ledger_id })
+        );
+        assert_eq!(
+            Route::Ledgers { create: None }.for_ledger(ledger_id),
+            None
+        );
+    }
 }

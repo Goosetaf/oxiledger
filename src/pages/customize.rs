@@ -1,15 +1,11 @@
 use crate::{
-    components::ui::{button, Button, Card, Chip, Heading, Notice, Page, PageHeader, Tone},
-    layouts::signed_in::use_active_ledger,
+    components::ui::{button, Button, Card, Heading, Notice, Page, PageHeader, Tone},
     navigation::{Destination, NavPreferences, SHORTCUT_SLOTS},
     preferences::use_preferences,
-    Route,
 };
 use dioxus::prelude::*;
 use dioxus_free_icons::{
-    icons::ld_icons::{
-        LdBookOpen, LdChevronDown, LdChevronRight, LdChevronUp, LdEye, LdEyeOff, LdPlus,
-    },
+    icons::ld_icons::{LdChevronDown, LdChevronUp, LdEye, LdEyeOff, LdPlus},
     Icon,
 };
 
@@ -26,8 +22,6 @@ pub fn Customize() -> Element {
             if let Some(err) = store.save_error() {
                 Notice { tone: Tone::Error, "Not saved, so the change was undone: {err}" }
             }
-
-            LedgersSettingsEntry {}
 
             Card {
                 div { class: "flex items-center justify-between gap-3",
@@ -82,39 +76,6 @@ pub fn Customize() -> Element {
                             }
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn LedgersSettingsEntry() -> Element {
-    let invite_count = use_active_ledger().pending_invitations();
-
-    rsx! {
-        Link {
-            to: Route::LedgersSettings {},
-            class: "group flex items-center justify-between gap-3 rounded-card bg-s1 px-4 py-4 transition hover:bg-s2 focus-visible:outline-2 focus-visible:outline-sun tablet:px-6 tablet:py-5",
-            div { class: "flex min-w-0 items-center gap-3.5",
-                span { class: "grid size-10 shrink-0 place-items-center rounded-lg bg-s2 text-lilac group-hover:bg-s3",
-                    Icon { class: "size-5", icon: LdBookOpen }
-                }
-                span { class: "font-semibold text-t1", "Ledgers" }
-            }
-            div { class: "flex shrink-0 items-center gap-2",
-                if invite_count > 0 {
-                    Chip { tone: Tone::Warning,
-                        if invite_count == 1 {
-                            "1 invite"
-                        } else {
-                            "{invite_count} invites"
-                        }
-                    }
-                }
-                Icon {
-                    class: "size-5 text-t3 transition-transform group-hover:translate-x-0.5 group-hover:text-t1",
-                    icon: LdChevronRight
                 }
             }
         }

@@ -58,12 +58,28 @@ pub(super) fn ledger_icon(kind: LedgerKind) -> Element {
 }
 
 #[component]
-pub fn LedgersSettings() -> Element {
+pub fn Ledgers(create: Option<bool>) -> Element {
+    let nav = use_navigator();
     let active_ledger = use_active_ledger();
     let mut overview_loader = use_loader(get_ledgers_overview)?;
-    let mut selection = use_signal(|| None::<Selection>);
-    let mut sheet_open = use_signal(|| false);
+    let initial_create = create.unwrap_or(false);
+    let mut selection = use_signal(move || initial_create.then_some(Selection::Create));
+    let mut sheet_open = use_signal(move || initial_create);
     let mut page_status = use_signal(|| None::<(Tone, String)>);
+
+    use_effect(use_reactive!(|create| {
+        if create == Some(true) {
+            selection.set(Some(Selection::Create));
+            sheet_open.set(true);
+            page_status.set(None);
+        }
+    }));
+
+    let clear_create_query = move || {
+        if create.is_some() {
+            nav.replace(Route::Ledgers { create: None });
+        }
+    };
 
     let on_changed = move |()| {
         overview_loader.restart();
@@ -81,6 +97,7 @@ pub fn LedgersSettings() -> Element {
     });
 
     let on_created = move |created: LedgerSummary| {
+        clear_create_query();
         selection.set(Some(Selection::Ledger(created.id)));
         page_status.set(Some((
             Tone::Success,
@@ -95,6 +112,7 @@ pub fn LedgersSettings() -> Element {
         if selection() == Some(Selection::Create) {
             selection.set(None);
         }
+        clear_create_query();
     };
 
     let overview = overview_loader.read().clone();
@@ -155,13 +173,6 @@ pub fn LedgersSettings() -> Element {
             onclose: on_close,
             card,
 
-            Link {
-                to: Route::Customize {},
-                class: "inline-flex w-fit items-center gap-1 rounded-sm text-sm font-medium text-t2 transition hover:text-t1",
-                Icon { kind: icon::Kind::Chevron, class: "size-4 rotate-90" }
-                "Back to Customize"
-            }
-
             PageHeader {
                 title: "Ledgers",
                 subtitle: "Personal and shared ledgers, base currencies, and member access.",
@@ -202,6 +213,7 @@ pub fn LedgersSettings() -> Element {
                             selected: resolved == Selection::Ledger(details.ledger.id),
                             details,
                             on_select: move |id| {
+                                clear_create_query();
                                 selection.set(Some(Selection::Ledger(id)));
                                 sheet_open.set(true);
                                 page_status.set(None);
@@ -222,6 +234,7 @@ pub fn LedgersSettings() -> Element {
                             selected: resolved == Selection::Ledger(details.ledger.id),
                             details,
                             on_select: move |id| {
+                                clear_create_query();
                                 selection.set(Some(Selection::Ledger(id)));
                                 sheet_open.set(true);
                                 page_status.set(None);

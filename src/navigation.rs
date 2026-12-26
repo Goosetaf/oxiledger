@@ -85,7 +85,7 @@ impl Route {
             | Route::OidcLogin {}
             | Route::OidcCallback {}
             | Route::Customize {}
-            | Route::LedgersSettings {}
+            | Route::Ledgers { .. }
             | Route::NotFound { .. } => None,
         }
     }

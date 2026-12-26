@@ -15,8 +15,8 @@ use crate::{
 use dioxus::prelude::*;
 use dioxus_free_icons::{
     icons::ld_icons::{
-        LdBookOpen, LdChevronDown, LdChevronsUpDown, LdLogOut, LdMenu, LdPanelLeftClose,
-        LdPanelLeftOpen, LdPlus, LdSlidersHorizontal, LdUsers, LdX,
+        LdBookOpen, LdCheck, LdChevronDown, LdChevronsUpDown, LdLogOut, LdMail, LdMenu,
+        LdPanelLeftClose, LdPanelLeftOpen, LdPlus, LdSettings, LdSlidersHorizontal, LdUsers, LdX,
     },
     Icon,
 };
@@ -205,6 +205,25 @@ fn tab(active: bool) -> String {
 
 const TAB_ICON: &str = "grid h-8 w-13 max-w-full place-items-center rounded-sm transition-transform ease-spring active:translate-y-0.5";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SwitcherMenu {
+    Closed,
+    Sidebar,
+    Header,
+}
+
+fn close_switcher(mut switcher_menu: Signal<SwitcherMenu>) {
+    if *switcher_menu.peek() != SwitcherMenu::Closed {
+        switcher_menu.set(SwitcherMenu::Closed);
+    }
+}
+
+fn popover_item(state: &str) -> String {
+    format!(
+        "flex w-full cursor-pointer items-center gap-2.5 rounded-sm px-2.5 py-2 text-left text-sm font-medium transition hover:bg-s3 hover:text-t1 focus-visible:outline-2 focus-visible:outline-sun focus-visible:-outline-offset-2 {state}"
+    )
+}
+
 #[component]
 fn Shell(user: CurrentUser) -> Element {
     let nav = use_navigator();
@@ -222,6 +241,7 @@ fn Shell(user: CurrentUser) -> Element {
     let mut pending_invitations = use_signal(|| user.pending_invitations);
     let mut current_route = use_signal(|| route.clone());
     let mut menu_open = use_signal(|| false);
+    let mut switcher_menu = use_signal(|| SwitcherMenu::Closed);
     let mut main_element = use_signal(|| None::<Rc<MountedData>>);
     let mut close_button = use_signal(|| None::<Rc<MountedData>>);
     let mut avatar_button = use_signal(|| None::<Rc<MountedData>>);
@@ -244,6 +264,7 @@ fn Shell(user: CurrentUser) -> Element {
         }
         active_id.set(next_id);
         persist_active(next_id);
+        close_switcher(switcher_menu);
         close_menu(menu_open);
         let cur = current_route.peek().clone();
         if let Some(next_route) = cur.for_ledger(next_id) {
@@ -292,6 +313,7 @@ fn Shell(user: CurrentUser) -> Element {
 
     use_effect(use_reactive!(|route| {
         current_route.set(route.clone());
+        close_switcher(switcher_menu);
         close_menu(menu_open);
         if let Some(url_id) = route.ledger_id() {
             if ledgers.peek().iter().any(|l| l.id == url_id) {
@@ -309,6 +331,7 @@ fn Shell(user: CurrentUser) -> Element {
             return;
         }
         menu_was_open.set(open);
+        close_switcher(switcher_menu);
 
         let target = if open {
             close_button.peek().clone()
@@ -332,24 +355,31 @@ fn Shell(user: CurrentUser) -> Element {
     let navigation = preferences.get().navigation;
     let active_ledger_id = active_ledger.active_id();
     let can_write = active_ledger.can_write(active_ledger_id);
-    let invite_count = active_ledger.pending_invitations();
     let adding = matches!(
         route,
         Route::NewTransaction { .. } | Route::NewTransactionFromBank { .. }
     );
+    let on_ledgers = matches!(route, Route::Ledgers { .. });
     let current = route.destination().filter(|_| !adding);
     let shortcuts = navigation.shortcuts();
     let (before_add, after_add) = shortcuts.split_at(shortcuts.len().div_ceil(2));
-    let menu_active = menu_open() || (!adding && current.is_none_or(|d| !shortcuts.contains(&d)));
+    let menu_active = menu_open()
+        || (!adding && !on_ledgers && current.is_none_or(|d| !shortcuts.contains(&d)));
     let initial = user.username.chars().next().unwrap_or('?');
     let open = menu_open();
+    let sidebar_switcher_open = switcher_menu() == SwitcherMenu::Sidebar;
+    let header_switcher_open = switcher_menu() == SwitcherMenu::Header;
 
     rsx! {
         div {
             class: "flex min-h-screen",
             onkeydown: move |event| {
                 if event.key() == Key::Escape {
-                    close_menu(menu_open);
+                    if *switcher_menu.peek() != SwitcherMenu::Closed {
+                        switcher_menu.set(SwitcherMenu::Closed);
+                    } else {
+                        close_menu(menu_open);
+                    }
                 }
             },
 
@@ -372,12 +402,13 @@ fn Shell(user: CurrentUser) -> Element {
             aside {
                 id: "primary-navigation",
                 class: "@container flex flex-col shrink-0 self-start overflow-y-auto overscroll-contain bg-s1 p-3.5 pt-4 *:shrink-0
-                    phone:sticky phone:z-20 phone:top-3.5 phone:mt-3.5 phone:ml-3.5 phone:h-[calc(100dvh-1.75rem)]
+                    phone:sticky phone:top-3.5 phone:mt-3.5 phone:ml-3.5 phone:h-[calc(100dvh-1.75rem)]
                     phone:rounded-card phone:inset-ring phone:inset-ring-line phone:max-lg:w-22
                     max-phone:fixed max-phone:inset-y-0 max-phone:left-0 max-phone:z-70 max-phone:h-dvh
                     max-phone:w-80 max-phone:max-w-5/6 max-phone:rounded-r-card max-phone:shadow-2xl
                     max-phone:pl-gutter-left max-phone:pt-safe-start max-phone:pb-safe-end
                     max-phone:transition max-phone:duration-400 max-phone:ease-out",
+                class: if sidebar_switcher_open { "phone:z-65" } else { "phone:z-20" },
                 class: if folded() { "lg:w-22" } else { "lg:w-58 xl:w-64" },
                 class: if !open { "max-phone:invisible max-phone:-translate-x-full" },
                 aria_label: "Sidebar",
@@ -388,7 +419,10 @@ fn Shell(user: CurrentUser) -> Element {
                         aria_expanded: if folded() { "false" } else { "true" },
                         r#type: "button",
                         aria_label: if folded() { "Expand sidebar" } else { "Collapse sidebar" },
-                        onclick: move |_| folded.toggle(),
+                        onclick: move |_| {
+                            close_switcher(switcher_menu);
+                            folded.toggle();
+                        },
                         if folded() {
                             Icon { class: ICON, icon: LdPanelLeftOpen }
                         } else {
@@ -417,7 +451,13 @@ fn Shell(user: CurrentUser) -> Element {
                     }
                 }
 
-                LedgerSwitcher { active_ledger }
+                LedgerSwitcher {
+                    active_ledger,
+                    slot: SwitcherMenu::Sidebar,
+                    switcher_menu,
+                    menu_open,
+                    on_ledgers,
+                }
 
                 nav { class: "mt-3 flex flex-col gap-2", aria_label: "Main",
                     for (name, destinations) in groups(navigation.shown()) {
@@ -439,18 +479,10 @@ fn Shell(user: CurrentUser) -> Element {
                     }
                     Link {
                         to: Route::Customize {},
-                        class: sidebar_link(matches!(
-                            route,
-                            Route::Customize {} | Route::LedgersSettings {}
-                        )),
-                        aria_label: if invite_count > 0 { format!("Customize ({invite_count} pending invitations)") } else { "Customize".to_string() },
+                        class: sidebar_link(matches!(route, Route::Customize {})),
+                        aria_label: "Customize",
                         onclick: move |_| close_menu(menu_open),
-                        span { class: "relative shrink-0",
-                            Icon { class: ICON, icon: LdSlidersHorizontal }
-                            if invite_count > 0 {
-                                span { class: "absolute -top-0.5 -right-0.5 size-2 rounded-full bg-sun ring-2 ring-s1" }
-                            }
-                        }
+                        Icon { class: ICON, icon: LdSlidersHorizontal }
                         span { class: LABEL, "Customize" }
                     }
                     button { class: sidebar_link(false), r#type: "button", aria_label: "Sign out", onclick: handle_logout,
@@ -466,15 +498,23 @@ fn Shell(user: CurrentUser) -> Element {
 
             div { class: "min-w-0 flex-1 phone:pt-8 phone:pl-7 phone:pr-7 phone:pb-20 xl:pr-9 2xl:pr-11", "inert": if open { "true" },
                 header {
-                    class: "sticky top-0 z-30 flex items-center justify-between gap-2 bg-page min-h-16 border-b border-line px-3 pt-safe-top phone:hidden {BEHIND_SHEET}",
+                    class: "sticky top-0 flex items-center justify-between gap-2 bg-page min-h-16 border-b border-line px-3 pt-safe-top phone:hidden {BEHIND_SHEET}",
+                    class: if header_switcher_open { "z-50" } else { "z-30" },
                     onresize: move |event| {
                         if event.get_content_box_size().is_ok_and(|size| size.width == 0.0) {
+                            close_switcher(switcher_menu);
                             close_menu(menu_open);
                         }
                     },
                     Brand { menu_open, ledger_id: active_ledger_id }
                     div { class: "flex min-w-0 items-center gap-1.5",
-                        LedgerSwitcher { active_ledger, header: true }
+                        LedgerSwitcher {
+                            active_ledger,
+                            slot: SwitcherMenu::Header,
+                            switcher_menu,
+                            menu_open,
+                            on_ledgers,
+                        }
                         button {
                             class: "grid size-12 shrink-0 place-items-center rounded-full cursor-pointer",
                             r#type: "button",
@@ -483,6 +523,7 @@ fn Shell(user: CurrentUser) -> Element {
                             aria_controls: "primary-navigation",
                             onmounted: move |e| avatar_button.set(Some(e.data())),
                             onclick: move |_| {
+                                close_switcher(switcher_menu);
                                 opened_from_avatar.set(true);
                                 menu_open.set(true);
                             },
@@ -552,6 +593,7 @@ fn Shell(user: CurrentUser) -> Element {
                             aria_controls: "primary-navigation",
                             onmounted: move |e| tab_button.set(Some(e.data())),
                             onclick: move |_| {
+                                close_switcher(switcher_menu);
                                 opened_from_avatar.set(false);
                                 menu_open.set(true);
                             },
@@ -566,53 +608,221 @@ fn Shell(user: CurrentUser) -> Element {
 }
 
 #[component]
-fn LedgerSwitcher(active_ledger: ActiveLedgerStore, #[props(default)] header: bool) -> Element {
+fn LedgerSwitcher(
+    active_ledger: ActiveLedgerStore,
+    slot: SwitcherMenu,
+    mut switcher_menu: Signal<SwitcherMenu>,
+    menu_open: Signal<bool>,
+    on_ledgers: bool,
+) -> Element {
+    let mut trigger_button = use_signal(|| None::<Rc<MountedData>>);
     let ledgers = active_ledger.ledgers();
     let active_id = active_ledger.active_id();
-    let Some(current) = ledgers.iter().find(|l| l.id == active_id).or_else(|| ledgers.first()) else {
+    let invite_count = active_ledger.pending_invitations();
+    let Some(current) = ledgers
+        .iter()
+        .find(|l| l.id == active_id)
+        .or_else(|| ledgers.first())
+    else {
         return rsx! {};
     };
+    let is_header = slot == SwitcherMenu::Header;
     let is_shared = current.kind == LedgerKind::Shared;
-    let label_class = if header {
-        "relative flex h-9 max-w-44 min-w-0 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-s2 px-2.5 text-sm font-medium text-t1 transition hover:bg-s3 has-focus-visible:outline-2 has-focus-visible:outline-sun"
+    let open = switcher_menu() == slot;
+    let highlighted = open || on_ledgers;
+    let trigger_state = if highlighted {
+        "border-lilac/60 bg-s3"
     } else {
-        "group relative mt-2 flex h-10 w-full cursor-pointer items-center gap-2 rounded-lg border border-line bg-s2 px-2.5 text-sm font-medium text-t1 transition hover:bg-s3 has-focus-visible:outline-2 has-focus-visible:outline-sun @max-rail:justify-center @max-rail:px-0"
+        "border-line bg-s2 hover:bg-s3"
+    };
+    let trigger_class = if is_header {
+        format!(
+            "relative z-50 flex h-9 max-w-44 min-w-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-sm font-medium text-t1 transition {trigger_state}"
+        )
+    } else {
+        format!(
+            "group relative z-50 flex h-10 w-full cursor-pointer items-center gap-2 rounded-lg border px-2.5 text-sm font-medium text-t1 transition @max-rail:justify-center @max-rail:px-0 {trigger_state}"
+        )
+    };
+    let aria_label = match invite_count {
+        0 => format!("Ledger: {} ({})", current.name, current.base_currency),
+        1 => format!(
+            "Ledger: {} ({}), 1 pending invitation",
+            current.name, current.base_currency
+        ),
+        n => format!(
+            "Ledger: {} ({}), {n} pending invitations",
+            current.name, current.base_currency
+        ),
     };
 
     rsx! {
-        label { class: label_class,
-            if is_shared {
-                Icon { class: "size-4 shrink-0 text-lilac", icon: LdUsers }
-            } else {
-                Icon { class: "size-4 shrink-0 text-t2", icon: LdBookOpen }
+        div {
+            class: if is_header { "relative min-w-0" } else { "relative mt-2" },
+            onkeydown: move |event| {
+                if event.key() == Key::Escape && switcher_menu() == slot {
+                    event.stop_propagation();
+                    switcher_menu.set(SwitcherMenu::Closed);
+                    if let Some(target) = trigger_button.peek().clone() {
+                        spawn(async move {
+                            let _ = target.set_focus(true).await;
+                        });
+                    }
+                }
+            },
+
+            if open {
+                div {
+                    class: if is_header {
+                        "fixed inset-0 z-40 bg-black/35"
+                    } else {
+                        "fixed inset-0 z-40"
+                    },
+                    onclick: move |_| switcher_menu.set(SwitcherMenu::Closed),
+                }
             }
-            span { class: if header { "min-w-0 truncate" } else { "min-w-0 flex-1 truncate @max-rail:hidden" },
-                "{current.name}"
-            }
-            span { class: if header { "shrink-0 font-figures text-xs text-t3" } else { "shrink-0 rounded bg-s3 px-1.5 py-0.5 font-figures text-xs font-semibold text-t3 @max-rail:hidden" },
-                "{current.base_currency}"
-            }
-            Icon {
-                class: if header { "size-3.5 shrink-0 text-t3" } else { "size-4 shrink-0 text-t3 @max-rail:hidden" },
-                icon: LdChevronsUpDown
-            }
-            if !header {
-                span { class: "{LABEL} @rail:hidden", "{current.name} ({current.base_currency})" }
-            }
-            select {
-                class: "absolute inset-0 size-full cursor-pointer text-base opacity-0",
-                "aria-label": "Active ledger",
-                onchange: move |event| {
-                    if let Ok(next_id) = Uuid::parse_str(&event.value()) {
-                        active_ledger.switch(next_id);
+
+            button {
+                class: "{trigger_class}",
+                r#type: "button",
+                aria_label: "{aria_label}",
+                aria_haspopup: "menu",
+                aria_expanded: "{open}",
+                onmounted: move |event| trigger_button.set(Some(event.data())),
+                onclick: move |_| {
+                    if *switcher_menu.peek() == slot {
+                        switcher_menu.set(SwitcherMenu::Closed);
+                    } else {
+                        switcher_menu.set(slot);
                     }
                 },
-                for ledger in &ledgers {
-                    option {
-                        key: "{ledger.id}",
-                        value: "{ledger.id}",
-                        selected: ledger.id == active_id,
-                        "{ledger.name} ({ledger.base_currency})"
+                span { class: "relative shrink-0",
+                    if is_shared {
+                        Icon { class: "size-4 text-lilac", icon: LdUsers }
+                    } else {
+                        Icon { class: "size-4 text-t2", icon: LdBookOpen }
+                    }
+                    if invite_count > 0 {
+                        span { class: "absolute -top-0.5 -right-0.5 size-2 rounded-full bg-sun ring-2 ring-s2" }
+                    }
+                }
+                span {
+                    class: if is_header {
+                        "min-w-0 truncate"
+                    } else {
+                        "min-w-0 flex-1 truncate text-left @max-rail:hidden"
+                    },
+                    "{current.name}"
+                }
+                span {
+                    class: if is_header {
+                        "shrink-0 font-figures text-xs text-t3"
+                    } else {
+                        "shrink-0 rounded bg-s3 px-1.5 py-0.5 font-figures text-xs font-semibold text-t3 @max-rail:hidden"
+                    },
+                    "{current.base_currency}"
+                }
+                Icon {
+                    class: if is_header {
+                        "size-3.5 shrink-0 text-t3"
+                    } else {
+                        "size-4 shrink-0 text-t3 @max-rail:hidden"
+                    },
+                    icon: LdChevronsUpDown
+                }
+                if !is_header && !open {
+                    span { class: "{LABEL} @rail:hidden", "{current.name} ({current.base_currency})" }
+                }
+            }
+
+            if open {
+                div {
+                    role: "menu",
+                    aria_label: "Ledgers",
+                    class: if is_header {
+                        "fixed inset-x-3 top-[calc(4.25rem+env(safe-area-inset-top))] z-50 ml-auto w-auto max-w-80 rounded-lg border border-line bg-s1 p-1.5 shadow-raised"
+                    } else {
+                        "absolute left-0 right-0 top-full z-50 mt-1.5 rounded-lg border border-line bg-s1 p-1.5 shadow-raised @max-rail:fixed @max-rail:left-27 @max-rail:right-auto @max-rail:top-auto @max-rail:-mt-10 @max-rail:w-68"
+                    },
+
+                    if invite_count > 0 {
+                        Link {
+                            to: Route::Ledgers { create: None },
+                            role: "menuitem",
+                            class: "mb-1.5 flex w-full items-center gap-2 rounded-sm bg-warning-soft px-2.5 py-2 text-sm font-semibold text-warn transition hover:brightness-110 focus-visible:outline-2 focus-visible:outline-sun focus-visible:-outline-offset-2",
+                            onclick: move |_| {
+                                switcher_menu.set(SwitcherMenu::Closed);
+                                close_menu(menu_open);
+                            },
+                            Icon { class: "size-4 shrink-0", icon: LdMail }
+                            span { class: "min-w-0 truncate",
+                                if invite_count == 1 {
+                                    "1 pending invitation"
+                                } else {
+                                    "{invite_count} pending invitations"
+                                }
+                            }
+                        }
+                    }
+
+                    div { class: "px-2.5 py-1 text-xs font-semibold text-t3", "Ledgers" }
+                    div { class: "flex max-h-60 flex-col gap-0.5 overflow-y-auto",
+                        for ledger in &ledgers {
+                            {
+                                let ledger_id = ledger.id;
+                                let selected = ledger_id == active_id;
+                                let shared = ledger.kind == LedgerKind::Shared;
+                                rsx! {
+                                    button {
+                                        key: "{ledger_id}",
+                                        r#type: "button",
+                                        role: "menuitemradio",
+                                        aria_checked: "{selected}",
+                                        class: popover_item(if selected { "bg-selected text-t1" } else { "text-t2" }),
+                                        onclick: move |_| {
+                                            switcher_menu.set(SwitcherMenu::Closed);
+                                            active_ledger.switch(ledger_id);
+                                        },
+                                        if shared {
+                                            Icon { class: "size-4 shrink-0 text-lilac", icon: LdUsers }
+                                        } else {
+                                            Icon { class: "size-4 shrink-0 text-t2", icon: LdBookOpen }
+                                        }
+                                        span { class: "min-w-0 flex-1 truncate", "{ledger.name}" }
+                                        span { class: "shrink-0 font-figures text-xs text-t3", "{ledger.base_currency}" }
+                                        if selected {
+                                            Icon { class: "size-4 shrink-0 text-sun", icon: LdCheck }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    div { class: "my-1.5 border-t border-line" }
+                    div { class: "flex flex-col gap-0.5",
+                        Link {
+                            to: Route::Ledgers { create: None },
+                            role: "menuitem",
+                            class: popover_item(if on_ledgers { "bg-s2 text-t1" } else { "text-t2" }),
+                            onclick: move |_| {
+                                switcher_menu.set(SwitcherMenu::Closed);
+                                close_menu(menu_open);
+                            },
+                            Icon { class: "size-4 shrink-0 text-t2", icon: LdSettings }
+                            span { class: "min-w-0 flex-1 truncate", "Manage ledgers" }
+                        }
+                        Link {
+                            to: Route::Ledgers { create: Some(true) },
+                            role: "menuitem",
+                            class: popover_item("text-t2"),
+                            onclick: move |_| {
+                                switcher_menu.set(SwitcherMenu::Closed);
+                                close_menu(menu_open);
+                            },
+                            Icon { class: "size-4 shrink-0 text-t2", icon: LdPlus }
+                            span { class: "min-w-0 flex-1 truncate", "New ledger" }
+                        }
                     }
                 }
             }
