@@ -448,12 +448,7 @@ fn ManualBankAccountForm() -> Element {
                             option {
                                 value: "{acc.id}",
                                 selected: internal_account_id_str() == acc.id.to_string(),
-                                {
-                                    match acc.code.as_deref() {
-                                        Some(code) => format!("{} - {}", code, acc.name),
-                                        None => acc.name.clone(),
-                                    }
-                                }
+                                "{acc.label()}"
                             }
                         }
                     }

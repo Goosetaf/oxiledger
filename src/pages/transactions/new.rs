@@ -1,7 +1,6 @@
 use crate::{
     components::transactions::form::{EntryRow, TransactionForm},
     models::bank_sync::BankTransactionPrefill,
-    models::currency::{minor_unit_for, Money},
     models::transaction::{CreateTransactionRequest, JournalEntryInput},
     pages::transactions::list_accounts_for_txn,
 };
@@ -9,7 +8,10 @@ use dioxus::prelude::*;
 use uuid::Uuid;
 
 #[cfg(feature = "server")]
-use crate::storage::{transactions::TransactionDraft, Storage, StorageError};
+use crate::{
+    models::currency::Money,
+    storage::{transactions::TransactionDraft, Storage, StorageError},
+};
 
 #[cfg(feature = "server")]
 pub(crate) async fn transaction_draft(
@@ -215,18 +217,17 @@ pub(crate) fn entry_rows_to_inputs(
     rows: &[EntryRow],
     currency: &str,
 ) -> Result<Vec<JournalEntryInput>, String> {
-    let minor_unit = minor_unit_for(currency);
     let mut inputs = Vec::new();
     for row in rows {
-        if row.has_conflicting_amounts(minor_unit) {
+        if row.has_conflicting_amounts(currency) {
             return Err("An entry line cannot have both a debit and a credit amount".to_string());
         }
-        if row.has_invalid_amount(minor_unit) {
+        if row.has_invalid_amount(currency) {
             return Err("One or more entry lines have an invalid amount".to_string());
         }
 
         let account_id = Uuid::parse_str(&row.account_id_str).ok();
-        let entry = row.journal_entry(minor_unit);
+        let entry = row.journal_entry(currency);
         let original = row.original_purchase(currency)?;
 
         match (account_id, entry) {
@@ -234,7 +235,7 @@ pub(crate) fn entry_rows_to_inputs(
                 inputs.push(JournalEntryInput {
                     account_id,
                     entry_type,
-                    amount: Money::new(amount, currency),
+                    amount,
                     original,
                     memo: if row.memo.trim().is_empty() {
                         None
@@ -477,14 +478,14 @@ mod tests {
             EntryRow::new(),
         ];
 
-        assert!(!balanced.iter().any(|r| r.is_incomplete(2)));
+        assert!(!balanced.iter().any(|r| r.is_incomplete("EUR")));
         let parsed = entry_rows_to_inputs(&balanced, "EUR").unwrap();
         assert_eq!(parsed.len(), 2);
 
         let mut orphan_receipt = EntryRow::new();
         orphan_receipt.original_amount_str = "10".to_string();
         orphan_receipt.original_currency = "USD".to_string();
-        assert!(orphan_receipt.is_incomplete(2));
+        assert!(orphan_receipt.is_incomplete("EUR"));
 
         let with_orphan_receipt = vec![
             complete_row(food, "10.00", ""),
@@ -495,7 +496,7 @@ mod tests {
 
         let mut missing_account = EntryRow::new();
         missing_account.debit_amount_str = "5.00".to_string();
-        assert!(missing_account.is_incomplete(2));
+        assert!(missing_account.is_incomplete("EUR"));
 
         let with_missing_account = vec![
             complete_row(food, "10.00", ""),

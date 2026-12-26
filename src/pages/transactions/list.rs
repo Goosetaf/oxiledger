@@ -6,10 +6,7 @@ use crate::components::ui::{
 use dioxus::prelude::*;
 use uuid::Uuid;
 
-use crate::models::{
-    currency::Money,
-    transaction::{EntryType, JournalEntry, Transaction},
-};
+use crate::models::transaction::{EntryType, JournalEntry, Transaction};
 
 #[get("/api/transactions")]
 async fn list_transactions() -> Result<Vec<Transaction>, ServerFnError> {
@@ -52,15 +49,6 @@ fn entry_account_label(entry: &JournalEntry) -> String {
     }
 }
 
-fn transaction_total(txn: &Transaction) -> Option<Money> {
-    txn.entries
-        .iter()
-        .filter(|entry| entry.entry_type == EntryType::Debit)
-        .try_fold(Money::zero(&txn.currency), |acc, entry| {
-            acc.checked_add(&entry.amount)
-        })
-}
-
 fn entry_original_label(entry: &JournalEntry) -> Option<String> {
     let orig = entry.original.as_ref()?;
     Some(entry.amount.format_receipt("Original:", orig))
@@ -87,7 +75,8 @@ pub fn Transactions() -> Element {
     let transaction_rows: Vec<_> = txns
         .iter()
         .map(|txn| {
-            let formatted_total = transaction_total(txn)
+            let formatted_total = txn
+                .total()
                 .map(|money| money.to_string())
                 .unwrap_or_else(|| "Overflow".to_string());
             (txn.id, txn.clone(), formatted_total)

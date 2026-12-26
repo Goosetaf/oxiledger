@@ -70,6 +70,15 @@ pub struct Account {
     pub is_active: bool,
 }
 
+impl Account {
+    pub fn label(&self) -> String {
+        match &self.code {
+            Some(code) => format!("{code} - {}", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CreateAccountRequest {
     pub name: String,

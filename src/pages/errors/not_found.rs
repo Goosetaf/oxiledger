@@ -1,4 +1,4 @@
-use crate::components::ui::{Notice, Page, Tone};
+use crate::components::ui::{ButtonLink, Card, Page, PageTitle};
 use dioxus::prelude::*;
 
 use crate::Route;
@@ -25,27 +25,17 @@ pub fn NotFound(segments: Vec<String>) -> Element {
 
     rsx! {
         Page {
-            Notice { tone: Tone::Error,
-                div {
-                    div { class: "mb-1 text-3xl font-extrabold",
-                        "404"
-                    }
-                    div { class: "mb-2 font-semibold", "Page not found" }
+            Card { class: "items-center text-center",
+                div { class: "font-figures text-6xl sm:text-8xl font-bold text-sun tracking-tighter", "404" }
+                PageTitle { "Page not found" }
+                p { class: "text-t2 wrap-anywhere",
                     if let Some(path) = path {
-                        div { class: "mb-4 text-sm opacity-70",
-                            "The path \"{path}\" doesn't exist."
-                        }
+                        "The path \"{path}\" doesn't exist."
                     } else {
-                        div { class: "mb-4 text-sm opacity-70",
-                            "The page you requested doesn't exist."
-                        }
-                    }
-                    Link {
-                        to: Route::Dashboard {},
-                        class: "text-sm underline",
-                        "Go back to the dashboard"
+                        "The page you requested doesn't exist."
                     }
                 }
+                ButtonLink { to: Route::Dashboard {}, "Go back to the dashboard" }
             }
         }
     }

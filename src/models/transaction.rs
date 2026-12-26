@@ -52,6 +52,17 @@ pub struct Transaction {
     pub entries: Vec<JournalEntry>,
 }
 
+impl Transaction {
+    pub fn total(&self) -> Option<Money> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.entry_type == EntryType::Debit)
+            .try_fold(Money::zero(&self.currency), |total, entry| {
+                total.checked_add(&entry.amount)
+            })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct JournalEntryInput {
     pub account_id: Uuid,

@@ -5,6 +5,7 @@ pub enum Kind {
     #[default]
     Primary,
     Secondary,
+    Neutral,
     Danger,
     Warning,
 }
@@ -18,10 +19,11 @@ pub enum Size {
 
 pub(super) fn button_classes(kind: Kind, size: Size, class: &str) -> String {
     let color = match kind {
-        Kind::Primary => "bg-sun shadow-sun-e",
-        Kind::Secondary => "bg-lilac shadow-lilac-e",
-        Kind::Danger => "bg-danger shadow-danger-edge",
-        Kind::Warning => "bg-warn shadow-sun-e",
+        Kind::Primary => "bg-sun text-dk shadow-sun-e",
+        Kind::Secondary => "bg-lilac text-dk shadow-lilac-e",
+        Kind::Neutral => "bg-s3 text-t1",
+        Kind::Danger => "bg-danger text-dk shadow-danger-edge",
+        Kind::Warning => "bg-warn text-dk shadow-sun-e",
     };
     let dimensions = match size {
         Size::Regular => "min-h-12 px-5 rounded-lg",
@@ -29,7 +31,7 @@ pub(super) fn button_classes(kind: Kind, size: Size, class: &str) -> String {
     };
     format!(
         "inline-flex max-w-full items-center justify-center gap-2 mb-1 py-1.5 text-center \
-         font-semibold leading-tight text-dk wrap-break-word cursor-pointer shadow-button \
+         font-semibold leading-tight wrap-break-word cursor-pointer shadow-button \
          transition duration-300 ease-spring hover:brightness-105 \
          active:translate-y-0.75 active:shadow-pressed active:duration-75 \
          disabled:pointer-events-none disabled:opacity-55 disabled:shadow-none {color} {dimensions} {class}"

@@ -6,7 +6,7 @@ use crate::models::bank_sync::{
     BankAccountBalanceComparison, BankAccountSummary, BankTransaction, BankTransactionOverview,
     SyncResult,
 };
-use crate::models::currency::{format_minor, minor_unit_for, Money};
+use crate::models::currency::Money;
 use dioxus::prelude::*;
 use uuid::Uuid;
 
@@ -393,7 +393,6 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
     };
 
     let account_currency = account.currency.clone();
-    let account_minor_unit = minor_unit_for(&account_currency);
 
     let handle_add_txn = move |_| {
         let account_currency = account_currency.clone();
@@ -459,10 +458,11 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
 
     let account_name = account.display_name().to_string();
     let is_manual = account.is_manual;
+    let unit = 10i64.pow(Money::zero(&account.currency).minor_unit());
     let amount_placeholder = format!(
-        "e.g. {} or -{}",
-        format_minor(150 * 10i64.pow(account_minor_unit), account_minor_unit),
-        format_minor(50 * 10i64.pow(account_minor_unit), account_minor_unit),
+        "e.g. {} or {}",
+        Money::new(150 * unit, &account.currency).input_amount(),
+        Money::new(-50 * unit, &account.currency).input_amount(),
     );
 
     rsx! {
