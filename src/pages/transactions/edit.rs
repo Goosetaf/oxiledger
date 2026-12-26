@@ -6,7 +6,7 @@ use crate::{
         account::Account,
         transaction::{CreateTransactionRequest, Transaction},
     },
-    pages::transactions::new::{entry_rows_to_inputs, list_pending_bank_transaction_prefills},
+    pages::transactions::new::list_pending_bank_transaction_prefills,
 };
 use dioxus::prelude::*;
 use uuid::Uuid;
@@ -84,15 +84,7 @@ async fn update_transaction(
 
 #[component]
 pub fn EditTransaction(ledger_id: Uuid, id: Uuid) -> Element {
-    let nav = use_navigator();
-    let can_write = use_active_ledger().can_write(ledger_id);
-    let transaction_resource =
-        use_server_future(use_reactive!(|(ledger_id, id)| get_transaction(ledger_id, id)))?;
-    let accounts = use_loader(use_reactive!(|ledger_id| list_accounts_for_edit(ledger_id)))?
-        .read()
-        .clone();
-
-    if !can_write {
+    if !use_active_ledger().can_write(ledger_id) {
         return rsx! {
             Page {
                 Notice { "You have read-only access to this ledger." }
@@ -100,6 +92,19 @@ pub fn EditTransaction(ledger_id: Uuid, id: Uuid) -> Element {
             }
         };
     }
+
+    rsx! {
+        EditTransactionLoader { key: "{ledger_id}-{id}", ledger_id, id }
+    }
+}
+
+#[component]
+fn EditTransactionLoader(ledger_id: Uuid, id: Uuid) -> Element {
+    let transaction_resource =
+        use_server_future(use_reactive!(|(ledger_id, id)| get_transaction(ledger_id, id)))?;
+    let accounts = use_loader(use_reactive!(|ledger_id| list_accounts_for_edit(ledger_id)))?
+        .read()
+        .clone();
 
     let transaction = match transaction_resource() {
         Some(Ok(transaction)) => transaction,
@@ -119,6 +124,19 @@ pub fn EditTransaction(ledger_id: Uuid, id: Uuid) -> Element {
         }
     };
 
+    rsx! {
+        EditTransactionForm { key: "{ledger_id}-{id}", ledger_id, id, transaction, accounts }
+    }
+}
+
+#[component]
+fn EditTransactionForm(
+    ledger_id: Uuid,
+    id: Uuid,
+    transaction: Transaction,
+    accounts: Vec<Account>,
+) -> Element {
+    let nav = use_navigator();
     let form_currency = transaction.currency.clone();
     let txn_date = use_signal(|| transaction.date.format("%Y-%m-%d").to_string());
     let txn_desc = use_signal(|| transaction.description.clone());
@@ -141,33 +159,25 @@ pub fn EditTransaction(ledger_id: Uuid, id: Uuid) -> Element {
     let currency_for_submit = form_currency.clone();
     let handle_submit = move |e: Event<FormData>| {
         e.prevent_default();
-        let nav = nav.clone();
         let currency_for_submit = currency_for_submit.clone();
         async move {
             submitting.set(true);
             form_error.set(None);
 
-            let entries = match entry_rows_to_inputs(&entry_rows(), &currency_for_submit) {
-                Ok(entries) => entries,
+            let req = match super::build_transaction_request(
+                &entry_rows(),
+                &currency_for_submit,
+                &txn_date(),
+                transaction.date,
+                txn_desc(),
+                txn_ref(),
+            ) {
+                Ok(req) => req,
                 Err(err) => {
                     form_error.set(Some(err));
                     submitting.set(false);
                     return;
                 }
-            };
-
-            let date = chrono::NaiveDate::parse_from_str(&txn_date(), "%Y-%m-%d")
-                .unwrap_or(transaction.date);
-
-            let req = CreateTransactionRequest {
-                date,
-                description: txn_desc(),
-                reference: if txn_ref().trim().is_empty() {
-                    None
-                } else {
-                    Some(txn_ref())
-                },
-                entries,
             };
 
             match update_transaction(ledger_id, id, req).await {

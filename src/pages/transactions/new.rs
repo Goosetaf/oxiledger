@@ -6,7 +6,6 @@ use crate::{
     layouts::signed_in::use_active_ledger,
     models::{
         bank_sync::BankTransactionPrefill,
-        currency::DEFAULT_CURRENCY,
         transaction::{CreateTransactionRequest, JournalEntryInput},
     },
     pages::transactions::list_accounts_for_txn,
@@ -377,16 +376,34 @@ pub async fn suggest_transfer_matches(
 
 #[component]
 pub fn NewTransaction(ledger_id: Uuid) -> Element {
-    let nav = use_navigator();
     let active_ledger = use_active_ledger();
-    let can_write = active_ledger.can_write(ledger_id);
+    let Some(ledger) = active_ledger
+        .for_id(ledger_id)
+        .filter(|l| l.role.can_edit() && !l.archived)
+    else {
+        return rsx! {
+            Page {
+                Notice { "You have read-only access to this ledger." }
+                ButtonLink { to: crate::Route::Transactions { ledger_id }, "Back to transactions" }
+            }
+        };
+    };
+
+    rsx! {
+        NewTransactionForm {
+            key: "{ledger_id}",
+            ledger_id,
+            ledger_currency: ledger.base_currency,
+        }
+    }
+}
+
+#[component]
+fn NewTransactionForm(ledger_id: Uuid, ledger_currency: String) -> Element {
+    let nav = use_navigator();
     let accounts = use_loader(use_reactive!(|ledger_id| list_accounts_for_txn(ledger_id)))?
         .read()
         .clone();
-    let ledger_currency = active_ledger
-        .for_id(ledger_id)
-        .map(|l| l.base_currency)
-        .unwrap_or_else(|| DEFAULT_CURRENCY.to_string());
 
     let txn_date = use_signal(|| chrono::Local::now().format("%Y-%m-%d").to_string());
     let txn_desc = use_signal(String::new);
@@ -398,45 +415,28 @@ pub fn NewTransaction(ledger_id: Uuid) -> Element {
         pending_bank_transactions_for_date(ledger_id, &txn_date())
     }));
 
-    if !can_write {
-        return rsx! {
-            Page {
-                Notice { "You have read-only access to this ledger." }
-                ButtonLink { to: crate::Route::Transactions { ledger_id }, "Back to transactions" }
-            }
-        };
-    }
-
     let currency_for_submit = ledger_currency.clone();
     let handle_submit = move |e: Event<FormData>| {
         e.prevent_default();
-        let nav = nav.clone();
         let currency_for_submit = currency_for_submit.clone();
         async move {
             submitting.set(true);
             form_error.set(None);
 
-            let entries = match entry_rows_to_inputs(&entry_rows(), &currency_for_submit) {
-                Ok(entries) => entries,
+            let req = match super::build_transaction_request(
+                &entry_rows(),
+                &currency_for_submit,
+                &txn_date(),
+                chrono::Local::now().date_naive(),
+                txn_desc(),
+                txn_ref(),
+            ) {
+                Ok(req) => req,
                 Err(err) => {
                     form_error.set(Some(err));
                     submitting.set(false);
                     return;
                 }
-            };
-
-            let date = chrono::NaiveDate::parse_from_str(&txn_date(), "%Y-%m-%d")
-                .unwrap_or_else(|_| chrono::Local::now().date_naive());
-
-            let req = CreateTransactionRequest {
-                date,
-                description: txn_desc(),
-                reference: if txn_ref().trim().is_empty() {
-                    None
-                } else {
-                    Some(txn_ref())
-                },
-                entries,
             };
 
             match create_transaction(ledger_id, req).await {

@@ -88,7 +88,7 @@ pub struct LedgerSummary {
 pub struct LedgerMember {
     pub user_id: Uuid,
     pub username: String,
-    pub email: String,
+    pub email: Option<String>,
     pub role: LedgerRole,
     pub joined_at: DateTime<Utc>,
 }

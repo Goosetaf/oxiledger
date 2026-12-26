@@ -276,9 +276,28 @@ fn PendingInvitationsCard(
                 for invite in invitations {
                     {
                         let invite_id = invite.id;
-                        let name_accept = invite.ledger_name.clone();
-                        let name_decline = invite.ledger_name.clone();
+                        let ledger_name = invite.ledger_name.clone();
                         let date = invite.created_at.format("%Y-%m-%d").to_string();
+                        let respond = move |accept: bool| {
+                            let name = ledger_name.clone();
+                            run_action(busy, on_responded, async move {
+                                match respond_ledger_invitation(invite_id, accept).await {
+                                    Ok(Some(_)) if accept => {
+                                        (Tone::Success, format!("Joined ledger \"{name}\"."))
+                                    }
+                                    Ok(Some(_)) => {
+                                        (Tone::Info, format!("Declined invitation to \"{name}\"."))
+                                    }
+                                    Ok(None) => (
+                                        Tone::Warning,
+                                        "That invitation is no longer pending.".into(),
+                                    ),
+                                    Err(err) => (Tone::Error, err.to_string()),
+                                }
+                            });
+                        };
+                        let accept_handler = respond.clone();
+                        let decline_handler = respond;
                         rsx! {
                             li {
                                 key: "{invite.id}",
@@ -301,32 +320,14 @@ fn PendingInvitationsCard(
                                     Button {
                                         size: button::Size::Small,
                                         disabled: busy(),
-                                        onclick: move |_| {
-                                            let ledger_name = name_accept.clone();
-                                            run_action(busy, on_responded, async move {
-                                                match respond_ledger_invitation(invite_id, true).await {
-                                                    Ok(Some(_)) => (Tone::Success, format!("Joined ledger \"{ledger_name}\".")),
-                                                    Ok(None) => (Tone::Warning, "That invitation is no longer pending.".into()),
-                                                    Err(err) => (Tone::Error, err.to_string()),
-                                                }
-                                            });
-                                        },
+                                        onclick: move |_| accept_handler(true),
                                         "Accept"
                                     }
                                     Button {
                                         kind: button::Kind::Neutral,
                                         size: button::Size::Small,
                                         disabled: busy(),
-                                        onclick: move |_| {
-                                            let ledger_name = name_decline.clone();
-                                            run_action(busy, on_responded, async move {
-                                                match respond_ledger_invitation(invite_id, false).await {
-                                                    Ok(Some(_)) => (Tone::Info, format!("Declined invitation to \"{ledger_name}\".")),
-                                                    Ok(None) => (Tone::Warning, "That invitation is no longer pending.".into()),
-                                                    Err(err) => (Tone::Error, err.to_string()),
-                                                }
-                                            });
-                                        },
+                                        onclick: move |_| decline_handler(false),
                                         "Decline"
                                     }
                                 }

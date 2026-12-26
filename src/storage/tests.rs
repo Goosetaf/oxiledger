@@ -1134,7 +1134,7 @@ async fn mapping_a_provider_account_twice_updates_the_same_bank_account() {
         let ledger_id = personal_ledger(&storage, id).await;
         storage
             .ledgers
-            .set_base_currency(ledger_id, "SEK")
+            .update(ledger_id, None, Some("SEK"))
             .await
             .unwrap();
         let checking = account(&storage, ledger_id, "Checking", AccountType::Asset).await;
@@ -1825,12 +1825,12 @@ async fn currencies_catalog_is_seeded_and_ledger_currency_is_persisted() {
 
         assert!(storage
             .ledgers
-            .set_base_currency(ledger_id, "ZZZ")
+            .update(ledger_id, None, Some("ZZZ"))
             .await
             .is_err());
         storage
             .ledgers
-            .set_base_currency(ledger_id, "sek")
+            .update(ledger_id, None, Some("sek"))
             .await
             .unwrap();
         let summary = storage
@@ -1861,7 +1861,7 @@ async fn currencies_catalog_is_seeded_and_ledger_currency_is_persisted() {
             .unwrap();
         assert!(locked_by_bank.currency_locked);
         assert!(matches!(
-            storage.ledgers.set_base_currency(ledger_id, "USD").await,
+            storage.ledgers.update(ledger_id, None, Some("USD")).await,
             Err(StorageError::Conflict(_))
         ));
 
@@ -1919,7 +1919,7 @@ async fn currencies_catalog_is_seeded_and_ledger_currency_is_persisted() {
         assert_eq!(locked_by_txn.base_currency, "SEK");
         assert!(locked_by_txn.currency_locked);
         assert!(matches!(
-            storage.ledgers.set_base_currency(ledger_id, "USD").await,
+            storage.ledgers.update(ledger_id, None, Some("USD")).await,
             Err(StorageError::Conflict(_))
         ));
     })
@@ -1933,7 +1933,7 @@ async fn original_receipt_metadata_persists_and_transfer_matches_require_same_cu
         let ledger_id = personal_ledger(&storage, id).await;
         storage
             .ledgers
-            .set_base_currency(ledger_id, "SEK")
+            .update(ledger_id, None, Some("SEK"))
             .await
             .unwrap();
         let card = account(&storage, ledger_id, "SEK Card", AccountType::Asset).await;
@@ -2225,7 +2225,7 @@ async fn transaction_draft_and_store_reject_currency_mismatches() {
         let ledger_id = personal_ledger(&storage, id).await;
         storage
             .ledgers
-            .set_base_currency(ledger_id, "SEK")
+            .update(ledger_id, None, Some("SEK"))
             .await
             .unwrap();
         let cash = account(&storage, ledger_id, "Cash", AccountType::Asset).await;
@@ -2416,7 +2416,7 @@ async fn shared_ledger_members_invitations_archiving_and_last_owner_guard() {
 
         let shared = shared_ledger(&storage, ada, "Household", "SEK").await;
         assert_eq!((shared.kind, shared.role, shared.base_currency.as_str()), (LedgerKind::Shared, LedgerRole::Owner, "SEK"));
-        assert!(ledgers.rename(shared.id, "Home Budget").await.unwrap());
+        ledgers.update(shared.id, Some("Home Budget"), None).await.unwrap();
 
         let invite_id = ledgers.invite(shared.id, ada, bob, LedgerRole::Editor).await.unwrap();
         assert_eq!(storage.users.find_current(bob).await.unwrap().unwrap().pending_invitations, 1);
@@ -2440,12 +2440,12 @@ async fn shared_ledger_members_invitations_archiving_and_last_owner_guard() {
         assert!(ledgers.list_pending_invitations_for_user(carol).await.unwrap().is_empty());
 
         assert!(matches!(ledgers.set_member_role(shared.id, ada, LedgerRole::Editor).await, Err(StorageError::Conflict(_))));
-        assert!(matches!(ledgers.remove_member(shared.id, ada).await, Err(StorageError::Conflict(_))));
+        assert!(matches!(ledgers.remove_member(shared.id, ada, true).await, Err(StorageError::Conflict(_))));
 
         ledgers.set_member_role(shared.id, bob, LedgerRole::Owner).await.unwrap();
         ledgers.set_member_role(shared.id, ada, LedgerRole::Viewer).await.unwrap();
         assert_eq!(role_of(&storage, ada, shared.id).await, Some(LedgerRole::Viewer));
-        ledgers.remove_member(shared.id, ada).await.unwrap();
+        ledgers.remove_member(shared.id, ada, true).await.unwrap();
         assert_eq!(role_of(&storage, ada, shared.id).await, None);
 
         ledgers.set_archived(bob, shared.id, true).await.unwrap();
@@ -2461,6 +2461,28 @@ async fn shared_ledger_members_invitations_archiving_and_last_owner_guard() {
             .unwrap();
         assert!(!details.ledger.archived);
         assert_eq!(details.members.len(), 1);
+        assert!(details.members[0].email.is_some());
+
+        let reinvite_ada = ledgers.invite(shared.id, bob, ada, LedgerRole::Viewer).await.unwrap();
+        ledgers.respond_invitation(ada, reinvite_ada, true).await.unwrap();
+        let ada_details = ledgers
+            .list_details_for_user(ada, true)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|d| d.ledger.id == shared.id)
+            .unwrap();
+        let bob_view = ada_details.members.iter().find(|m| m.user_id == bob).unwrap();
+        let self_view = ada_details.members.iter().find(|m| m.user_id == ada).unwrap();
+        assert_eq!(bob_view.email, None);
+        assert!(self_view.email.is_some());
+
+        let pending_carol = ledgers.invite(shared.id, bob, carol, LedgerRole::Viewer).await.unwrap();
+        ledgers.set_archived(bob, shared.id, true).await.unwrap();
+        assert!(matches!(ledgers.update(shared.id, Some("Nope"), None).await, Err(StorageError::Conflict(_))));
+        assert!(matches!(ledgers.revoke_invitation(shared.id, pending_carol).await, Err(StorageError::Conflict(_))));
+        assert!(matches!(ledgers.remove_member(shared.id, ada, false).await, Err(StorageError::Conflict(_))));
+        ledgers.remove_member(shared.id, ada, true).await.unwrap();
     })
     .await;
 }

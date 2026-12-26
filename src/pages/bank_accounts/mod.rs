@@ -44,20 +44,14 @@ pub(super) fn parse_assignment_selection(
 
 #[cfg(feature = "server")]
 pub(super) async fn resolve_assignment_target(
+    storage: &crate::storage::Storage,
+    user_id: Uuid,
     ledger_id: Option<Uuid>,
     internal_account_id: Option<Uuid>,
     existing: Option<&BankAccountAssignment>,
-) -> Result<
-    (
-        crate::storage::Storage,
-        Uuid,
-        Option<crate::storage::bank_accounts::BankAccountAssignmentTarget>,
-    ),
-    ServerFnError,
-> {
+) -> Result<Option<crate::storage::bank_accounts::BankAccountAssignmentTarget>, ServerFnError> {
     use crate::{
         models::ledger::LedgerRole,
-        server::auth::{auth_context, require_writable_ledger},
         storage::bank_accounts::BankAccountAssignmentTarget,
     };
 
@@ -66,33 +60,21 @@ pub(super) async fn resolve_assignment_target(
             let unchanged = existing.is_some_and(|a| {
                 a.ledger_id == ledger_id && a.internal_account_id == internal_account_id
             });
-            if unchanged {
-                let (storage, user_id) = auth_context().await?;
-                Ok((
+            if !unchanged {
+                crate::server::auth::require_writable_ledger_for(
                     storage,
                     user_id,
-                    Some(BankAccountAssignmentTarget {
-                        ledger_id,
-                        internal_account_id,
-                    }),
-                ))
-            } else {
-                let (storage, access) =
-                    require_writable_ledger(ledger_id, LedgerRole::Editor).await?;
-                Ok((
-                    storage,
-                    access.user_id(),
-                    Some(BankAccountAssignmentTarget {
-                        ledger_id: access.ledger_id(),
-                        internal_account_id,
-                    }),
-                ))
+                    ledger_id,
+                    LedgerRole::Editor,
+                )
+                .await?;
             }
+            Ok(Some(BankAccountAssignmentTarget {
+                ledger_id,
+                internal_account_id,
+            }))
         }
-        (None, None) => {
-            let (storage, user_id) = auth_context().await?;
-            Ok((storage, user_id, None))
-        }
+        (None, None) => Ok(None),
         _ => Err(ServerFnError::new(
             "Both ledger and ledger account are required to assign a bank account",
         )),

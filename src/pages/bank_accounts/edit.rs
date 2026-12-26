@@ -41,7 +41,9 @@ async fn update_bank_account(
             .find(user_id, id)
             .await?
             .ok_or_else(|| ServerFnError::new("Bank account not found"))?;
-        let (storage, user_id, assignment) = super::resolve_assignment_target(
+        let assignment = super::resolve_assignment_target(
+            &storage,
+            user_id,
             ledger_id,
             internal_account_id,
             existing.assignment.as_ref(),
@@ -73,7 +75,6 @@ async fn update_bank_account(
 
 #[component]
 pub fn BankAccountEdit(id: Uuid) -> Element {
-    let nav = use_navigator();
     let account_resource = use_server_future(use_reactive!(|id| get_bank_account_for_edit(id)))?;
 
     let account = match account_resource() {
@@ -93,6 +94,15 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
             };
         }
     };
+
+    rsx! {
+        BankAccountEditForm { key: "{id}", id, account }
+    }
+}
+
+#[component]
+fn BankAccountEditForm(id: Uuid, account: BankAccountRecord) -> Element {
+    let nav = use_navigator();
 
     let current_assignment = account.assignment.clone();
     let current_ledger_str = current_assignment

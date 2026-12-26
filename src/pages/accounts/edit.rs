@@ -61,12 +61,7 @@ async fn update_account(
 
 #[component]
 pub fn EditAccount(ledger_id: Uuid, id: Uuid) -> Element {
-    let nav = use_navigator();
-    let can_write = use_active_ledger().can_write(ledger_id);
-    let account_resource =
-        use_server_future(use_reactive!(|(ledger_id, id)| get_account(ledger_id, id)))?;
-
-    if !can_write {
+    if !use_active_ledger().can_write(ledger_id) {
         return rsx! {
             Page {
                 Notice { "You have read-only access to this ledger." }
@@ -74,6 +69,16 @@ pub fn EditAccount(ledger_id: Uuid, id: Uuid) -> Element {
             }
         };
     }
+
+    rsx! {
+        EditAccountLoader { key: "{ledger_id}-{id}", ledger_id, id }
+    }
+}
+
+#[component]
+fn EditAccountLoader(ledger_id: Uuid, id: Uuid) -> Element {
+    let account_resource =
+        use_server_future(use_reactive!(|(ledger_id, id)| get_account(ledger_id, id)))?;
 
     let account = match account_resource() {
         Some(Ok(account)) => account,
@@ -92,6 +97,15 @@ pub fn EditAccount(ledger_id: Uuid, id: Uuid) -> Element {
             };
         }
     };
+
+    rsx! {
+        EditAccountForm { key: "{ledger_id}-{id}", ledger_id, id, account }
+    }
+}
+
+#[component]
+fn EditAccountForm(ledger_id: Uuid, id: Uuid, account: Account) -> Element {
+    let nav = use_navigator();
 
     let name = use_signal(|| account.name.clone());
     let code = use_signal(|| account.code.clone().unwrap_or_default());

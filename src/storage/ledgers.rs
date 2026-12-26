@@ -33,9 +33,12 @@ pub trait LedgerRepository: Send + Sync {
 
     async fn create(&self, user_id: Uuid, draft: NewLedger) -> StorageResult<LedgerSummary>;
 
-    async fn rename(&self, ledger_id: Uuid, name: &str) -> StorageResult<bool>;
-
-    async fn set_base_currency(&self, ledger_id: Uuid, code: &str) -> StorageResult<()>;
+    async fn update(
+        &self,
+        ledger_id: Uuid,
+        name: Option<&str>,
+        base_currency: Option<&str>,
+    ) -> StorageResult<()>;
 
     async fn set_archived(
         &self,
@@ -74,5 +77,10 @@ pub trait LedgerRepository: Send + Sync {
         role: LedgerRole,
     ) -> StorageResult<()>;
 
-    async fn remove_member(&self, ledger_id: Uuid, target_user_id: Uuid) -> StorageResult<()>;
+    async fn remove_member(
+        &self,
+        ledger_id: Uuid,
+        target_user_id: Uuid,
+        require_other_active: bool,
+    ) -> StorageResult<()>;
 }

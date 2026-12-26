@@ -233,6 +233,34 @@ fn owned_currency(conn: &mut DbConnection, user_id: Uuid, id: Uuid) -> QueryResu
         .optional()
 }
 
+fn active_ledger_currency(
+    conn: &mut DbConnection,
+    bank_account_id: Uuid,
+) -> QueryResult<Option<String>> {
+    baa::table
+        .inner_join(ledgers::table)
+        .filter(baa::bank_account_id.eq(Id(bank_account_id)))
+        .filter(baa::effective_to.is_null())
+        .select(ledgers::base_currency)
+        .first::<String>(conn)
+        .optional()
+}
+
+fn ensure_currency_matches_active_ledger(
+    conn: &mut DbConnection,
+    bank_account_id: Uuid,
+    currency: &str,
+) -> StorageResult<()> {
+    if let Some(ledger_currency) = active_ledger_currency(conn, bank_account_id)? {
+        if ledger_currency != currency {
+            return Err(StorageError::Conflict(format!(
+                "Provider account currency ({currency}) does not match assigned ledger currency ({ledger_currency})"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn apply_assignment(
     conn: &mut DbConnection,
     user_id: Uuid,
@@ -253,24 +281,13 @@ fn apply_assignment(
         internal_account_id: internal_account_id.0,
     });
     if current == target {
+        if target.is_some() {
+            ensure_currency_matches_active_ledger(conn, bank_account_id, bank_currency)?;
+        }
         return Ok(());
     }
 
     if let Some(target) = target {
-        let role = lm::table
-            .filter(lm::ledger_id.eq(Id(target.ledger_id)))
-            .filter(lm::user_id.eq(Id(user_id)))
-            .filter(lm::left_at.is_null())
-            .select(lm::role)
-            .first::<LedgerRole>(conn)
-            .optional()?;
-        if role.is_none_or(|role| role < LedgerRole::Editor) {
-            return Err(StorageError::Conflict(
-                "You need editor or owner access to assign a bank account to this ledger"
-                    .to_string(),
-            ));
-        }
-
         let ledger = if let DbConnection::Postgres(pg) = conn {
             ledgers::table
                 .find(Id(target.ledger_id))
@@ -292,6 +309,20 @@ fn apply_assignment(
         if archived_at.is_some() {
             return Err(StorageError::Conflict(
                 "Cannot assign a bank account to an archived ledger".to_string(),
+            ));
+        }
+
+        let role = lm::table
+            .filter(lm::ledger_id.eq(Id(target.ledger_id)))
+            .filter(lm::user_id.eq(Id(user_id)))
+            .filter(lm::left_at.is_null())
+            .select(lm::role)
+            .first::<LedgerRole>(conn)
+            .optional()?;
+        if role.is_none_or(|role| role < LedgerRole::Editor) {
+            return Err(StorageError::Conflict(
+                "You need editor or owner access to assign a bank account to this ledger"
+                    .to_string(),
             ));
         }
         if base_currency != bank_currency {
@@ -351,21 +382,26 @@ fn save_provider_account(
     let existing = bank_accounts::table
         .filter(bank_accounts::bank_connection_id.eq(Id(connection_id)))
         .filter(bank_accounts::provider_account_uid.eq(&account.uid))
+        .filter(bank_accounts::user_id.eq(Id(user_id)))
         .select(bank_accounts::id)
         .first::<Id>(conn)
         .optional()?;
 
     let bank_account_id = if let Some(id) = existing {
-        diesel::update(bank_accounts::table.find(id))
-            .set((
-                bank_accounts::iban.eq(&account.iban),
-                bank_accounts::name.eq(&account.name),
-                bank_accounts::currency.eq(&currency),
-                bank_accounts::is_manual.eq(false),
-                bank_accounts::last_synced_at.eq(None::<Timestamp>),
-                bank_accounts::balance.eq(None::<MinorUnits>),
-            ))
-            .execute(conn)?;
+        diesel::update(
+            bank_accounts::table
+                .filter(bank_accounts::id.eq(id))
+                .filter(bank_accounts::user_id.eq(Id(user_id))),
+        )
+        .set((
+            bank_accounts::iban.eq(&account.iban),
+            bank_accounts::name.eq(&account.name),
+            bank_accounts::currency.eq(&currency),
+            bank_accounts::is_manual.eq(false),
+            bank_accounts::last_synced_at.eq(None::<Timestamp>),
+            bank_accounts::balance.eq(None::<MinorUnits>),
+        ))
+        .execute(conn)?;
         id.0
     } else {
         let row = NewBankAccountRow {
@@ -598,21 +634,10 @@ impl BankAccountRepository for BankAccountStore {
             .run(move |conn| {
                 write_transaction(conn, |conn| {
                     let currency = normalize_provider_currency(&account.currency)?;
-
-                    let active_ledger_currency = baa::table
-                        .inner_join(ledgers::table)
-                        .filter(baa::bank_account_id.eq(Id(id)))
-                        .filter(baa::effective_to.is_null())
-                        .select(ledgers::base_currency)
-                        .first::<String>(conn)
-                        .optional()?;
-                    if let Some(ledger_currency) = active_ledger_currency {
-                        if ledger_currency != currency {
-                            return Err(StorageError::Conflict(format!(
-                                "Provider account currency ({currency}) does not match assigned ledger currency ({ledger_currency})"
-                            )));
-                        }
+                    if owned_currency(conn, user_id, id)?.is_none() {
+                        return Ok(false);
                     }
+                    ensure_currency_matches_active_ledger(conn, id, &currency)?;
 
                     let updated = diesel::update(
                         bank_accounts::table

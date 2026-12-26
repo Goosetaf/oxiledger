@@ -2,12 +2,11 @@ use crate::components::ui::{button, Button, ButtonLink, Notice, Page, Tone};
 use crate::{
     components::transactions::form::{EntryRow, TransactionForm},
     layouts::signed_in::use_active_ledger,
-    models::{currency::DEFAULT_CURRENCY, transaction::CreateTransactionRequest},
     pages::transactions::{
         list_accounts_for_txn,
         new::{
-            create_transaction, entry_rows_to_inputs, get_bank_transaction_prefill,
-            pending_bank_transactions_for_date, suggest_transfer_matches,
+            create_transaction, get_bank_transaction_prefill, pending_bank_transactions_for_date,
+            suggest_transfer_matches,
         },
     },
 };
@@ -20,29 +19,41 @@ fn transfer_description(from_account: &str, to_account: &str) -> String {
 
 #[component]
 pub fn NewTransactionFromBank(ledger_id: Uuid, bank_txn_id: Uuid) -> Element {
-    let nav = use_navigator();
     let active_ledger = use_active_ledger();
-    let can_write = active_ledger.can_write(ledger_id);
-    let accounts = use_loader(use_reactive!(|ledger_id| list_accounts_for_txn(ledger_id)))?
-        .read()
-        .clone();
-    let ledger_currency = active_ledger
+    let Some(ledger) = active_ledger
         .for_id(ledger_id)
-        .map(|l| l.base_currency)
-        .unwrap_or_else(|| DEFAULT_CURRENCY.to_string());
-
-    let prefill_resource = use_server_future(use_reactive!(|(ledger_id, bank_txn_id)| {
-        get_bank_transaction_prefill(ledger_id, bank_txn_id)
-    }))?;
-
-    if !can_write {
+        .filter(|l| l.role.can_edit() && !l.archived)
+    else {
         return rsx! {
             Page {
                 Notice { "You have read-only access to this ledger." }
                 ButtonLink { to: crate::Route::Transactions { ledger_id }, "Back to transactions" }
             }
         };
+    };
+
+    rsx! {
+        NewTransactionFromBankLoader {
+            key: "{ledger_id}-{bank_txn_id}",
+            ledger_id,
+            bank_txn_id,
+            ledger_currency: ledger.base_currency,
+        }
     }
+}
+
+#[component]
+fn NewTransactionFromBankLoader(
+    ledger_id: Uuid,
+    bank_txn_id: Uuid,
+    ledger_currency: String,
+) -> Element {
+    let accounts = use_loader(use_reactive!(|ledger_id| list_accounts_for_txn(ledger_id)))?
+        .read()
+        .clone();
+    let prefill_resource = use_server_future(use_reactive!(|(ledger_id, bank_txn_id)| {
+        get_bank_transaction_prefill(ledger_id, bank_txn_id)
+    }))?;
 
     let prefill = match prefill_resource() {
         Some(Ok(p)) => p,
@@ -72,7 +83,27 @@ pub fn NewTransactionFromBank(ledger_id: Uuid, bank_txn_id: Uuid) -> Element {
         };
     }
 
-    let form_currency = ledger_currency;
+    rsx! {
+        NewTransactionFromBankForm {
+            key: "{ledger_id}-{bank_txn_id}",
+            ledger_id,
+            bank_txn_id,
+            form_currency: ledger_currency,
+            accounts,
+            prefill,
+        }
+    }
+}
+
+#[component]
+fn NewTransactionFromBankForm(
+    ledger_id: Uuid,
+    bank_txn_id: Uuid,
+    form_currency: String,
+    accounts: Vec<crate::models::account::Account>,
+    prefill: crate::models::bank_sync::BankTransactionPrefill,
+) -> Element {
+    let nav = use_navigator();
     let locked_row = EntryRow::from_bank_prefill(&prefill);
 
     let txn_date = use_signal(|| prefill.date.format("%Y-%m-%d").to_string());
@@ -102,33 +133,25 @@ pub fn NewTransactionFromBank(ledger_id: Uuid, bank_txn_id: Uuid) -> Element {
     let currency_for_submit = form_currency.clone();
     let handle_submit = move |e: Event<FormData>| {
         e.prevent_default();
-        let nav = nav.clone();
         let currency_for_submit = currency_for_submit.clone();
         async move {
             submitting.set(true);
             form_error.set(None);
 
-            let entries = match entry_rows_to_inputs(&entry_rows(), &currency_for_submit) {
-                Ok(entries) => entries,
+            let req = match super::build_transaction_request(
+                &entry_rows(),
+                &currency_for_submit,
+                &txn_date(),
+                prefill.date,
+                txn_desc(),
+                txn_ref(),
+            ) {
+                Ok(req) => req,
                 Err(err) => {
                     form_error.set(Some(err));
                     submitting.set(false);
                     return;
                 }
-            };
-
-            let date = chrono::NaiveDate::parse_from_str(&txn_date(), "%Y-%m-%d")
-                .unwrap_or_else(|_| chrono::Local::now().date_naive());
-
-            let req = CreateTransactionRequest {
-                date,
-                description: txn_desc(),
-                reference: if txn_ref().trim().is_empty() {
-                    None
-                } else {
-                    Some(txn_ref())
-                },
-                entries,
             };
 
             match create_transaction(ledger_id, req).await {

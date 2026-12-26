@@ -185,7 +185,13 @@ fn MemberRow(
                         Chip { tone: Tone::Success, "You" }
                     }
                 }
-                p { class: "truncate text-xs text-t3", "{member.email} · Joined {joined}" }
+                p { class: "truncate text-xs text-t3",
+                    if let Some(email) = member.email.as_deref() {
+                        "{email} · Joined {joined}"
+                    } else {
+                        "Joined {joined}"
+                    }
+                }
             }
 
             div { class: "flex shrink-0 items-center gap-1.5",

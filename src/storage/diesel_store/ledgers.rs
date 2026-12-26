@@ -8,8 +8,8 @@ use uuid::Uuid;
 
 use super::connection::{on_backend, DbConnection};
 use super::schema::{
-    bank_account_assignments as baa, bank_accounts, currencies, ledger_invitations as li,
-    ledger_members as lm, ledgers, transactions, users,
+    bank_account_assignments as baa, bank_accounts, bank_transactions, currencies,
+    ledger_invitations as li, ledger_members as lm, ledgers, transactions, users,
 };
 use super::types::{Id, Timestamp};
 use crate::models::currency::{normalize_currency_code, DEFAULT_CURRENCY};
@@ -21,6 +21,21 @@ use crate::storage::ledgers::{LedgerRepository, NewLedger};
 use crate::storage::{StorageError, StorageResult};
 
 super::store!(LedgerStore);
+
+const MAX_LEDGER_NAME_LEN: usize = 255;
+
+fn validate_ledger_name(raw: &str) -> StorageResult<String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err(StorageError::Other("Ledger name cannot be empty".into()));
+    }
+    if name.chars().count() > MAX_LEDGER_NAME_LEN {
+        return Err(StorageError::Other(format!(
+            "Ledger name must be at most {MAX_LEDGER_NAME_LEN} characters"
+        )));
+    }
+    Ok(name.to_string())
+}
 
 fn insert_ledger_with_owner(
     conn: &mut DbConnection,
@@ -85,41 +100,81 @@ pub fn ledger_currency(conn: &mut DbConnection, ledger_id: Uuid) -> QueryResult<
         .unwrap_or_else(|| DEFAULT_CURRENCY.to_string()))
 }
 
-pub fn ledger_currency_for_posting(
+fn lock_ledger_state(
     conn: &mut DbConnection,
     ledger_id: Uuid,
-) -> StorageResult<String> {
+    for_update: bool,
+) -> StorageResult<(LedgerKind, String, Option<Timestamp>)> {
+    type Row = (LedgerKind, String, Option<Timestamp>);
     let found = match conn {
+        DbConnection::Postgres(pg) if for_update => ledgers::table
+            .find(Id(ledger_id))
+            .for_update()
+            .select((ledgers::kind, ledgers::base_currency, ledgers::archived_at))
+            .first::<Row>(pg)
+            .optional()?,
         DbConnection::Postgres(pg) => ledgers::table
             .find(Id(ledger_id))
             .for_share()
-            .select(ledgers::base_currency)
-            .first::<String>(pg)
+            .select((ledgers::kind, ledgers::base_currency, ledgers::archived_at))
+            .first::<Row>(pg)
             .optional()?,
         _ => ledgers::table
             .find(Id(ledger_id))
-            .select(ledgers::base_currency)
-            .first::<String>(conn)
+            .select((ledgers::kind, ledgers::base_currency, ledgers::archived_at))
+            .first::<Row>(conn)
             .optional()?,
     };
     found.ok_or_else(|| StorageError::Other("Ledger not found".into()))
 }
 
-fn lock_ledger_row(conn: &mut DbConnection, ledger_id: Uuid) -> StorageResult<()> {
-    let found = match conn {
-        DbConnection::Postgres(pg) => ledgers::table
-            .find(Id(ledger_id))
+fn lock_user_row(conn: &mut DbConnection, user_id: Uuid) -> QueryResult<()> {
+    if let DbConnection::Postgres(pg) = conn {
+        let _ = users::table
+            .find(Id(user_id))
             .for_update()
-            .select(ledgers::id)
+            .select(users::id)
             .first::<Id>(pg)
-            .optional()?
-            .is_some(),
-        _ => diesel::select(exists(ledgers::table.find(Id(ledger_id)).select(ledgers::id)))
-            .get_result(conn)?,
-    };
-    found
-        .then_some(())
-        .ok_or_else(|| StorageError::Other("Ledger not found".into()))
+            .optional()?;
+    }
+    Ok(())
+}
+
+fn ensure_other_active_ledger(
+    conn: &mut DbConnection,
+    user_id: Uuid,
+    excluding_ledger_id: Uuid,
+) -> StorageResult<()> {
+    let other_active: i64 = lm::table
+        .inner_join(ledgers::table)
+        .filter(
+            lm::user_id
+                .eq(Id(user_id))
+                .and(lm::left_at.is_null())
+                .and(ledgers::archived_at.is_null())
+                .and(ledgers::id.ne(Id(excluding_ledger_id))),
+        )
+        .count()
+        .get_result(conn)?;
+    if other_active == 0 {
+        return Err(StorageError::Conflict(
+            "You must keep at least one active ledger".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn ledger_currency_for_posting(
+    conn: &mut DbConnection,
+    ledger_id: Uuid,
+) -> StorageResult<String> {
+    let (_, base_currency, archived_at) = lock_ledger_state(conn, ledger_id, false)?;
+    if archived_at.is_some() {
+        return Err(StorageError::Conflict(
+            "This ledger is archived and read-only".into(),
+        ));
+    }
+    Ok(base_currency)
 }
 
 fn locked_ledger_ids(conn: &mut DbConnection, ids: &[Id]) -> QueryResult<HashSet<Uuid>> {
@@ -140,6 +195,12 @@ fn locked_ledger_ids(conn: &mut DbConnection, ids: &[Id]) -> QueryResult<HashSet
         .distinct()
         .load::<Id>(conn)?;
     locked.extend(assigned.into_iter().map(|id| id.0));
+    let bank_txns = bank_transactions::table
+        .filter(bank_transactions::ledger_id.eq_any(ids))
+        .select(bank_transactions::ledger_id)
+        .distinct()
+        .load::<Option<Id>>(conn)?;
+    locked.extend(bank_txns.into_iter().flatten().map(|id| id.0));
     Ok(locked)
 }
 
@@ -304,8 +365,20 @@ fn mutate_member(
     ledger_id: Uuid,
     target_user_id: Uuid,
     next_role: Option<LedgerRole>,
+    require_other_active: bool,
 ) -> StorageResult<()> {
-    lock_ledger_row(conn, ledger_id)?;
+    if next_role.is_none() && require_other_active {
+        lock_user_row(conn, target_user_id)?;
+    }
+    let (_, _, archived_at) = lock_ledger_state(conn, ledger_id, true)?;
+    if archived_at.is_some() && (next_role.is_some() || !require_other_active) {
+        return Err(StorageError::Conflict(
+            "This ledger is archived and read-only".into(),
+        ));
+    }
+    if next_role.is_none() && require_other_active && archived_at.is_none() {
+        ensure_other_active_ledger(conn, target_user_id, ledger_id)?;
+    }
 
     let member = lm::table
         .filter(lm::ledger_id.eq(Id(ledger_id)))
@@ -397,6 +470,11 @@ impl LedgerRepository for LedgerStore {
                     .filter(|l| l.kind == LedgerKind::Shared)
                     .map(|l| Id(l.id))
                     .collect();
+                let owner_shared_ids: HashSet<Uuid> = summaries
+                    .iter()
+                    .filter(|l| l.kind == LedgerKind::Shared && l.role.is_owner())
+                    .map(|l| l.id)
+                    .collect();
                 let mut members_by_ledger: HashMap<Uuid, Vec<LedgerMember>> = HashMap::new();
                 if !shared_ids.is_empty() {
                     type MemberRow = (Id, Id, String, String, LedgerRole, Timestamp);
@@ -414,22 +492,20 @@ impl LedgerRepository for LedgerStore {
                         .order((lm::joined_at.asc(), users::username.asc()))
                         .load::<MemberRow>(conn)?;
                     for (lid, uid, username, email, role, joined_at) in rows {
+                        let visible_email = (owner_shared_ids.contains(&lid.0) || uid.0 == user_id)
+                            .then_some(email);
                         members_by_ledger.entry(lid.0).or_default().push(LedgerMember {
                             user_id: uid.0,
                             username,
-                            email,
+                            email: visible_email,
                             role,
                             joined_at: joined_at.0,
                         });
                     }
                 }
-                let owner_shared_ids: Vec<Id> = summaries
-                    .iter()
-                    .filter(|l| l.kind == LedgerKind::Shared && l.role.is_owner())
-                    .map(|l| Id(l.id))
-                    .collect();
+                let owner_shared_vec: Vec<Id> = owner_shared_ids.into_iter().map(Id).collect();
                 let mut invites_by_ledger: HashMap<Uuid, Vec<LedgerInvitation>> = HashMap::new();
-                for invite in load_invitations(conn, Some(&owner_shared_ids), None)? {
+                for invite in load_invitations(conn, Some(&owner_shared_vec), None)? {
                     invites_by_ledger
                         .entry(invite.ledger_id)
                         .or_default()
@@ -453,10 +529,7 @@ impl LedgerRepository for LedgerStore {
     async fn create(&self, user_id: Uuid, draft: NewLedger) -> StorageResult<LedgerSummary> {
         self.db
             .transaction(move |conn| {
-                let name = draft.name.trim().to_string();
-                if name.is_empty() {
-                    return Err(StorageError::Other("Ledger name cannot be empty".into()));
-                }
+                let name = validate_ledger_name(&draft.name)?;
                 let base_currency = ensure_active_currency(conn, &draft.base_currency)?;
                 let id = insert_ledger_with_owner(
                     conn,
@@ -479,38 +552,56 @@ impl LedgerRepository for LedgerStore {
             .await
     }
 
-    async fn rename(&self, ledger_id: Uuid, name: &str) -> StorageResult<bool> {
-        let name = name.trim().to_string();
-        if name.is_empty() {
-            return Err(StorageError::Other("Ledger name cannot be empty".into()));
-        }
-        self.db
-            .run(move |conn| {
-                let updated = diesel::update(ledgers::table.find(Id(ledger_id)))
-                    .set((ledgers::name.eq(name), ledgers::updated_at.eq(Timestamp::now())))
-                    .execute(conn)?;
-                Ok(updated > 0)
-            })
-            .await
-    }
-
-    async fn set_base_currency(&self, ledger_id: Uuid, code: &str) -> StorageResult<()> {
-        let code = code.to_string();
+    async fn update(
+        &self,
+        ledger_id: Uuid,
+        name: Option<&str>,
+        base_currency: Option<&str>,
+    ) -> StorageResult<()> {
+        let name = name.map(validate_ledger_name).transpose()?;
+        let base_currency = base_currency.map(str::to_string);
         self.db
             .transaction(move |conn| {
-                let normalized = ensure_active_currency(conn, &code)?;
-                lock_ledger_row(conn, ledger_id)?;
-                if !locked_ledger_ids(conn, &[Id(ledger_id)])?.is_empty() {
+                let (_, current_currency, archived_at) =
+                    lock_ledger_state(conn, ledger_id, true)?;
+                if archived_at.is_some() {
                     return Err(StorageError::Conflict(
-                        "Ledger currency cannot be changed after transactions or bank assignments exist"
-                            .into(),
+                        "This ledger is archived and read-only".into(),
                     ));
                 }
+                let next_currency = match base_currency {
+                    Some(raw) => {
+                        let normalized = ensure_active_currency(conn, &raw)?;
+                        if normalized != current_currency {
+                            if !locked_ledger_ids(conn, &[Id(ledger_id)])?.is_empty() {
+                                return Err(StorageError::Conflict(
+                                    "Ledger currency cannot be changed after transactions or bank assignments exist"
+                                        .into(),
+                                ));
+                            }
+                            Some(normalized)
+                        } else {
+                            None
+                        }
+                    }
+                    None => None,
+                };
+                if name.is_none() && next_currency.is_none() {
+                    return Ok(());
+                }
+                #[derive(AsChangeset)]
+                #[diesel(table_name = ledgers)]
+                struct LedgerPatch {
+                    name: Option<String>,
+                    base_currency: Option<String>,
+                    updated_at: Timestamp,
+                }
                 diesel::update(ledgers::table.find(Id(ledger_id)))
-                    .set((
-                        ledgers::base_currency.eq(&normalized),
-                        ledgers::updated_at.eq(Timestamp::now()),
-                    ))
+                    .set(LedgerPatch {
+                        name,
+                        base_currency: next_currency,
+                        updated_at: Timestamp::now(),
+                    })
                     .execute(conn)?;
                 Ok(())
             })
@@ -525,24 +616,12 @@ impl LedgerRepository for LedgerStore {
     ) -> StorageResult<()> {
         self.db
             .transaction(move |conn| {
-                lock_ledger_row(conn, ledger_id)?;
                 if archived {
-                    let other_active: i64 = lm::table
-                        .inner_join(ledgers::table)
-                        .filter(
-                            lm::user_id
-                                .eq(Id(user_id))
-                                .and(lm::left_at.is_null())
-                                .and(ledgers::archived_at.is_null())
-                                .and(ledgers::id.ne(Id(ledger_id))),
-                        )
-                        .count()
-                        .get_result(conn)?;
-                    if other_active == 0 {
-                        return Err(StorageError::Conflict(
-                            "You must keep at least one active ledger".into(),
-                        ));
-                    }
+                    lock_user_row(conn, user_id)?;
+                }
+                lock_ledger_state(conn, ledger_id, true)?;
+                if archived {
+                    ensure_other_active_ledger(conn, user_id, ledger_id)?;
                 }
                 let now = Timestamp::now();
                 diesel::update(ledgers::table.find(Id(ledger_id)))
@@ -573,12 +652,7 @@ impl LedgerRepository for LedgerStore {
     ) -> StorageResult<Uuid> {
         self.db
             .transaction(move |conn| {
-                let (kind, archived_at) = ledgers::table
-                    .find(Id(ledger_id))
-                    .select((ledgers::kind, ledgers::archived_at))
-                    .first::<(LedgerKind, Option<Timestamp>)>(conn)
-                    .optional()?
-                    .ok_or_else(|| StorageError::Other("Ledger not found".into()))?;
+                let (kind, _, archived_at) = lock_ledger_state(conn, ledger_id, false)?;
                 if kind != LedgerKind::Shared {
                     return Err(StorageError::Conflict(
                         "Only shared ledgers can have invited members".into(),
@@ -645,20 +719,20 @@ impl LedgerRepository for LedgerStore {
     ) -> StorageResult<Option<Uuid>> {
         self.db
             .transaction(move |conn| {
-                let Some((ledger_id, role, archived_at)) = li::table
-                    .inner_join(ledgers::table)
+                let Some((ledger_id, role)) = li::table
                     .filter(
                         li::id
                             .eq(Id(invitation_id))
                             .and(li::invited_user_id.eq(Id(user_id)))
                             .and(li::status.eq(InvitationStatus::Pending)),
                     )
-                    .select((li::ledger_id, li::role, ledgers::archived_at))
-                    .first::<(Id, LedgerRole, Option<Timestamp>)>(conn)
+                    .select((li::ledger_id, li::role))
+                    .first::<(Id, LedgerRole)>(conn)
                     .optional()?
                 else {
                     return Ok(None);
                 };
+                let (_, _, archived_at) = lock_ledger_state(conn, ledger_id.0, false)?;
                 if accept && archived_at.is_some() {
                     return Err(StorageError::Conflict("This ledger has been archived".into()));
                 }
@@ -668,9 +742,19 @@ impl LedgerRepository for LedgerStore {
                 } else {
                     InvitationStatus::Declined
                 };
-                diesel::update(li::table.find(Id(invitation_id)))
-                    .set((li::status.eq(next_status), li::responded_at.eq(Some(now))))
-                    .execute(conn)?;
+                let updated = diesel::update(
+                    li::table.filter(
+                        li::id
+                            .eq(Id(invitation_id))
+                            .and(li::invited_user_id.eq(Id(user_id)))
+                            .and(li::status.eq(InvitationStatus::Pending)),
+                    ),
+                )
+                .set((li::status.eq(next_status), li::responded_at.eq(Some(now))))
+                .execute(conn)?;
+                if updated == 0 {
+                    return Ok(None);
+                }
                 if accept {
                     on_backend!(conn, |c| diesel::insert_into(lm::table)
                         .values((
@@ -700,7 +784,13 @@ impl LedgerRepository for LedgerStore {
         invitation_id: Uuid,
     ) -> StorageResult<bool> {
         self.db
-            .run(move |conn| {
+            .transaction(move |conn| {
+                let (_, _, archived_at) = lock_ledger_state(conn, ledger_id, false)?;
+                if archived_at.is_some() {
+                    return Err(StorageError::Conflict(
+                        "This ledger is archived and read-only".into(),
+                    ));
+                }
                 let updated = diesel::update(
                     li::table.filter(
                         li::id
@@ -726,13 +816,22 @@ impl LedgerRepository for LedgerStore {
         role: LedgerRole,
     ) -> StorageResult<()> {
         self.db
-            .transaction(move |conn| mutate_member(conn, ledger_id, target_user_id, Some(role)))
+            .transaction(move |conn| {
+                mutate_member(conn, ledger_id, target_user_id, Some(role), false)
+            })
             .await
     }
 
-    async fn remove_member(&self, ledger_id: Uuid, target_user_id: Uuid) -> StorageResult<()> {
+    async fn remove_member(
+        &self,
+        ledger_id: Uuid,
+        target_user_id: Uuid,
+        require_other_active: bool,
+    ) -> StorageResult<()> {
         self.db
-            .transaction(move |conn| mutate_member(conn, ledger_id, target_user_id, None))
+            .transaction(move |conn| {
+                mutate_member(conn, ledger_id, target_user_id, None, require_other_active)
+            })
             .await
     }
 }

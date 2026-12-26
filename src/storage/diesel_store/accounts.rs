@@ -106,7 +106,8 @@ impl AccountRepository for AccountStore {
 
     async fn create(&self, ledger_id: Uuid, draft: AccountDraft) -> StorageResult<Account> {
         self.db
-            .run(move |conn| {
+            .transaction(move |conn| {
+                super::ledgers::ledger_currency_for_posting(conn, ledger_id)?;
                 let now = Timestamp::now();
                 let account = Account {
                     id: Uuid::new_v4(),
@@ -141,7 +142,8 @@ impl AccountRepository for AccountStore {
 
     async fn update(&self, ledger_id: Uuid, id: Uuid, draft: AccountDraft) -> StorageResult<bool> {
         self.db
-            .run(move |conn| {
+            .transaction(move |conn| {
+                super::ledgers::ledger_currency_for_posting(conn, ledger_id)?;
                 let updated = diesel::update(
                     accounts::table
                         .filter(accounts::id.eq(Id(id)))
@@ -163,7 +165,8 @@ impl AccountRepository for AccountStore {
 
     async fn toggle_active(&self, ledger_id: Uuid, id: Uuid) -> StorageResult<bool> {
         self.db
-            .run(move |conn| {
+            .transaction(move |conn| {
+                super::ledgers::ledger_currency_for_posting(conn, ledger_id)?;
                 let updated = diesel::update(
                     accounts::table
                         .filter(accounts::id.eq(Id(id)))
@@ -181,7 +184,8 @@ impl AccountRepository for AccountStore {
 
     async fn delete(&self, ledger_id: Uuid, id: Uuid) -> StorageResult<bool> {
         self.db
-            .run(move |conn| {
+            .transaction(move |conn| {
+                super::ledgers::ledger_currency_for_posting(conn, ledger_id)?;
                 let deleted = diesel::delete(
                     accounts::table
                         .filter(accounts::id.eq(Id(id)))

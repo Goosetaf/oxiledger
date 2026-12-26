@@ -337,6 +337,7 @@ impl TransactionRepository for TransactionStore {
     async fn delete(&self, ledger_id: Uuid, id: Uuid) -> StorageResult<bool> {
         self.db
             .transaction(move |conn| {
+                ledger_currency_for_posting(conn, ledger_id)?;
                 let owned = transactions::table
                     .filter(transactions::id.eq(Id(id)))
                     .filter(transactions::ledger_id.eq(Id(ledger_id)));

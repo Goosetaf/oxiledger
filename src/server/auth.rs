@@ -135,11 +135,12 @@ pub async fn auth_context() -> Result<(Storage, Uuid), ServerFnError> {
     Ok((storage, user_id))
 }
 
-pub async fn require_ledger_role(
+pub async fn require_ledger_role_for(
+    storage: &Storage,
+    user_id: Uuid,
     ledger_id: Uuid,
     min_role: LedgerRole,
-) -> Result<(Storage, LedgerAccess), ServerFnError> {
-    let (storage, user_id) = auth_context().await?;
+) -> Result<LedgerAccess, ServerFnError> {
     let summary = storage
         .ledgers
         .find_summary(user_id, ledger_id)
@@ -153,28 +154,45 @@ pub async fn require_ledger_role(
             "You do not have permission to perform this action in this ledger",
         )));
     }
-    Ok((
-        storage,
-        LedgerAccess {
-            user_id,
-            ledger_id: summary.id,
-            role: summary.role,
-            archived: summary.archived,
-            base_currency: summary.base_currency,
-        },
-    ))
+    Ok(LedgerAccess {
+        user_id,
+        ledger_id: summary.id,
+        role: summary.role,
+        archived: summary.archived,
+        base_currency: summary.base_currency,
+    })
 }
 
-pub async fn require_writable_ledger(
+pub async fn require_writable_ledger_for(
+    storage: &Storage,
+    user_id: Uuid,
     ledger_id: Uuid,
     min_role: LedgerRole,
-) -> Result<(Storage, LedgerAccess), ServerFnError> {
-    let (storage, access) = require_ledger_role(ledger_id, min_role).await?;
+) -> Result<LedgerAccess, ServerFnError> {
+    let access = require_ledger_role_for(storage, user_id, ledger_id, min_role).await?;
     if access.is_archived() {
         return Err(ServerFnError::from(HttpError::new(
             StatusCode::FORBIDDEN,
             "This ledger is archived and read-only",
         )));
     }
+    Ok(access)
+}
+
+pub async fn require_ledger_role(
+    ledger_id: Uuid,
+    min_role: LedgerRole,
+) -> Result<(Storage, LedgerAccess), ServerFnError> {
+    let (storage, user_id) = auth_context().await?;
+    let access = require_ledger_role_for(&storage, user_id, ledger_id, min_role).await?;
+    Ok((storage, access))
+}
+
+pub async fn require_writable_ledger(
+    ledger_id: Uuid,
+    min_role: LedgerRole,
+) -> Result<(Storage, LedgerAccess), ServerFnError> {
+    let (storage, user_id) = auth_context().await?;
+    let access = require_writable_ledger_for(&storage, user_id, ledger_id, min_role).await?;
     Ok((storage, access))
 }

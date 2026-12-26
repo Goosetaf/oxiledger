@@ -6,7 +6,7 @@ use uuid::Uuid;
 use super::coalesce;
 use super::connection::{on_backend, DbConnection};
 use super::schema::{
-    accounts, bank_account_assignments, bank_accounts, bank_transactions, journal_entries,
+    accounts, bank_account_assignments, bank_accounts, bank_transactions, journal_entries, ledgers,
 };
 use super::types::{Id, MinorUnits, Timestamp};
 use crate::models::bank_sync::{
@@ -90,10 +90,16 @@ impl NewBankTransactionRow {
     fn pending(
         user_id: Uuid,
         bank_account_id: Uuid,
-        stamp: (Option<Id>, Option<Id>),
+        stamp: Option<&(Id, Id, String)>,
         transaction: NewBankTransaction,
         imported_at: Timestamp,
     ) -> Self {
+        let (assignment_id, ledger_id) = match stamp {
+            Some((aid, lid, base_currency)) if transaction.amount.currency == *base_currency => {
+                (Some(*aid), Some(*lid))
+            }
+            _ => (None, None),
+        };
         let (original_amount, original_currency) = match transaction.original {
             Some(orig) => (Some(MinorUnits(orig.amount)), Some(orig.currency)),
             None => (None, None),
@@ -102,8 +108,8 @@ impl NewBankTransactionRow {
             id: Id::new(),
             bank_account_id: Id(bank_account_id),
             user_id: Id(user_id),
-            assignment_id: stamp.0,
-            ledger_id: stamp.1,
+            assignment_id,
+            ledger_id,
             external_id: transaction.external_id,
             date: transaction.date,
             amount: MinorUnits(transaction.amount.amount),
@@ -121,20 +127,18 @@ impl NewBankTransactionRow {
 fn active_assignment_stamp(
     conn: &mut DbConnection,
     bank_account_id: Uuid,
-) -> QueryResult<(Option<Id>, Option<Id>)> {
-    let active = bank_account_assignments::table
+) -> QueryResult<Option<(Id, Id, String)>> {
+    bank_account_assignments::table
+        .inner_join(ledgers::table)
         .filter(bank_account_assignments::bank_account_id.eq(Id(bank_account_id)))
         .filter(bank_account_assignments::effective_to.is_null())
         .select((
             bank_account_assignments::id,
             bank_account_assignments::ledger_id,
+            ledgers::base_currency,
         ))
-        .first::<(Id, Id)>(conn)
-        .optional()?;
-    Ok(match active {
-        Some((assignment_id, ledger_id)) => (Some(assignment_id), Some(ledger_id)),
-        None => (None, None),
-    })
+        .first::<(Id, Id, String)>(conn)
+        .optional()
 }
 
 type PrefillRow = (
@@ -323,11 +327,21 @@ impl BankTransactionRepository for BankTransactionStore {
     ) -> StorageResult<()> {
         self.db
             .run(move |conn| {
+                let owns_account: bool = diesel::select(diesel::dsl::exists(
+                    bank_accounts::table
+                        .filter(bank_accounts::id.eq(Id(bank_account_id)))
+                        .filter(bank_accounts::user_id.eq(Id(user_id)))
+                        .select(bank_accounts::id),
+                ))
+                .get_result(conn)?;
+                if !owns_account {
+                    return Err(StorageError::Other("Bank account not found".into()));
+                }
                 let stamp = active_assignment_stamp(conn, bank_account_id)?;
                 let row = NewBankTransactionRow::pending(
                     user_id,
                     bank_account_id,
-                    stamp,
+                    stamp.as_ref(),
                     transaction,
                     Timestamp::now(),
                 );
@@ -393,7 +407,7 @@ impl BankTransactionRepository for BankTransactionStore {
                     let row = NewBankTransactionRow::pending(
                         user_id,
                         bank_account_id,
-                        stamp,
+                        stamp.as_ref(),
                         transaction,
                         now,
                     );

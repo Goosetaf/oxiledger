@@ -78,29 +78,11 @@ pub async fn update_ledger(
     #[cfg(feature = "server")]
     {
         let (storage, access) = require_writable_ledger(ledger_id, LedgerRole::Owner).await?;
-        let trimmed = name.trim();
-        if trimmed.is_empty() {
-            return Err(ServerFnError::new("Ledger name cannot be empty"));
-        }
-        if let Some(currency) = base_currency {
-            let normalized = crate::models::currency::normalize_currency_code(&currency)
-                .ok_or_else(|| ServerFnError::new("Currency must be a 3-letter ISO code"))?;
-            if normalized != access.base_currency() {
-                storage
-                    .ledgers
-                    .set_base_currency(access.ledger_id(), &normalized)
-                    .await
-                    .map_err(server_err)?;
-            }
-        }
-        if !storage
+        storage
             .ledgers
-            .rename(access.ledger_id(), trimmed)
+            .update(access.ledger_id(), Some(&name), base_currency.as_deref())
             .await
-            .map_err(server_err)?
-        {
-            return Err(ServerFnError::new("Ledger not found"));
-        }
+            .map_err(server_err)?;
     }
 
     Ok(())
@@ -235,21 +217,10 @@ pub async fn remove_ledger_member(
                     "This ledger is archived and read-only",
                 )));
             }
-        } else if !access.is_archived()
-            && storage
-                .ledgers
-                .list_for_user(access.user_id(), false)
-                .await?
-                .len()
-                <= 1
-        {
-            return Err(ServerFnError::new(
-                "You must keep at least one active ledger",
-            ));
         }
         storage
             .ledgers
-            .remove_member(access.ledger_id(), target_user_id)
+            .remove_member(access.ledger_id(), target_user_id, self_leave)
             .await
             .map_err(server_err)?;
     }

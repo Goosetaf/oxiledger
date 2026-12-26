@@ -15,8 +15,10 @@ pub async fn create_manual_bank_account(
             bank_accounts::BankAccountDetails, currencies::validate_currency_code,
         };
 
-        let (storage, user_id, assignment) =
-            super::resolve_assignment_target(ledger_id, internal_account_id, None).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
+        let assignment =
+            super::resolve_assignment_target(&storage, user_id, ledger_id, internal_account_id, None)
+                .await?;
 
         let name_trimmed = name.trim().to_string();
         if name_trimmed.is_empty() {
