@@ -495,7 +495,7 @@ fn Balance(bank: Option<String>, assigned: bool, comparison: BankAccountBalanceC
                     Facts {
                         if from_bank.is_some() {
                             if assigned {
-                                Fact { label: "Balance in the ledger", "{internal_balance}" }
+                                Fact { label: "Balance in the ledger", {internal_balance.format_with_symbol()} }
                             } else {
                                 Fact {
                                     label: "Balance in the ledger",
@@ -511,7 +511,7 @@ fn Balance(bank: Option<String>, assigned: bool, comparison: BankAccountBalanceC
                                 label: "Difference",
                                 caption: if difference.amount == 0 { "Balanced" } else { "Bank vs. ledger mismatch" },
                                 span { class: if difference.amount == 0 { "text-pos" } else { "text-neg" },
-                                    "{difference}"
+                                    {difference.format_with_symbol()}
                                 }
                             }
                         }
@@ -731,7 +731,7 @@ fn TransactionRow(
             span {
                 class: "text-right font-figures font-medium tabular-nums whitespace-nowrap @max-lg:order-2 @max-lg:self-start",
                 class: if txn.is_inflow() { "text-pos" },
-                "{txn.amount}"
+                {txn.amount.format_with_symbol()}
             }
             span { class: "flex items-center justify-end gap-1 @max-lg:order-4",
                 match filter {

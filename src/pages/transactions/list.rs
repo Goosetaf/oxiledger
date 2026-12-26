@@ -149,7 +149,7 @@ fn TransactionRow(
     let id = transaction.id;
     let total = transaction
         .total()
-        .map_or_else(|| "Overflow".to_string(), |total| total.to_string());
+        .map_or_else(|| "Overflow".to_string(), |total| total.format_with_symbol());
     let sides = [EntryType::Debit, EntryType::Credit];
 
     let handle_delete = move |_| async move {

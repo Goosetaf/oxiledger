@@ -16,7 +16,7 @@ use uuid::Uuid;
 use super::connection::{MultiBackend, MultiRawValue};
 use crate::models::{
     account::{AccountType, NormalBalance},
-    currency::CurrencyKind,
+    currency::{CurrencyKind, SymbolPlacement},
     ledger::{InvitationStatus, LedgerKind, LedgerRole},
     transaction::EntryType,
 };
@@ -65,6 +65,11 @@ pub struct DbEntryType;
 #[diesel(postgres_type(oid = 25, array_oid = 1009))]
 #[diesel(sqlite_type(name = "Text"))]
 pub struct DbCurrencyKind;
+
+#[derive(SqlType, QueryId, Debug, Clone, Copy, Default)]
+#[diesel(postgres_type(oid = 25, array_oid = 1009))]
+#[diesel(sqlite_type(name = "Text"))]
+pub struct DbSymbolPlacement;
 
 #[derive(SqlType, QueryId, Debug, Clone, Copy, Default)]
 #[diesel(postgres_type(oid = 25, array_oid = 1009))]
@@ -323,6 +328,24 @@ macro_rules! text_enum {
             }
         }
 
+        impl AsExpression<Nullable<$sql_type>> for $rust_type {
+            type Expression = Bound<Nullable<$sql_type>, Self>;
+
+            fn as_expression(self) -> Self::Expression {
+                Bound::new(self)
+            }
+        }
+
+        impl<DB> ToSql<Nullable<$sql_type>, DB> for $rust_type
+        where
+            DB: Backend,
+            Self: ToSql<$sql_type, DB>,
+        {
+            fn to_sql<'b>(&'b self, out: &mut Output<'b, '_, DB>) -> serialize::Result {
+                ToSql::<$sql_type, DB>::to_sql(self, out)
+            }
+        }
+
         impl<DB> Queryable<$sql_type, DB> for $rust_type
         where
             DB: Backend,
@@ -341,6 +364,7 @@ text_enum!(DbAccountType => AccountType);
 text_enum!(DbNormalBalance => NormalBalance);
 text_enum!(DbEntryType => EntryType);
 text_enum!(DbCurrencyKind => CurrencyKind);
+text_enum!(DbSymbolPlacement => SymbolPlacement);
 text_enum!(DbLedgerKind => LedgerKind);
 text_enum!(DbLedgerRole => LedgerRole);
 text_enum!(DbInvitationStatus => InvitationStatus);
