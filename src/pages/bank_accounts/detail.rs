@@ -14,10 +14,7 @@ use uuid::Uuid;
 pub async fn get_bank_account_detail(id: Uuid) -> Result<BankAccountSummary, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         return storage
             .bank_accounts
@@ -36,10 +33,7 @@ pub async fn get_bank_account_balance(
 ) -> Result<BankAccountBalanceComparison, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         crate::server::bank_sync_cache::maybe_lazy_sync_for_user(&storage, user_id, id)
             .await
@@ -51,12 +45,16 @@ pub async fn get_bank_account_balance(
             .await?
             .ok_or_else(|| ServerFnError::new("Bank account not found"))?;
 
-        let internal_balance_currency = storage.currencies.for_user(user_id).await?;
-        let internal_amount = match account.internal_account_id {
-            Some(account_id) => storage.accounts.balance(user_id, account_id).await?,
+        let internal_amount = match &account.assignment {
+            Some(assignment) => {
+                storage
+                    .accounts
+                    .balance(assignment.ledger_id, assignment.internal_account_id)
+                    .await?
+            }
             None => 0,
         };
-        let internal_balance = Money::new(internal_amount, internal_balance_currency);
+        let internal_balance = Money::new(internal_amount, account.currency.clone());
 
         if account.is_manual {
             return Ok(BankAccountBalanceComparison {
@@ -67,7 +65,7 @@ pub async fn get_bank_account_balance(
             });
         }
 
-        let difference = match (&account.balance, account.internal_account_id) {
+        let difference = match (&account.balance, &account.assignment) {
             (Some(bank), Some(_)) => bank.checked_sub(&internal_balance),
             _ => None,
         };
@@ -88,10 +86,7 @@ pub async fn get_bank_account_balance(
 pub async fn list_bank_transactions(id: Uuid) -> Result<Vec<BankTransaction>, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         crate::server::bank_sync_cache::maybe_lazy_sync_for_user(&storage, user_id, id)
             .await
@@ -110,10 +105,7 @@ pub async fn list_all_bank_transactions(
 ) -> Result<Vec<BankTransactionOverview>, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         crate::server::bank_sync_cache::maybe_lazy_sync_for_user(&storage, user_id, id)
             .await
@@ -130,10 +122,7 @@ pub async fn list_all_bank_transactions(
 pub async fn restore_bank_transaction(id: Uuid) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         if !storage.bank_transactions.restore(user_id, id).await? {
             return Err(ServerFnError::new(
@@ -156,12 +145,11 @@ pub async fn create_manual_bank_transaction(
     #[cfg(feature = "server")]
     {
         use crate::{
-            server::auth::{extract_context, require_auth},
+            server::auth::auth_context,
             storage::bank_transactions::NewBankTransaction,
         };
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = auth_context().await?;
 
         let description = description.trim().to_string();
         if description.is_empty() {
@@ -217,10 +205,7 @@ pub async fn create_manual_bank_transaction(
 pub async fn dismiss_bank_transaction(id: Uuid) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         if !storage.bank_transactions.dismiss(user_id, id).await? {
             return Err(ServerFnError::new(
@@ -244,10 +229,7 @@ pub async fn sync_bank_account_detail(
 pub async fn disconnect_bank_account(id: Uuid) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         let account = storage
             .bank_accounts

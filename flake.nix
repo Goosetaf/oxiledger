@@ -65,6 +65,7 @@
           wget
           wasmBindgenCli
           tailwindcss_4
+          diesel-cli
         ];
       in
       {

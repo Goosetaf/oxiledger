@@ -7,8 +7,8 @@ use uuid::Uuid;
 
 use super::coalesce;
 use super::connection::DbConnection;
-use super::currencies::user_currency;
-use super::schema::{accounts, journal_entries, transactions, users};
+use super::ledgers::ledger_currency;
+use super::schema::{accounts, journal_entries, ledgers, transactions};
 use super::types::{Id, MinorSum, Timestamp};
 use crate::models::account::{Account, AccountType, NormalBalance};
 use crate::models::currency::Money;
@@ -22,7 +22,7 @@ super::store!(AccountStore);
 #[diesel(table_name = accounts)]
 struct AccountRow {
     id: Id,
-    user_id: Id,
+    ledger_id: Id,
     name: String,
     code: Option<String>,
     account_type: AccountType,
@@ -35,7 +35,7 @@ impl From<AccountRow> for Account {
     fn from(row: AccountRow) -> Self {
         Account {
             id: row.id.0,
-            user_id: row.user_id.0,
+            ledger_id: row.ledger_id.0,
             name: row.name,
             code: row.code,
             account_type: row.account_type,
@@ -58,11 +58,11 @@ fn type_rank(account_type: AccountType) -> u8 {
 
 fn load_accounts(
     conn: &mut DbConnection,
-    user_id: Uuid,
+    ledger_id: Uuid,
     active_only: bool,
 ) -> QueryResult<Vec<Account>> {
     let mut query = accounts::table
-        .filter(accounts::user_id.eq(Id(user_id)))
+        .filter(accounts::ledger_id.eq(Id(ledger_id)))
         .select(AccountRow::as_select())
         .order((coalesce(accounts::code, ""), accounts::name))
         .into_boxed();
@@ -78,24 +78,24 @@ fn load_accounts(
 
 #[async_trait]
 impl AccountRepository for AccountStore {
-    async fn list(&self, user_id: Uuid) -> StorageResult<Vec<Account>> {
+    async fn list(&self, ledger_id: Uuid) -> StorageResult<Vec<Account>> {
         self.db
-            .run(move |conn| Ok(load_accounts(conn, user_id, false)?))
+            .run(move |conn| Ok(load_accounts(conn, ledger_id, false)?))
             .await
     }
 
-    async fn list_active(&self, user_id: Uuid) -> StorageResult<Vec<Account>> {
+    async fn list_active(&self, ledger_id: Uuid) -> StorageResult<Vec<Account>> {
         self.db
-            .run(move |conn| Ok(load_accounts(conn, user_id, true)?))
+            .run(move |conn| Ok(load_accounts(conn, ledger_id, true)?))
             .await
     }
 
-    async fn find(&self, user_id: Uuid, id: Uuid) -> StorageResult<Option<Account>> {
+    async fn find(&self, ledger_id: Uuid, id: Uuid) -> StorageResult<Option<Account>> {
         self.db
             .run(move |conn| {
                 let row = accounts::table
                     .filter(accounts::id.eq(Id(id)))
-                    .filter(accounts::user_id.eq(Id(user_id)))
+                    .filter(accounts::ledger_id.eq(Id(ledger_id)))
                     .select(AccountRow::as_select())
                     .first(conn)
                     .optional()?;
@@ -104,13 +104,13 @@ impl AccountRepository for AccountStore {
             .await
     }
 
-    async fn create(&self, user_id: Uuid, draft: AccountDraft) -> StorageResult<Account> {
+    async fn create(&self, ledger_id: Uuid, draft: AccountDraft) -> StorageResult<Account> {
         self.db
             .run(move |conn| {
                 let now = Timestamp::now();
                 let account = Account {
                     id: Uuid::new_v4(),
-                    user_id,
+                    ledger_id,
                     name: draft.name,
                     code: draft.code,
                     account_type: draft.account_type,
@@ -122,7 +122,7 @@ impl AccountRepository for AccountStore {
                 diesel::insert_into(accounts::table)
                     .values((
                         accounts::id.eq(Id(account.id)),
-                        accounts::user_id.eq(Id(account.user_id)),
+                        accounts::ledger_id.eq(Id(account.ledger_id)),
                         accounts::name.eq(&account.name),
                         accounts::code.eq(&account.code),
                         accounts::account_type.eq(account.account_type),
@@ -139,13 +139,13 @@ impl AccountRepository for AccountStore {
             .await
     }
 
-    async fn update(&self, user_id: Uuid, id: Uuid, draft: AccountDraft) -> StorageResult<bool> {
+    async fn update(&self, ledger_id: Uuid, id: Uuid, draft: AccountDraft) -> StorageResult<bool> {
         self.db
             .run(move |conn| {
                 let updated = diesel::update(
                     accounts::table
                         .filter(accounts::id.eq(Id(id)))
-                        .filter(accounts::user_id.eq(Id(user_id))),
+                        .filter(accounts::ledger_id.eq(Id(ledger_id))),
                 )
                 .set((
                     accounts::name.eq(draft.name),
@@ -161,13 +161,13 @@ impl AccountRepository for AccountStore {
             .await
     }
 
-    async fn toggle_active(&self, user_id: Uuid, id: Uuid) -> StorageResult<bool> {
+    async fn toggle_active(&self, ledger_id: Uuid, id: Uuid) -> StorageResult<bool> {
         self.db
             .run(move |conn| {
                 let updated = diesel::update(
                     accounts::table
                         .filter(accounts::id.eq(Id(id)))
-                        .filter(accounts::user_id.eq(Id(user_id))),
+                        .filter(accounts::ledger_id.eq(Id(ledger_id))),
                 )
                 .set((
                     accounts::is_active.eq(not(accounts::is_active)),
@@ -179,13 +179,13 @@ impl AccountRepository for AccountStore {
             .await
     }
 
-    async fn delete(&self, user_id: Uuid, id: Uuid) -> StorageResult<bool> {
+    async fn delete(&self, ledger_id: Uuid, id: Uuid) -> StorageResult<bool> {
         self.db
             .run(move |conn| {
                 let deleted = diesel::delete(
                     accounts::table
                         .filter(accounts::id.eq(Id(id)))
-                        .filter(accounts::user_id.eq(Id(user_id))),
+                        .filter(accounts::ledger_id.eq(Id(ledger_id))),
                 )
                 .execute(conn)?;
                 Ok(deleted > 0)
@@ -193,22 +193,22 @@ impl AccountRepository for AccountStore {
             .await
     }
 
-    async fn balances(&self, user_id: Uuid) -> StorageResult<Vec<AccountBalance>> {
+    async fn balances(&self, ledger_id: Uuid) -> StorageResult<Vec<AccountBalance>> {
         self.db
             .run(move |conn| {
-                let accounts = load_accounts(conn, user_id, true)?;
+                let accounts = load_accounts(conn, ledger_id, true)?;
 
                 let sums = journal_entries::table
                     .inner_join(accounts::table)
-                    .inner_join(transactions::table.inner_join(users::table))
-                    .filter(accounts::user_id.eq(Id(user_id)))
-                    .filter(transactions::user_id.eq(Id(user_id)))
+                    .inner_join(transactions::table.inner_join(ledgers::table))
+                    .filter(accounts::ledger_id.eq(Id(ledger_id)))
+                    .filter(transactions::ledger_id.eq(Id(ledger_id)))
                     .filter(accounts::is_active.eq(true))
-                    .group_by((journal_entries::account_id, users::currency))
+                    .group_by((journal_entries::account_id, ledgers::base_currency))
                     .select((
                         journal_entries::account_id,
                         sum(journal_entries::amount),
-                        users::currency,
+                        ledgers::base_currency,
                     ))
                     .load::<(Id, Option<MinorSum>, String)>(conn)?;
 
@@ -224,7 +224,7 @@ impl AccountRepository for AccountStore {
                 }
                 let currency = match currency {
                     Some(currency) => currency,
-                    None => user_currency(conn, user_id)?,
+                    None => ledger_currency(conn, ledger_id)?,
                 };
 
                 Ok(accounts
@@ -243,13 +243,13 @@ impl AccountRepository for AccountStore {
             .await
     }
 
-    async fn balance(&self, user_id: Uuid, id: Uuid) -> StorageResult<i64> {
+    async fn balance(&self, ledger_id: Uuid, id: Uuid) -> StorageResult<i64> {
         self.db
             .run(move |conn| {
                 let total = journal_entries::table
                     .inner_join(transactions::table)
                     .filter(journal_entries::account_id.eq(Id(id)))
-                    .filter(transactions::user_id.eq(Id(user_id)))
+                    .filter(transactions::ledger_id.eq(Id(ledger_id)))
                     .select(sum(journal_entries::amount))
                     .get_result::<Option<MinorSum>>(conn)?;
 

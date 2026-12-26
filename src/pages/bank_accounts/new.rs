@@ -11,12 +11,15 @@ pub async fn create_manual_bank_account(
     #[cfg(feature = "server")]
     {
         use crate::{
-            server::auth::{extract_context, require_auth},
-            storage::{bank_accounts::BankAccountDetails, currencies::validate_currency_code},
+            models::ledger::LedgerRole,
+            server::auth::default_ledger_access,
+            storage::{
+                bank_accounts::{BankAccountAssignmentTarget, BankAccountDetails},
+                currencies::validate_currency_code,
+            },
         };
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = default_ledger_access(LedgerRole::Editor).await?;
 
         let name_trimmed = name.trim().to_string();
         if name_trimmed.is_empty() {
@@ -28,22 +31,23 @@ pub async fn create_manual_bank_account(
                 .await
                 .map_err(ServerFnError::new)?;
 
-        if let Some(account_id) = internal_account_id {
-            if storage.accounts.find(user_id, account_id).await?.is_none() {
-                return Err(ServerFnError::new("Ledger account not found"));
+        let assignment = internal_account_id.map(|internal_account_id| {
+            BankAccountAssignmentTarget {
+                ledger_id: access.ledger_id(),
+                internal_account_id,
             }
-        }
+        });
 
         let details = BankAccountDetails {
             name: name_trimmed,
             iban: iban.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
             currency: currency_code,
-            internal_account_id,
+            assignment,
         };
 
         return Ok(storage
             .bank_accounts
-            .create_manual(user_id, details)
+            .create_manual(access.user_id(), details)
             .await?);
     }
 

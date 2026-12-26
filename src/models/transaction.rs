@@ -3,25 +3,12 @@ use uuid::Uuid;
 
 use super::currency::Money;
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, strum::EnumString)]
+#[derive(
+    Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, strum::Display, strum::EnumString, strum::IntoStaticStr,
+)]
 pub enum EntryType {
     Debit,
     Credit,
-}
-
-impl EntryType {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            EntryType::Debit => "Debit",
-            EntryType::Credit => "Credit",
-        }
-    }
-}
-
-impl std::fmt::Display for EntryType {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -41,7 +28,8 @@ pub struct JournalEntry {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Transaction {
     pub id: Uuid,
-    pub user_id: Uuid,
+    pub ledger_id: Uuid,
+    pub created_by_user_id: Option<Uuid>,
     pub date: chrono::NaiveDate,
     pub description: String,
     pub reference: Option<String>,

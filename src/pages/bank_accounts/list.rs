@@ -10,10 +10,7 @@ use uuid::Uuid;
 pub async fn list_bank_accounts() -> Result<Vec<BankAccountSummary>, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         return Ok(storage.bank_accounts.list(user_id).await?);
     }
@@ -26,10 +23,7 @@ pub async fn list_bank_accounts() -> Result<Vec<BankAccountSummary>, ServerFnErr
 pub async fn sync_bank_account(id: Uuid, force: Option<bool>) -> Result<SyncResult, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         return crate::server::bank_sync_cache::sync_bank_account_for_user(
             &storage,
@@ -49,10 +43,7 @@ pub async fn sync_bank_account(id: Uuid, force: Option<bool>) -> Result<SyncResu
 pub async fn delete_bank_account(id: Uuid) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         if !storage.bank_accounts.delete(user_id, id).await? {
             return Err(ServerFnError::new("Bank account not found"));
@@ -179,7 +170,13 @@ pub fn BankAccounts() -> Element {
                                 Cell {
                                     kind: table::Kind::Meta,
                                     label: "Linked to",
-                                    {account.internal_account_name.as_deref().unwrap_or("—")}
+                                    {
+                                        account
+                                            .assignment
+                                            .as_ref()
+                                            .map(|a| a.internal_account_name.as_str())
+                                            .unwrap_or("—")
+                                    }
                                 }
                                 Cell {
                                     kind: table::Kind::Meta,

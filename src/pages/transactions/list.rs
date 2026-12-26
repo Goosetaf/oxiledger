@@ -15,12 +15,12 @@ use crate::models::{
 async fn list_transactions() -> Result<Vec<Transaction>, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::default_ledger_access;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = default_ledger_access(LedgerRole::Viewer).await?;
 
-        return Ok(storage.transactions.list(user_id).await?);
+        return Ok(storage.transactions.list(access.ledger_id()).await?);
     }
 
     #[allow(unreachable_code)]
@@ -31,12 +31,12 @@ async fn list_transactions() -> Result<Vec<Transaction>, ServerFnError> {
 async fn delete_transaction(id: Uuid) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::default_ledger_access;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = default_ledger_access(LedgerRole::Editor).await?;
 
-        if !storage.transactions.delete(user_id, id).await? {
+        if !storage.transactions.delete(access.ledger_id(), id).await? {
             return Err(ServerFnError::new("Transaction not found"));
         }
     }

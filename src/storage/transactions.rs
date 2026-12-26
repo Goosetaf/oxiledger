@@ -15,14 +15,23 @@ pub struct TransactionDraft {
 
 #[async_trait]
 pub trait TransactionRepository: Send + Sync {
-    async fn list(&self, user_id: Uuid) -> StorageResult<Vec<Transaction>>;
+    async fn list(&self, ledger_id: Uuid) -> StorageResult<Vec<Transaction>>;
 
-    async fn find(&self, user_id: Uuid, id: Uuid) -> StorageResult<Option<Transaction>>;
+    async fn find(&self, ledger_id: Uuid, id: Uuid) -> StorageResult<Option<Transaction>>;
 
-    async fn create(&self, user_id: Uuid, draft: TransactionDraft) -> StorageResult<Uuid>;
+    async fn create(
+        &self,
+        ledger_id: Uuid,
+        created_by_user_id: Uuid,
+        draft: TransactionDraft,
+    ) -> StorageResult<Uuid>;
 
-    async fn update(&self, user_id: Uuid, id: Uuid, draft: TransactionDraft)
-        -> StorageResult<bool>;
+    async fn update(
+        &self,
+        ledger_id: Uuid,
+        id: Uuid,
+        draft: TransactionDraft,
+    ) -> StorageResult<bool>;
 
-    async fn delete(&self, user_id: Uuid, id: Uuid) -> StorageResult<bool>;
+    async fn delete(&self, ledger_id: Uuid, id: Uuid) -> StorageResult<bool>;
 }

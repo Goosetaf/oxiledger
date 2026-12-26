@@ -1,16 +1,23 @@
+use std::collections::HashMap;
+
 use async_trait::async_trait;
+use diesel::dsl::exists;
 use diesel::prelude::*;
 use uuid::Uuid;
 
 use super::connection::{write_transaction, DbConnection};
-use super::currencies::maybe_initialize_user_currency;
-use super::schema::{accounts, bank_accounts, bank_auth_states, bank_connections};
+use super::schema::{
+    accounts, bank_account_assignments as baa, bank_accounts, bank_auth_states, bank_connections,
+    ledger_members as lm, ledgers,
+};
 use super::types::{Id, Json, MinorUnits, Timestamp};
-use crate::models::bank_sync::{BankAccountRecord, BankAccountSummary};
+use crate::models::bank_sync::{BankAccountAssignment, BankAccountRecord, BankAccountSummary};
 use crate::models::currency::Money;
+use crate::models::ledger::LedgerRole;
 use crate::storage::bank_accounts::{
-    BankAccountDetails, BankAccountRepository, BankAuthState, BankConnectionDetails,
-    NewBankConnection, ProviderAccount, ProviderSession, SyncCandidate, SyncableBankAccount,
+    BankAccountAssignmentTarget, BankAccountDetails, BankAccountRepository, BankAccountUpdate,
+    BankAuthState, BankConnectionDetails, NewBankConnection, ProviderAccount, ProviderSession,
+    SyncCandidate, SyncableBankAccount,
 };
 use crate::storage::{StorageError, StorageResult};
 
@@ -30,7 +37,6 @@ struct BankAccountRow {
     id: Id,
     user_id: Id,
     bank_connection_id: Option<Id>,
-    internal_account_id: Option<Id>,
     provider_account_uid: Option<String>,
     iban: Option<String>,
     name: Option<String>,
@@ -41,24 +47,24 @@ struct BankAccountRow {
     created_at: Timestamp,
 }
 
-impl From<BankAccountRow> for BankAccountRecord {
-    fn from(row: BankAccountRow) -> Self {
-        let balance = row
+impl BankAccountRow {
+    fn into_record(self, assignment: Option<BankAccountAssignment>) -> BankAccountRecord {
+        let balance = self
             .balance
-            .map(|money| Money::new(money.0, row.currency.clone()));
+            .map(|money| Money::new(money.0, self.currency.clone()));
         BankAccountRecord {
-            id: row.id.0,
-            user_id: row.user_id.0,
-            bank_connection_id: row.bank_connection_id.map(|id| id.0),
-            internal_account_id: row.internal_account_id.map(|id| id.0),
-            provider_account_uid: row.provider_account_uid,
-            iban: row.iban,
-            name: row.name,
-            currency: row.currency,
-            is_manual: row.is_manual,
+            id: self.id.0,
+            user_id: self.user_id.0,
+            bank_connection_id: self.bank_connection_id.map(|id| id.0),
+            assignment,
+            provider_account_uid: self.provider_account_uid,
+            iban: self.iban,
+            name: self.name,
+            currency: self.currency,
+            is_manual: self.is_manual,
             balance,
-            last_synced_at: row.last_synced_at.map(|at| at.0),
-            created_at: row.created_at.0,
+            last_synced_at: self.last_synced_at.map(|at| at.0),
+            created_at: self.created_at.0,
         }
     }
 }
@@ -69,7 +75,6 @@ struct NewBankAccountRow {
     id: Id,
     user_id: Id,
     bank_connection_id: Option<Id>,
-    internal_account_id: Option<Id>,
     provider_account_uid: Option<String>,
     iban: Option<String>,
     name: Option<String>,
@@ -94,9 +99,7 @@ type SummaryRow = (
     Option<String>,
     Option<String>,
     String,
-    Option<Id>,
     bool,
-    Option<String>,
     Option<String>,
     Option<String>,
     Option<String>,
@@ -104,36 +107,46 @@ type SummaryRow = (
     Option<Timestamp>,
 );
 
-fn summary(row: SummaryRow) -> BankAccountSummary {
-    let (
-        id,
-        name,
-        iban,
-        currency,
-        internal_account_id,
-        is_manual,
-        internal_account_name,
-        aspsp_name,
-        aspsp_country,
-        provider_id,
-        access_valid_until,
-        last_synced_at,
-    ) = row;
-
-    BankAccountSummary {
-        id: id.0,
-        name,
-        iban,
-        currency,
-        internal_account_id: internal_account_id.map(|id| id.0),
-        internal_account_name,
-        aspsp_name,
-        aspsp_country,
-        provider_id,
-        access_valid_until: access_valid_until.map(|at| at.0),
-        last_synced_at: last_synced_at.map(|at| at.0),
-        is_manual,
+fn load_active_assignments(
+    conn: &mut DbConnection,
+    bank_account_ids: &[Id],
+) -> QueryResult<HashMap<Uuid, BankAccountAssignment>> {
+    if bank_account_ids.is_empty() {
+        return Ok(HashMap::new());
     }
+
+    let rows = baa::table
+        .inner_join(ledgers::table)
+        .inner_join(accounts::table)
+        .filter(baa::bank_account_id.eq_any(bank_account_ids))
+        .filter(baa::effective_to.is_null())
+        .select((
+            baa::bank_account_id,
+            baa::id,
+            baa::ledger_id,
+            ledgers::name,
+            baa::internal_account_id,
+            accounts::name,
+        ))
+        .load::<(Id, Id, Id, String, Id, String)>(conn)?;
+
+    Ok(rows
+        .into_iter()
+        .map(
+            |(bank_account_id, id, ledger_id, ledger_name, internal_account_id, internal_account_name)| {
+                (
+                    bank_account_id.0,
+                    BankAccountAssignment {
+                        id: id.0,
+                        ledger_id: ledger_id.0,
+                        ledger_name,
+                        internal_account_id: internal_account_id.0,
+                        internal_account_name,
+                    },
+                )
+            },
+        )
+        .collect())
 }
 
 fn load_summaries(
@@ -145,16 +158,13 @@ fn load_summaries(
 
     let mut query = bank_accounts::table
         .left_join(bank_connections::table)
-        .left_join(accounts::table)
         .filter(bank_accounts::user_id.eq(Id(user_id)))
         .select((
             bank_accounts::id,
             bank_accounts::name,
             bank_accounts::iban,
             bank_accounts::currency,
-            bank_accounts::internal_account_id,
             bank_accounts::is_manual,
-            accounts::name.nullable(),
             bank_connections::aspsp_name.nullable(),
             bank_connections::aspsp_country.nullable(),
             bank_connections::provider_id.nullable(),
@@ -173,10 +183,38 @@ fn load_summaries(
         query = query.filter(bank_accounts::id.eq(Id(id)));
     }
 
-    Ok(query
-        .load::<SummaryRow>(conn)?
+    let rows = query.load::<SummaryRow>(conn)?;
+    let ids: Vec<Id> = rows.iter().map(|row| row.0).collect();
+    let mut assignments = load_active_assignments(conn, &ids)?;
+
+    Ok(rows
         .into_iter()
-        .map(summary)
+        .map(
+            |(
+                id,
+                name,
+                iban,
+                currency,
+                is_manual,
+                aspsp_name,
+                aspsp_country,
+                provider_id,
+                access_valid_until,
+                last_synced_at,
+            )| BankAccountSummary {
+                id: id.0,
+                name,
+                iban,
+                currency,
+                assignment: assignments.remove(&id.0),
+                aspsp_name,
+                aspsp_country,
+                provider_id,
+                access_valid_until: access_valid_until.map(|at| at.0),
+                last_synced_at: last_synced_at.map(|at| at.0),
+                is_manual,
+            },
+        )
         .collect())
 }
 
@@ -186,14 +224,129 @@ fn normalize_provider_currency(code: &str) -> StorageResult<String> {
         .ok_or_else(|| StorageError::Other(format!("Unsupported provider currency '{code}'")))
 }
 
+fn owned_currency(conn: &mut DbConnection, user_id: Uuid, id: Uuid) -> QueryResult<Option<String>> {
+    bank_accounts::table
+        .filter(bank_accounts::id.eq(Id(id)))
+        .filter(bank_accounts::user_id.eq(Id(user_id)))
+        .select(bank_accounts::currency)
+        .first::<String>(conn)
+        .optional()
+}
+
+fn apply_assignment(
+    conn: &mut DbConnection,
+    user_id: Uuid,
+    bank_account_id: Uuid,
+    bank_currency: &str,
+    target: Option<BankAccountAssignmentTarget>,
+    now: Timestamp,
+) -> StorageResult<()> {
+    let active = baa::table
+        .filter(baa::bank_account_id.eq(Id(bank_account_id)))
+        .filter(baa::effective_to.is_null())
+        .select((baa::ledger_id, baa::internal_account_id))
+        .first::<(Id, Id)>(conn)
+        .optional()?;
+
+    let current = active.map(|(ledger_id, internal_account_id)| BankAccountAssignmentTarget {
+        ledger_id: ledger_id.0,
+        internal_account_id: internal_account_id.0,
+    });
+    if current == target {
+        return Ok(());
+    }
+
+    if let Some(target) = target {
+        let role = lm::table
+            .filter(lm::ledger_id.eq(Id(target.ledger_id)))
+            .filter(lm::user_id.eq(Id(user_id)))
+            .filter(lm::left_at.is_null())
+            .select(lm::role)
+            .first::<LedgerRole>(conn)
+            .optional()?;
+        if role.is_none_or(|role| role < LedgerRole::Editor) {
+            return Err(StorageError::Conflict(
+                "You need editor or owner access to assign a bank account to this ledger"
+                    .to_string(),
+            ));
+        }
+
+        let ledger = if let DbConnection::Postgres(pg) = conn {
+            ledgers::table
+                .find(Id(target.ledger_id))
+                .for_share()
+                .select((ledgers::base_currency, ledgers::archived_at))
+                .first::<(String, Option<Timestamp>)>(pg)
+                .optional()?
+        } else {
+            ledgers::table
+                .find(Id(target.ledger_id))
+                .select((ledgers::base_currency, ledgers::archived_at))
+                .first::<(String, Option<Timestamp>)>(conn)
+                .optional()?
+        };
+
+        let Some((base_currency, archived_at)) = ledger else {
+            return Err(StorageError::Conflict("Target ledger not found".to_string()));
+        };
+        if archived_at.is_some() {
+            return Err(StorageError::Conflict(
+                "Cannot assign a bank account to an archived ledger".to_string(),
+            ));
+        }
+        if base_currency != bank_currency {
+            return Err(StorageError::Conflict(format!(
+                "Bank account currency ({bank_currency}) does not match ledger currency ({base_currency})"
+            )));
+        }
+
+        let account_in_ledger: bool = diesel::select(exists(
+            accounts::table
+                .filter(accounts::id.eq(Id(target.internal_account_id)))
+                .filter(accounts::ledger_id.eq(Id(target.ledger_id)))
+                .select(accounts::id),
+        ))
+        .get_result(conn)?;
+        if !account_in_ledger {
+            return Err(StorageError::Conflict(
+                "Selected account does not belong to the chosen ledger".to_string(),
+            ));
+        }
+    }
+
+    diesel::update(
+        baa::table
+            .filter(baa::bank_account_id.eq(Id(bank_account_id)))
+            .filter(baa::effective_to.is_null()),
+    )
+    .set(baa::effective_to.eq(Some(now)))
+    .execute(conn)?;
+
+    if let Some(target) = target {
+        diesel::insert_into(baa::table)
+            .values((
+                baa::id.eq(Id::new()),
+                baa::bank_account_id.eq(Id(bank_account_id)),
+                baa::ledger_id.eq(Id(target.ledger_id)),
+                baa::internal_account_id.eq(Id(target.internal_account_id)),
+                baa::effective_from.eq(now),
+                baa::effective_to.eq(None::<Timestamp>),
+            ))
+            .execute(conn)?;
+    }
+
+    Ok(())
+}
+
 fn save_provider_account(
     conn: &mut DbConnection,
     user_id: Uuid,
     connection_id: Uuid,
     account: &ProviderAccount,
-    internal_account_id: Option<Uuid>,
+    assignment: Option<BankAccountAssignmentTarget>,
 ) -> StorageResult<Uuid> {
     let currency = normalize_provider_currency(&account.currency)?;
+    let now = Timestamp::now();
 
     let existing = bank_accounts::table
         .filter(bank_accounts::bank_connection_id.eq(Id(connection_id)))
@@ -202,10 +355,9 @@ fn save_provider_account(
         .first::<Id>(conn)
         .optional()?;
 
-    if let Some(id) = existing {
+    let bank_account_id = if let Some(id) = existing {
         diesel::update(bank_accounts::table.find(id))
             .set((
-                bank_accounts::internal_account_id.eq(internal_account_id.map(Id)),
                 bank_accounts::iban.eq(&account.iban),
                 bank_accounts::name.eq(&account.name),
                 bank_accounts::currency.eq(&currency),
@@ -214,28 +366,28 @@ fn save_provider_account(
                 bank_accounts::balance.eq(None::<MinorUnits>),
             ))
             .execute(conn)?;
-        return Ok(id.0);
-    }
+        id.0
+    } else {
+        let row = NewBankAccountRow {
+            id: Id::new(),
+            user_id: Id(user_id),
+            bank_connection_id: Some(Id(connection_id)),
+            provider_account_uid: Some(account.uid.clone()),
+            iban: account.iban.clone(),
+            name: account.name.clone(),
+            currency: currency.clone(),
+            is_manual: false,
+            created_at: now,
+        };
 
-    maybe_initialize_user_currency(conn, user_id, &currency)?;
-
-    let row = NewBankAccountRow {
-        id: Id::new(),
-        user_id: Id(user_id),
-        bank_connection_id: Some(Id(connection_id)),
-        internal_account_id: internal_account_id.map(Id),
-        provider_account_uid: Some(account.uid.clone()),
-        iban: account.iban.clone(),
-        name: account.name.clone(),
-        currency,
-        is_manual: false,
-        created_at: Timestamp::now(),
+        diesel::insert_into(bank_accounts::table)
+            .values(&row)
+            .execute(conn)?;
+        row.id.0
     };
 
-    diesel::insert_into(bank_accounts::table)
-        .values(&row)
-        .execute(conn)?;
-    Ok(row.id.0)
+    apply_assignment(conn, user_id, bank_account_id, &currency, assignment, now)?;
+    Ok(bank_account_id)
 }
 
 #[async_trait]
@@ -265,7 +417,11 @@ impl BankAccountRepository for BankAccountStore {
                     .select(BankAccountRow::as_select())
                     .first(conn)
                     .optional()?;
-                Ok(row.map(BankAccountRecord::from))
+                let Some(row) = row else {
+                    return Ok(None);
+                };
+                let assignment = load_active_assignments(conn, &[row.id])?.remove(&row.id.0);
+                Ok(Some(row.into_record(assignment)))
             })
             .await
     }
@@ -282,7 +438,15 @@ impl BankAccountRepository for BankAccountStore {
                     .filter(bank_accounts::user_id.eq(Id(user_id)))
                     .select(BankAccountRow::as_select())
                     .load(conn)?;
-                Ok(rows.into_iter().map(BankAccountRecord::from).collect())
+                let ids: Vec<Id> = rows.iter().map(|row| row.id).collect();
+                let mut assignments = load_active_assignments(conn, &ids)?;
+                Ok(rows
+                    .into_iter()
+                    .map(|row| {
+                        let assignment = assignments.remove(&row.id.0);
+                        row.into_record(assignment)
+                    })
+                    .collect())
             })
             .await
     }
@@ -306,24 +470,23 @@ impl BankAccountRepository for BankAccountStore {
         self.db
             .run(move |conn| {
                 write_transaction(conn, |conn| {
-                    maybe_initialize_user_currency(conn, user_id, &details.currency)?;
-
+                    let now = Timestamp::now();
                     let row = NewBankAccountRow {
                         id: Id::new(),
                         user_id: Id(user_id),
                         bank_connection_id: None,
-                        internal_account_id: details.internal_account_id.map(Id),
                         provider_account_uid: None,
                         iban: details.iban,
                         name: Some(details.name),
-                        currency: details.currency,
+                        currency: details.currency.clone(),
                         is_manual: true,
-                        created_at: Timestamp::now(),
+                        created_at: now,
                     };
 
                     diesel::insert_into(bank_accounts::table)
                         .values(&row)
                         .execute(conn)?;
+                    apply_assignment(conn, user_id, row.id.0, &details.currency, details.assignment, now)?;
                     Ok(row.id.0)
                 })
             })
@@ -334,56 +497,46 @@ impl BankAccountRepository for BankAccountStore {
         &self,
         user_id: Uuid,
         id: Uuid,
-        details: BankAccountDetails,
+        details: BankAccountUpdate,
     ) -> StorageResult<bool> {
         self.db
             .run(move |conn| {
                 write_transaction(conn, |conn| {
-                    let existing_currency = bank_accounts::table
-                        .filter(bank_accounts::id.eq(Id(id)))
-                        .filter(bank_accounts::user_id.eq(Id(user_id)))
-                        .select(bank_accounts::currency)
-                        .first::<String>(conn)
-                        .optional()?;
-
-                    let Some(existing_currency) = existing_currency else {
+                    let Some(currency) = owned_currency(conn, user_id, id)? else {
                         return Ok(false);
                     };
 
-                    let target = bank_accounts::table
-                        .filter(bank_accounts::id.eq(Id(id)))
-                        .filter(bank_accounts::user_id.eq(Id(user_id)))
-                        .filter(bank_accounts::currency.eq(&existing_currency));
+                    diesel::update(
+                        bank_accounts::table
+                            .filter(bank_accounts::id.eq(Id(id)))
+                            .filter(bank_accounts::user_id.eq(Id(user_id))),
+                    )
+                    .set((
+                        bank_accounts::name.eq(details.name),
+                        bank_accounts::iban.eq(details.iban),
+                    ))
+                    .execute(conn)?;
 
-                    let updated = if existing_currency != details.currency {
-                        diesel::update(target)
-                            .set((
-                                bank_accounts::name.eq(details.name),
-                                bank_accounts::iban.eq(details.iban),
-                                bank_accounts::currency.eq(details.currency),
-                                bank_accounts::internal_account_id
-                                    .eq(details.internal_account_id.map(Id)),
-                                bank_accounts::balance.eq(None::<MinorUnits>),
-                            ))
-                            .execute(conn)?
-                    } else {
-                        diesel::update(target)
-                            .set((
-                                bank_accounts::name.eq(details.name),
-                                bank_accounts::iban.eq(details.iban),
-                                bank_accounts::currency.eq(details.currency),
-                                bank_accounts::internal_account_id
-                                    .eq(details.internal_account_id.map(Id)),
-                            ))
-                            .execute(conn)?
+                    apply_assignment(conn, user_id, id, &currency, details.assignment, Timestamp::now())?;
+                    Ok(true)
+                })
+            })
+            .await
+    }
+
+    async fn set_assignment(
+        &self,
+        user_id: Uuid,
+        id: Uuid,
+        assignment: Option<BankAccountAssignmentTarget>,
+    ) -> StorageResult<bool> {
+        self.db
+            .run(move |conn| {
+                write_transaction(conn, |conn| {
+                    let Some(currency) = owned_currency(conn, user_id, id)? else {
+                        return Ok(false);
                     };
-
-                    if updated == 0 {
-                        return Err(StorageError::Conflict(
-                            "Bank account currency changed concurrently; please retry".to_string(),
-                        ));
-                    }
-
+                    apply_assignment(conn, user_id, id, &currency, assignment, Timestamp::now())?;
                     Ok(true)
                 })
             })
@@ -409,19 +562,13 @@ impl BankAccountRepository for BankAccountStore {
         user_id: Uuid,
         connection_id: Uuid,
         account: ProviderAccount,
-        internal_account_id: Option<Uuid>,
+        assignment: Option<BankAccountAssignmentTarget>,
     ) -> StorageResult<Uuid> {
         self.db
             .run(move |conn| {
                 let mut attempt = || {
                     write_transaction(conn, |conn| {
-                        save_provider_account(
-                            conn,
-                            user_id,
-                            connection_id,
-                            &account,
-                            internal_account_id,
-                        )
+                        save_provider_account(conn, user_id, connection_id, &account, assignment)
                     })
                 };
 
@@ -449,26 +596,44 @@ impl BankAccountRepository for BankAccountStore {
 
         self.db
             .run(move |conn| {
-                let currency = normalize_provider_currency(&account.currency)?;
-                let updated = diesel::update(
-                    bank_accounts::table
-                        .filter(bank_accounts::id.eq(Id(id)))
-                        .filter(bank_accounts::user_id.eq(Id(user_id))),
-                )
-                .set((
-                    ProvidedDetails {
-                        iban: account.iban,
-                        name: account.name,
-                    },
-                    bank_accounts::bank_connection_id.eq(Some(Id(connection_id))),
-                    bank_accounts::provider_account_uid.eq(Some(account.uid)),
-                    bank_accounts::currency.eq(currency),
-                    bank_accounts::is_manual.eq(false),
-                    bank_accounts::last_synced_at.eq(None::<Timestamp>),
-                    bank_accounts::balance.eq(None::<MinorUnits>),
-                ))
-                .execute(conn)?;
-                Ok(updated > 0)
+                write_transaction(conn, |conn| {
+                    let currency = normalize_provider_currency(&account.currency)?;
+
+                    let active_ledger_currency = baa::table
+                        .inner_join(ledgers::table)
+                        .filter(baa::bank_account_id.eq(Id(id)))
+                        .filter(baa::effective_to.is_null())
+                        .select(ledgers::base_currency)
+                        .first::<String>(conn)
+                        .optional()?;
+                    if let Some(ledger_currency) = active_ledger_currency {
+                        if ledger_currency != currency {
+                            return Err(StorageError::Conflict(format!(
+                                "Provider account currency ({currency}) does not match assigned ledger currency ({ledger_currency})"
+                            )));
+                        }
+                    }
+
+                    let updated = diesel::update(
+                        bank_accounts::table
+                            .filter(bank_accounts::id.eq(Id(id)))
+                            .filter(bank_accounts::user_id.eq(Id(user_id))),
+                    )
+                    .set((
+                        ProvidedDetails {
+                            iban: account.iban,
+                            name: account.name,
+                        },
+                        bank_accounts::bank_connection_id.eq(Some(Id(connection_id))),
+                        bank_accounts::provider_account_uid.eq(Some(account.uid)),
+                        bank_accounts::currency.eq(currency),
+                        bank_accounts::is_manual.eq(false),
+                        bank_accounts::last_synced_at.eq(None::<Timestamp>),
+                        bank_accounts::balance.eq(None::<MinorUnits>),
+                    ))
+                    .execute(conn)?;
+                    Ok(updated > 0)
+                })
             })
             .await
     }

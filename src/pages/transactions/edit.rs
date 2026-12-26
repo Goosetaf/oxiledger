@@ -14,12 +14,12 @@ use uuid::Uuid;
 async fn list_accounts_for_edit() -> Result<Vec<Account>, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::default_ledger_access;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = default_ledger_access(LedgerRole::Viewer).await?;
 
-        let mut accounts = storage.accounts.list(user_id).await?;
+        let mut accounts = storage.accounts.list(access.ledger_id()).await?;
         accounts.sort_by_key(|account| !account.is_active);
 
         return Ok(accounts);
@@ -33,14 +33,14 @@ async fn list_accounts_for_edit() -> Result<Vec<Account>, ServerFnError> {
 async fn get_transaction(id: Uuid) -> Result<Transaction, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::default_ledger_access;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = default_ledger_access(LedgerRole::Viewer).await?;
 
         return storage
             .transactions
-            .find(user_id, id)
+            .find(access.ledger_id(), id)
             .await?
             .ok_or_else(|| ServerFnError::new("Transaction not found"));
     }
@@ -54,18 +54,18 @@ async fn update_transaction(id: Uuid, req: CreateTransactionRequest) -> Result<(
     #[cfg(feature = "server")]
     {
         use crate::{
+            models::ledger::LedgerRole,
             pages::transactions::new::{transaction_draft, transaction_save_error},
-            server::auth::{extract_context, require_auth},
+            server::auth::default_ledger_access,
         };
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = default_ledger_access(LedgerRole::Editor).await?;
 
-        let draft = transaction_draft(&storage, req, user_id, Some(id)).await?;
+        let draft = transaction_draft(&storage, req, access, Some(id)).await?;
 
         let updated = storage
             .transactions
-            .update(user_id, id, draft)
+            .update(access.ledger_id(), id, draft)
             .await
             .map_err(transaction_save_error)?;
 

@@ -4,12 +4,21 @@ use uuid::Uuid;
 
 use super::currency::Money;
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BankAccountAssignment {
+    pub id: Uuid,
+    pub ledger_id: Uuid,
+    pub ledger_name: String,
+    pub internal_account_id: Uuid,
+    pub internal_account_name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BankAccountRecord {
     pub id: Uuid,
     pub user_id: Uuid,
     pub bank_connection_id: Option<Uuid>,
-    pub internal_account_id: Option<Uuid>,
+    pub assignment: Option<BankAccountAssignment>,
     pub provider_account_uid: Option<String>,
     pub iban: Option<String>,
     pub name: Option<String>,
@@ -26,8 +35,7 @@ pub struct BankAccountSummary {
     pub name: Option<String>,
     pub iban: Option<String>,
     pub currency: String,
-    pub internal_account_id: Option<Uuid>,
-    pub internal_account_name: Option<String>,
+    pub assignment: Option<BankAccountAssignment>,
     pub aspsp_name: Option<String>,
     pub aspsp_country: Option<String>,
     pub provider_id: Option<String>,
@@ -60,6 +68,8 @@ pub struct BankTransaction {
     pub id: Uuid,
     pub bank_account_id: Uuid,
     pub user_id: Uuid,
+    pub assignment_id: Option<Uuid>,
+    pub ledger_id: Option<Uuid>,
     pub external_id: String,
     pub date: NaiveDate,
     pub amount: Money,
@@ -97,6 +107,7 @@ impl SyncResult {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BankTransactionOverview {
     pub id: Uuid,
+    pub ledger_id: Option<Uuid>,
     pub date: NaiveDate,
     pub amount: Money,
     pub original: Option<Money>,
@@ -116,6 +127,7 @@ impl BankTransactionOverview {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BankTransactionPrefill {
     pub bank_transaction_id: Uuid,
+    pub ledger_id: Option<Uuid>,
     pub date: NaiveDate,
     pub amount: Money,
     pub original: Option<Money>,

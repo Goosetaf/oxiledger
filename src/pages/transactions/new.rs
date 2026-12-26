@@ -15,7 +15,7 @@ use crate::storage::{transactions::TransactionDraft, Storage, StorageError};
 pub(crate) async fn transaction_draft(
     storage: &Storage,
     req: CreateTransactionRequest,
-    user_id: Uuid,
+    access: crate::server::auth::LedgerAccess,
     current_transaction_id: Option<Uuid>,
 ) -> Result<TransactionDraft, ServerFnError> {
     use crate::storage::currencies::validate_currency_code;
@@ -32,7 +32,12 @@ pub(crate) async fn transaction_draft(
         ));
     }
 
-    let ledger_currency = storage.currencies.for_user(user_id).await?;
+    let ledger_currency = storage
+        .ledgers
+        .find_summary(access.user_id(), access.ledger_id())
+        .await?
+        .ok_or_else(|| ServerFnError::new("Ledger not found"))?
+        .base_currency;
     for entry in &req.entries {
         if entry.amount.currency != ledger_currency {
             return Err(ServerFnError::new(format!(
@@ -45,7 +50,7 @@ pub(crate) async fn transaction_draft(
     validate_linked_bank_transactions(
         storage,
         &req,
-        user_id,
+        access.ledger_id(),
         &ledger_currency,
         current_transaction_id,
     )
@@ -112,7 +117,7 @@ pub(crate) fn transaction_save_error(err: StorageError) -> ServerFnError {
 async fn validate_linked_bank_transactions(
     storage: &Storage,
     req: &CreateTransactionRequest,
-    user_id: Uuid,
+    ledger_id: Uuid,
     ledger_currency: &str,
     current_transaction_id: Option<Uuid>,
 ) -> Result<(), ServerFnError> {
@@ -142,7 +147,7 @@ async fn validate_linked_bank_transactions(
     let expected_count = bank_txn_ids.len();
     let rows = storage
         .bank_transactions
-        .link_info(user_id, bank_txn_ids)
+        .link_info(ledger_id, bank_txn_ids)
         .await?;
 
     if rows.len() != expected_count {
@@ -273,12 +278,17 @@ pub(super) fn pending_bank_transactions_for_date(
 pub async fn get_ledger_currency() -> Result<String, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::default_ledger_access;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = default_ledger_access(LedgerRole::Viewer).await?;
 
-        return Ok(storage.currencies.for_user(user_id).await?);
+        return Ok(storage
+            .ledgers
+            .find_summary(access.user_id(), access.ledger_id())
+            .await?
+            .ok_or_else(|| ServerFnError::new("Ledger not found"))?
+            .base_currency);
     }
 
     #[allow(unreachable_code)]
@@ -289,16 +299,16 @@ pub async fn get_ledger_currency() -> Result<String, ServerFnError> {
 pub async fn create_transaction(req: CreateTransactionRequest) -> Result<Uuid, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::default_ledger_access;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = default_ledger_access(LedgerRole::Editor).await?;
 
-        let draft = transaction_draft(&storage, req, user_id, None).await?;
+        let draft = transaction_draft(&storage, req, access, None).await?;
 
         return storage
             .transactions
-            .create(user_id, draft)
+            .create(access.ledger_id(), access.user_id(), draft)
             .await
             .map_err(transaction_save_error);
     }
@@ -313,14 +323,14 @@ pub async fn get_bank_transaction_prefill(
 ) -> Result<BankTransactionPrefill, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::default_ledger_access;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = default_ledger_access(LedgerRole::Viewer).await?;
 
         return storage
             .bank_transactions
-            .find_pending_prefill(user_id, bank_txn_id)
+            .find_pending_prefill(access.ledger_id(), bank_txn_id)
             .await?
             .ok_or_else(|| {
                 ServerFnError::new("Bank transaction not found or already linked/dismissed")
@@ -337,17 +347,17 @@ pub async fn list_pending_bank_transaction_prefills(
 ) -> Result<Vec<BankTransactionPrefill>, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::default_ledger_access;
 
         let date = chrono::NaiveDate::parse_from_str(&date_text, "%Y-%m-%d")
             .map_err(|_| ServerFnError::new("Invalid transaction date"))?;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = default_ledger_access(LedgerRole::Viewer).await?;
 
         return Ok(storage
             .bank_transactions
-            .list_pending_prefills(user_id, date)
+            .list_pending_prefills(access.ledger_id(), date)
             .await?);
     }
 
@@ -361,14 +371,14 @@ pub async fn suggest_transfer_matches(
 ) -> Result<Vec<BankTransactionPrefill>, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::default_ledger_access;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = default_ledger_access(LedgerRole::Viewer).await?;
 
         return Ok(storage
             .bank_transactions
-            .list_transfer_matches(user_id, bank_txn_id)
+            .list_transfer_matches(access.ledger_id(), bank_txn_id)
             .await?);
     }
 

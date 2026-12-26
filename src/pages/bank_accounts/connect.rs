@@ -36,10 +36,7 @@ pub async fn list_aspsps(
 ) -> Result<Vec<AspspInfo>, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        require_auth(&storage, &cookies).await?;
+        crate::server::auth::auth_context().await?;
 
         return crate::server::bank_sync_cache::list_aspsps_cached(
             &provider_id,
@@ -62,13 +59,9 @@ pub async fn start_bank_auth(
 ) -> Result<String, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::{
-            server::auth::{extract_context, require_auth},
-            storage::bank_accounts::BankAuthState,
-        };
+        use crate::storage::bank_accounts::BankAuthState;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         if let Some(source_bank_account_id) = source_bank_account_id {
             let source = storage

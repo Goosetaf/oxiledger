@@ -10,10 +10,7 @@ use uuid::Uuid;
 async fn get_bank_account_for_edit(id: Uuid) -> Result<BankAccountRecord, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         return storage
             .bank_accounts
@@ -31,47 +28,45 @@ async fn update_bank_account(
     id: Uuid,
     name: String,
     iban: Option<String>,
-    currency: String,
     internal_account_id: Option<Uuid>,
 ) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::{
-            server::auth::{extract_context, require_auth},
-            storage::{bank_accounts::BankAccountDetails, currencies::validate_currency_code},
+            models::ledger::LedgerRole,
+            server::auth::default_ledger_access,
+            storage::bank_accounts::{BankAccountAssignmentTarget, BankAccountUpdate},
         };
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = default_ledger_access(LedgerRole::Editor).await?;
 
         let trimmed_name = name.trim();
         if trimmed_name.is_empty() {
             return Err(ServerFnError::new("Bank account name cannot be empty"));
         }
 
-        let currency_code =
-            validate_currency_code(storage.currencies.as_ref(), &currency, "Currency")
-                .await
-                .map_err(ServerFnError::new)?;
-
-        if let Some(account_id) = internal_account_id {
-            if storage.accounts.find(user_id, account_id).await?.is_none() {
-                return Err(ServerFnError::new("Ledger account not found"));
+        let assignment = internal_account_id.map(|internal_account_id| {
+            BankAccountAssignmentTarget {
+                ledger_id: access.ledger_id(),
+                internal_account_id,
             }
-        }
+        });
 
-        let details = BankAccountDetails {
+        let details = BankAccountUpdate {
             name: trimmed_name.to_string(),
             iban: iban
                 .as_deref()
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .map(str::to_string),
-            currency: currency_code,
-            internal_account_id,
+            assignment,
         };
 
-        if !storage.bank_accounts.update(user_id, id, details).await? {
+        if !storage
+            .bank_accounts
+            .update(access.user_id(), id, details)
+            .await?
+        {
             return Err(ServerFnError::new("Bank account not found"));
         }
     }
@@ -109,8 +104,9 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
     let currency = use_signal(|| account.currency.clone());
     let mut internal_account_id = use_signal(|| {
         account
-            .internal_account_id
-            .map(|id| id.to_string())
+            .assignment
+            .as_ref()
+            .map(|a| a.internal_account_id.to_string())
             .unwrap_or_default()
     });
     let mut form_error = use_signal(|| None::<String>);
@@ -145,15 +141,7 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
                 }
             };
 
-            match update_bank_account(
-                id,
-                name(),
-                iban_value,
-                currency(),
-                selected_internal_account,
-            )
-            .await
-            {
+            match update_bank_account(id, name(), iban_value, selected_internal_account).await {
                 Ok(_) => {
                     let _ = nav.push(crate::Route::BankAccountDetail { id });
                 }
@@ -194,7 +182,11 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
                         }
 
                         Field { label: "Currency", r#for: "bank-account-currency",
-                            CurrencyInput { id: "bank-account-currency", value: currency }
+                            CurrencyInput {
+                                id: "bank-account-currency",
+                                value: currency,
+                                disabled: true,
+                            }
                         }
                     }
 

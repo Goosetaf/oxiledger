@@ -12,12 +12,12 @@ use dioxus::prelude::*;
 async fn get_account_balances() -> Result<Vec<AccountBalance>, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::default_ledger_access;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = default_ledger_access(LedgerRole::Viewer).await?;
 
-        return Ok(storage.accounts.balances(user_id).await?);
+        return Ok(storage.accounts.balances(access.ledger_id()).await?);
     }
 
     #[allow(unreachable_code)]

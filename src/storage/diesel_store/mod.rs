@@ -3,6 +3,7 @@ mod bank_accounts;
 mod bank_transactions;
 mod connection;
 mod currencies;
+mod ledgers;
 mod migrations;
 mod schema;
 mod sessions;
@@ -40,6 +41,7 @@ pub async fn connect(database_url: &str) -> StorageResult<Storage> {
         currencies: Arc::new(currencies::CurrencyStore::new(db.clone())),
         users: Arc::new(users::UserStore::new(db.clone())),
         sessions: Arc::new(sessions::SessionStore::new(db.clone())),
+        ledgers: Arc::new(ledgers::LedgerStore::new(db.clone())),
         accounts: Arc::new(accounts::AccountStore::new(db.clone())),
         transactions: Arc::new(transactions::TransactionStore::new(db.clone())),
         bank_accounts: Arc::new(bank_accounts::BankAccountStore::new(db.clone())),

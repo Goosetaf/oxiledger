@@ -45,16 +45,16 @@ pub(crate) fn account_save_error(err: StorageError) -> ServerFnError {
 pub async fn create_account(req: CreateAccountRequest) -> Result<Account, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::default_ledger_access;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = default_ledger_access(LedgerRole::Editor).await?;
 
         let draft = account_draft(req)?;
 
         return storage
             .accounts
-            .create(user_id, draft)
+            .create(access.ledger_id(), draft)
             .await
             .map_err(account_save_error);
     }

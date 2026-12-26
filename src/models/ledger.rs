@@ -1,0 +1,115 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[derive(
+    Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, strum::EnumString, strum::IntoStaticStr,
+)]
+#[strum(serialize_all = "lowercase")]
+#[serde(rename_all = "lowercase")]
+pub enum LedgerKind {
+    Personal,
+    Shared,
+}
+
+impl LedgerKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            LedgerKind::Personal => "Personal",
+            LedgerKind::Shared => "Shared",
+        }
+    }
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    Serialize,
+    Deserialize,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    strum::EnumString,
+    strum::IntoStaticStr,
+)]
+#[strum(serialize_all = "lowercase")]
+#[serde(rename_all = "lowercase")]
+pub enum LedgerRole {
+    Viewer,
+    Editor,
+    Owner,
+}
+
+impl LedgerRole {
+    pub fn label(self) -> &'static str {
+        match self {
+            LedgerRole::Viewer => "Viewer",
+            LedgerRole::Editor => "Editor",
+            LedgerRole::Owner => "Owner",
+        }
+    }
+
+    pub fn can_edit(self) -> bool {
+        self >= LedgerRole::Editor
+    }
+
+    pub fn is_owner(self) -> bool {
+        self == LedgerRole::Owner
+    }
+}
+
+#[derive(
+    Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, strum::EnumString, strum::IntoStaticStr,
+)]
+#[strum(serialize_all = "lowercase")]
+#[serde(rename_all = "lowercase")]
+pub enum InvitationStatus {
+    Pending,
+    Accepted,
+    Declined,
+    Revoked,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LedgerSummary {
+    pub id: Uuid,
+    pub name: String,
+    pub kind: LedgerKind,
+    pub base_currency: String,
+    pub role: LedgerRole,
+    pub archived: bool,
+    pub currency_locked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LedgerMember {
+    pub user_id: Uuid,
+    pub username: String,
+    pub email: String,
+    pub role: LedgerRole,
+    pub joined_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LedgerInvitation {
+    pub id: Uuid,
+    pub ledger_id: Uuid,
+    pub ledger_name: String,
+    pub ledger_currency: String,
+    pub invited_user_id: Uuid,
+    pub invited_username: String,
+    pub invited_by_username: Option<String>,
+    pub role: LedgerRole,
+    pub status: InvitationStatus,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LedgerDetails {
+    pub ledger: LedgerSummary,
+    pub members: Vec<LedgerMember>,
+    pub pending_invitations: Vec<LedgerInvitation>,
+}

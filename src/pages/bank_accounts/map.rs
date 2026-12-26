@@ -11,10 +11,7 @@ async fn get_connection_source_bank_account_id(
 ) -> Result<Option<Uuid>, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         return Ok(storage
             .bank_accounts
@@ -33,10 +30,7 @@ pub async fn list_connection_accounts(
 ) -> Result<Vec<crate::models::bank_sync::BankAccountRecord>, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         return Ok(storage
             .bank_accounts
@@ -60,23 +54,30 @@ pub async fn map_bank_account(
     #[cfg(feature = "server")]
     {
         use crate::{
-            server::auth::{extract_context, require_auth},
-            storage::bank_accounts::ProviderAccount,
+            models::ledger::LedgerRole,
+            server::auth::default_ledger_access,
+            storage::bank_accounts::{BankAccountAssignmentTarget, ProviderAccount},
         };
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = default_ledger_access(LedgerRole::Editor).await?;
 
         storage
             .bank_accounts
-            .find_connection(user_id, connection_id)
+            .find_connection(access.user_id(), connection_id)
             .await?
             .ok_or_else(|| ServerFnError::new("Connection not found"))?;
+
+        let assignment = internal_account_id.map(|internal_account_id| {
+            BankAccountAssignmentTarget {
+                ledger_id: access.ledger_id(),
+                internal_account_id,
+            }
+        });
 
         return Ok(storage
             .bank_accounts
             .map_provider_account(
-                user_id,
+                access.user_id(),
                 connection_id,
                 ProviderAccount {
                     uid: provider_account_uid,
@@ -84,7 +85,7 @@ pub async fn map_bank_account(
                     iban: provider_account_iban,
                     currency: provider_account_currency,
                 },
-                internal_account_id,
+                assignment,
             )
             .await?);
     }
@@ -105,12 +106,11 @@ pub async fn link_existing_bank_account(
     #[cfg(feature = "server")]
     {
         use crate::{
-            server::auth::{extract_context, require_auth},
+            server::auth::auth_context,
             storage::bank_accounts::ProviderAccount,
         };
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = auth_context().await?;
 
         let existing = storage
             .bank_accounts
@@ -165,10 +165,7 @@ async fn get_provider_accounts_for_connection(
 ) -> Result<Vec<ProviderBankAccountInfo>, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         let accounts = storage
             .bank_accounts

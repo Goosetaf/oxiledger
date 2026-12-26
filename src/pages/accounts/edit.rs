@@ -10,14 +10,14 @@ use uuid::Uuid;
 async fn get_account(id: Uuid) -> Result<Account, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::default_ledger_access;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = default_ledger_access(LedgerRole::Viewer).await?;
 
         return storage
             .accounts
-            .find(user_id, id)
+            .find(access.ledger_id(), id)
             .await?
             .ok_or_else(|| ServerFnError::new("Account not found"));
     }
@@ -31,18 +31,18 @@ async fn update_account(id: Uuid, req: CreateAccountRequest) -> Result<(), Serve
     #[cfg(feature = "server")]
     {
         use crate::{
+            models::ledger::LedgerRole,
             pages::accounts::new::{account_draft, account_save_error},
-            server::auth::{extract_context, require_auth},
+            server::auth::default_ledger_access,
         };
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = default_ledger_access(LedgerRole::Editor).await?;
 
         let draft = account_draft(req)?;
 
         let updated = storage
             .accounts
-            .update(user_id, id, draft)
+            .update(access.ledger_id(), id, draft)
             .await
             .map_err(account_save_error)?;
 

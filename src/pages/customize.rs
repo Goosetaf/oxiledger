@@ -3,7 +3,7 @@ use crate::{
         currency::input::CurrencyInput,
         ui::{button, Button, Card, Field, Heading, Notice, Page, PageHeader, Tone},
     },
-    models::currency::LedgerCurrencySettings,
+    models::ledger::LedgerSummary,
     navigation::{Destination, NavPreferences, SHORTCUT_SLOTS},
     preferences::use_preferences,
 };
@@ -14,14 +14,18 @@ use dioxus_free_icons::{
 };
 
 #[get("/api/settings/currency")]
-pub async fn get_ledger_currency_settings() -> Result<LedgerCurrencySettings, ServerFnError> {
+pub async fn get_ledger_currency_settings() -> Result<LedgerSummary, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::default_ledger_access;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
-        return Ok(storage.currencies.user_settings(user_id).await?);
+        let (storage, access) = default_ledger_access(LedgerRole::Viewer).await?;
+        return storage
+            .ledgers
+            .find_summary(access.user_id(), access.ledger_id())
+            .await?
+            .ok_or_else(|| ServerFnError::new("Ledger not found"));
     }
 
     #[allow(unreachable_code)]
@@ -33,15 +37,15 @@ pub async fn update_ledger_currency(currency: String) -> Result<String, ServerFn
     #[cfg(feature = "server")]
     {
         use crate::models::currency::normalize_currency_code;
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::default_ledger_access;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = default_ledger_access(LedgerRole::Owner).await?;
         let normalized = normalize_currency_code(&currency)
             .ok_or_else(|| ServerFnError::new("Currency must be a 3-letter ISO code"))?;
         storage
-            .currencies
-            .set_for_user(user_id, &normalized)
+            .ledgers
+            .set_base_currency(access.ledger_id(), &normalized)
             .await
             .map_err(|err| ServerFnError::new(err.to_string()))?;
         return Ok(normalized);
@@ -139,9 +143,9 @@ fn LedgerCurrencyCard() -> Element {
 
     if let Some(Ok(settings)) = settings_resource.read().as_ref() {
         if !initialized() {
-            currency.set(settings.currency.clone());
-            saved_currency.set(settings.currency.clone());
-            locked.set(settings.locked);
+            currency.set(settings.base_currency.clone());
+            saved_currency.set(settings.base_currency.clone());
+            locked.set(settings.currency_locked);
             initialized.set(true);
         }
     }

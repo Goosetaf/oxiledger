@@ -89,7 +89,7 @@ fn adopt_sqlx_history(pg: &mut PgConnection) -> StorageResult<()> {
 #[cfg(test)]
 mod tests {
     use diesel::connection::SimpleConnection;
-    use diesel::{Connection, PgConnection};
+    use diesel::{Connection, PgConnection, SqliteConnection};
 
     use crate::storage::diesel_store::test_support;
     use crate::storage::Storage;
@@ -283,8 +283,14 @@ mod tests {
         let storage = Storage::connect(&url).await.unwrap();
         let _storage_again = Storage::connect(&url).await.unwrap();
 
-        assert_eq!(storage.currencies.for_user(eur_user).await.unwrap(), "EUR");
-        assert_eq!(storage.currencies.for_user(jpy_user).await.unwrap(), "JPY");
+        let eur_ledgers = storage.ledgers.list_for_user(eur_user, false).await.unwrap();
+        let jpy_ledgers = storage.ledgers.list_for_user(jpy_user, false).await.unwrap();
+        assert_eq!(eur_ledgers.len(), 1);
+        assert_eq!(jpy_ledgers.len(), 1);
+        let eur_ledger = eur_ledgers[0].id;
+        let jpy_ledger = jpy_ledgers[0].id;
+        assert_eq!(eur_ledgers[0].base_currency, "EUR");
+        assert_eq!(jpy_ledgers[0].base_currency, "JPY");
 
         let eur_ba = storage
             .bank_accounts
@@ -294,6 +300,9 @@ mod tests {
             .unwrap();
         assert_eq!(eur_ba.currency, "EUR");
         assert_eq!(eur_ba.balance, Some(Money::new(10050, "EUR")));
+        let eur_assignment = eur_ba.assignment.expect("EUR bank account should be assigned");
+        assert_eq!(eur_assignment.ledger_id, eur_ledger);
+        assert_eq!(eur_assignment.internal_account_id, eur_cash);
 
         let jpy_ba = storage
             .bank_accounts
@@ -303,16 +312,19 @@ mod tests {
             .unwrap();
         assert_eq!(jpy_ba.currency, "JPY");
         assert_eq!(jpy_ba.balance, Some(Money::new(2500, "JPY")));
+        let jpy_assignment = jpy_ba.assignment.expect("JPY bank account should be assigned");
+        assert_eq!(jpy_assignment.ledger_id, jpy_ledger);
+        assert_eq!(jpy_assignment.internal_account_id, jpy_cash);
 
-        for (owner, split_txn_id) in [
-            (jpy_user, jpy_neg_delta_txn),
-            (jpy_user, jpy_pos_delta_txn),
-            (eur_user, eur_diverge_txn),
-            (eur_user, eur_prefer_unlinked_txn),
+        for (ledger_id, split_txn_id) in [
+            (jpy_ledger, jpy_neg_delta_txn),
+            (jpy_ledger, jpy_pos_delta_txn),
+            (eur_ledger, eur_diverge_txn),
+            (eur_ledger, eur_prefer_unlinked_txn),
         ] {
             let txn = storage
                 .transactions
-                .find(owner, split_txn_id)
+                .find(ledger_id, split_txn_id)
                 .await
                 .unwrap()
                 .unwrap();
@@ -333,29 +345,30 @@ mod tests {
         }
 
         assert_eq!(
-            storage.accounts.balance(eur_user, eur_food).await.unwrap(),
+            storage.accounts.balance(eur_ledger, eur_food).await.unwrap(),
             1338
         );
         assert_eq!(
-            storage.accounts.balance(eur_user, eur_cash).await.unwrap(),
+            storage.accounts.balance(eur_ledger, eur_cash).await.unwrap(),
             -1338
         );
         assert_eq!(
-            storage.accounts.balance(jpy_user, jpy_food).await.unwrap(),
+            storage.accounts.balance(jpy_ledger, jpy_food).await.unwrap(),
             1508
         );
         assert_eq!(
-            storage.accounts.balance(jpy_user, jpy_cash).await.unwrap(),
+            storage.accounts.balance(jpy_ledger, jpy_cash).await.unwrap(),
             -1508
         );
 
         let eur_found = storage
             .transactions
-            .find(eur_user, eur_txn)
+            .find(eur_ledger, eur_txn)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(eur_found.currency, "EUR");
+        assert_eq!(eur_found.created_by_user_id, Some(eur_user));
         let linked = eur_found
             .entries
             .iter()
@@ -366,7 +379,7 @@ mod tests {
 
         let diverged = storage
             .transactions
-            .find(eur_user, eur_diverge_txn)
+            .find(eur_ledger, eur_diverge_txn)
             .await
             .unwrap()
             .unwrap();
@@ -380,7 +393,7 @@ mod tests {
 
         let preferred = storage
             .transactions
-            .find(eur_user, eur_prefer_unlinked_txn)
+            .find(eur_ledger, eur_prefer_unlinked_txn)
             .await
             .unwrap()
             .unwrap();
@@ -417,5 +430,100 @@ mod tests {
             .unwrap();
         assert_eq!(jpy_pending.len(), 1);
         assert_eq!(jpy_pending[0].amount, Money::new(-1500, "JPY"));
+        assert_eq!(jpy_pending[0].ledger_id, Some(jpy_ledger));
+        assert_eq!(jpy_pending[0].assignment_id, Some(jpy_assignment.id));
+    }
+
+    #[tokio::test]
+    async fn sqlite_migration_0003_skips_mismatched_bank_assignment_and_enforces_composite_fks() {
+        let path =
+            std::env::temp_dir().join(format!("oxiledger-mig0003-{}.db", uuid::Uuid::new_v4()));
+        let url = format!("sqlite://{}", path.display());
+        let _cleanup = test_support::Cleanup::SqliteFile(path.clone());
+
+        let alice = uuid::Uuid::new_v4();
+        let bob = uuid::Uuid::new_v4();
+        let alice_cash = uuid::Uuid::new_v4();
+        let alice_food = uuid::Uuid::new_v4();
+        let bob_cash = uuid::Uuid::new_v4();
+        let eur_bank = uuid::Uuid::new_v4();
+        let usd_bank = uuid::Uuid::new_v4();
+        let eur_bank_txn = uuid::Uuid::new_v4();
+        let usd_bank_txn = uuid::Uuid::new_v4();
+        let alice_txn = uuid::Uuid::new_v4();
+        let je_d = uuid::Uuid::new_v4();
+        let je_c = uuid::Uuid::new_v4();
+
+        {
+            let mut conn = SqliteConnection::establish(path.to_str().unwrap()).unwrap();
+            conn.batch_execute(include_str!(
+                "../../../migrations/sqlite/0001_initial/up.sql"
+            ))
+            .unwrap();
+            conn.batch_execute(include_str!(
+                "../../../migrations/sqlite/0002_currencies_and_minor_units/up.sql"
+            ))
+            .unwrap();
+            conn.batch_execute(
+                "CREATE TABLE __diesel_schema_migrations (
+                    version VARCHAR(50) PRIMARY KEY NOT NULL,
+                    run_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                INSERT INTO __diesel_schema_migrations (version) VALUES ('0001'), ('0002');",
+            )
+            .unwrap();
+
+            let seed = format!(
+                "INSERT INTO users (id, username, email, password_hash, currency, created_at, updated_at) VALUES
+                    ('{alice}', 'alice', 'alice@example.com', 'hash', 'EUR', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+                    ('{bob}', 'bob', 'bob@example.com', 'hash', 'EUR', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                 INSERT INTO accounts (id, user_id, name, account_type, normal_balance, is_active, created_at, updated_at) VALUES
+                    ('{alice_cash}', '{alice}', 'Cash', 'Asset', 'Debit', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+                    ('{alice_food}', '{alice}', 'Food', 'Expense', 'Debit', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+                    ('{bob_cash}', '{bob}', 'Bob Cash', 'Asset', 'Debit', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+                 INSERT INTO bank_accounts (id, user_id, internal_account_id, name, currency, is_manual, created_at) VALUES
+                    ('{eur_bank}', '{alice}', '{alice_cash}', 'EUR Checking', 'EUR', 1, '2026-01-01T00:00:00Z'),
+                    ('{usd_bank}', '{alice}', '{alice_cash}', 'USD Checking', 'USD', 1, '2026-01-01T00:00:00Z');
+                 INSERT INTO transactions (id, user_id, date, description, created_at, updated_at) VALUES
+                    ('{alice_txn}', '{alice}', '2026-03-01', 'Lunch', '2026-03-01T12:00:00Z', '2026-03-01T12:00:00Z');
+                 INSERT INTO journal_entries (id, transaction_id, account_id, entry_type, amount, created_at) VALUES
+                    ('{je_d}', '{alice_txn}', '{alice_food}', 'Debit', 1000, '2026-03-01T12:00:00Z'),
+                    ('{je_c}', '{alice_txn}', '{alice_cash}', 'Credit', -1000, '2026-03-01T12:00:00Z');
+                 INSERT INTO bank_transactions (id, bank_account_id, user_id, external_id, date, amount, currency, description, status, imported_at) VALUES
+                    ('{eur_bank_txn}', '{eur_bank}', '{alice}', 'ext-eur', '2026-03-01', -1000, 'EUR', 'Lunch', 'pending', '2026-03-01T12:00:00Z'),
+                    ('{usd_bank_txn}', '{usd_bank}', '{alice}', 'ext-usd', '2026-03-01', -1000, 'USD', 'Coffee', 'pending', '2026-03-01T12:00:00Z');"
+            );
+            conn.batch_execute(&seed).unwrap();
+        }
+
+        let storage = Storage::connect(&url).await.unwrap();
+        let alice_ledger = storage.ledgers.list_for_user(alice, false).await.unwrap()[0].id;
+
+        let eur_ba = storage.bank_accounts.find(alice, eur_bank).await.unwrap().unwrap();
+        let eur_assignment = eur_ba.assignment.expect("matching currency should be assigned");
+        assert_eq!(eur_assignment.ledger_id, alice_ledger);
+        assert_eq!(eur_assignment.internal_account_id, alice_cash);
+
+        let usd_ba = storage.bank_accounts.find(alice, usd_bank).await.unwrap().unwrap();
+        assert!(usd_ba.assignment.is_none());
+
+        let eur_txns = storage.bank_transactions.list_pending(alice, eur_bank).await.unwrap();
+        assert_eq!(eur_txns[0].ledger_id, Some(alice_ledger));
+        assert_eq!(eur_txns[0].assignment_id, Some(eur_assignment.id));
+
+        let usd_txns = storage.bank_transactions.list_pending(alice, usd_bank).await.unwrap();
+        assert_eq!(usd_txns[0].ledger_id, None);
+        assert_eq!(usd_txns[0].assignment_id, None);
+
+        drop(storage);
+
+        let mut raw = SqliteConnection::establish(path.to_str().unwrap()).unwrap();
+        raw.batch_execute("PRAGMA foreign_keys = ON;").unwrap();
+        let bad_je = uuid::Uuid::new_v4();
+        let cross_ledger_insert = format!(
+            "INSERT INTO journal_entries (id, transaction_id, ledger_id, account_id, entry_type, amount, created_at)
+             VALUES ('{bad_je}', '{alice_txn}', '{alice_ledger}', '{bob_cash}', 'Debit', 500, '2026-03-01T12:00:00Z');"
+        );
+        assert!(raw.batch_execute(&cross_ledger_insert).is_err());
     }
 }

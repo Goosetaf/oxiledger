@@ -11,12 +11,12 @@ use crate::models::account::Account;
 async fn list_accounts() -> Result<Vec<Account>, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::default_ledger_access;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = default_ledger_access(LedgerRole::Viewer).await?;
 
-        return Ok(storage.accounts.list(user_id).await?);
+        return Ok(storage.accounts.list(access.ledger_id()).await?);
     }
 
     #[allow(unreachable_code)]
@@ -27,12 +27,15 @@ async fn list_accounts() -> Result<Vec<Account>, ServerFnError> {
 async fn toggle_account(account_id: Uuid) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::default_ledger_access;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = default_ledger_access(LedgerRole::Editor).await?;
 
-        storage.accounts.toggle_active(user_id, account_id).await?;
+        storage
+            .accounts
+            .toggle_active(access.ledger_id(), account_id)
+            .await?;
     }
 
     Ok(())
@@ -43,16 +46,16 @@ async fn delete_account(id: Uuid) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::{
-            server::auth::{extract_context, require_auth},
+            models::ledger::LedgerRole,
+            server::auth::default_ledger_access,
             storage::StorageError,
         };
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = default_ledger_access(LedgerRole::Editor).await?;
 
         let deleted = storage
             .accounts
-            .delete(user_id, id)
+            .delete(access.ledger_id(), id)
             .await
             .map_err(|e| match e {
                 StorageError::ForeignKeyViolation(_) => ServerFnError::new(

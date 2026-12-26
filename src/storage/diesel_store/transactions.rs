@@ -7,8 +7,8 @@ use diesel::prelude::*;
 use uuid::Uuid;
 
 use super::connection::DbConnection;
-use super::currencies::user_currency_for_posting;
-use super::schema::{accounts, bank_transactions, journal_entries, transactions, users};
+use super::ledgers::ledger_currency_for_posting;
+use super::schema::{accounts, bank_transactions, journal_entries, ledgers, transactions};
 use super::types::{Id, MinorUnits, Timestamp};
 use crate::models::currency::Money;
 use crate::models::transaction::{EntryType, JournalEntry, JournalEntryInput, Transaction};
@@ -21,7 +21,8 @@ super::store!(TransactionStore);
 #[diesel(table_name = transactions)]
 struct TransactionRow {
     id: Id,
-    user_id: Id,
+    ledger_id: Id,
+    created_by_user_id: Option<Id>,
     date: NaiveDate,
     description: String,
     reference: Option<String>,
@@ -89,7 +90,8 @@ fn group_by_transaction(rows: Vec<JoinedRow>) -> Vec<Transaction> {
             Some(current) if current.id == header.id.0 => current.entries.push(entry),
             _ => grouped.push(Transaction {
                 id: header.id.0,
-                user_id: header.user_id.0,
+                ledger_id: header.ledger_id.0,
+                created_by_user_id: header.created_by_user_id.map(|id| id.0),
                 date: header.date,
                 description: header.description,
                 reference: header.reference,
@@ -104,7 +106,7 @@ fn group_by_transaction(rows: Vec<JoinedRow>) -> Vec<Transaction> {
 
 fn insert_entries(
     conn: &mut DbConnection,
-    user_id: Uuid,
+    ledger_id: Uuid,
     transaction_id: Uuid,
     ledger_currency: &str,
     entries: &[JournalEntryInput],
@@ -117,13 +119,13 @@ fn insert_entries(
         .into_iter()
         .collect();
     let owned_count: i64 = accounts::table
-        .filter(accounts::user_id.eq(Id(user_id)))
+        .filter(accounts::ledger_id.eq(Id(ledger_id)))
         .filter(accounts::id.eq_any(&account_ids))
         .count()
         .get_result(conn)?;
     if owned_count as usize != account_ids.len() {
         return Err(StorageError::Conflict(
-            "One or more accounts do not belong to the current user".to_string(),
+            "One or more accounts do not belong to the active ledger".to_string(),
         ));
     }
 
@@ -139,7 +141,7 @@ fn insert_entries(
             let linked = diesel::update(
                 bank_transactions::table
                     .filter(bank_transactions::id.eq(Id(bank_transaction_id)))
-                    .filter(bank_transactions::user_id.eq(Id(user_id)))
+                    .filter(bank_transactions::ledger_id.eq(Some(Id(ledger_id))))
                     .filter(bank_transactions::status.eq("pending")),
             )
             .set(bank_transactions::status.eq("linked"))
@@ -147,7 +149,7 @@ fn insert_entries(
 
             if linked == 0 {
                 return Err(StorageError::Conflict(
-                    "A bank transaction is not available to link".to_string(),
+                    "A bank transaction is not available to link in this ledger".to_string(),
                 ));
             }
         }
@@ -166,6 +168,7 @@ fn insert_entries(
             .values((
                 journal_entries::id.eq(entry_id),
                 journal_entries::transaction_id.eq(Id(transaction_id)),
+                journal_entries::ledger_id.eq(Id(ledger_id)),
                 journal_entries::account_id.eq(Id(entry.account_id)),
                 journal_entries::entry_type.eq(entry.entry_type),
                 journal_entries::amount.eq(amount),
@@ -183,7 +186,7 @@ fn insert_entries(
 
 fn unlink_bank_transactions(
     conn: &mut DbConnection,
-    user_id: Uuid,
+    ledger_id: Uuid,
     transaction_id: Uuid,
 ) -> QueryResult<()> {
     let linked_ids: Vec<Id> = journal_entries::table
@@ -197,7 +200,7 @@ fn unlink_bank_transactions(
     if !linked_ids.is_empty() {
         diesel::update(
             bank_transactions::table
-                .filter(bank_transactions::user_id.eq(Id(user_id)))
+                .filter(bank_transactions::ledger_id.eq(Some(Id(ledger_id))))
                 .filter(bank_transactions::id.eq_any(linked_ids)),
         )
         .set(bank_transactions::status.eq("pending"))
@@ -209,19 +212,19 @@ fn unlink_bank_transactions(
 
 #[async_trait]
 impl TransactionRepository for TransactionStore {
-    async fn list(&self, user_id: Uuid) -> StorageResult<Vec<Transaction>> {
+    async fn list(&self, ledger_id: Uuid) -> StorageResult<Vec<Transaction>> {
         self.db
             .run(move |conn| {
                 let rows = transactions::table
-                    .inner_join(users::table)
+                    .inner_join(ledgers::table)
                     .inner_join(journal_entries::table.inner_join(accounts::table))
-                    .filter(transactions::user_id.eq(Id(user_id)))
+                    .filter(transactions::ledger_id.eq(Id(ledger_id)))
                     .select((
                         TransactionRow::as_select(),
                         EntryRow::as_select(),
                         accounts::name,
                         accounts::code,
-                        users::currency,
+                        ledgers::base_currency,
                     ))
                     .order((transactions::date.desc(), transactions::id.asc()))
                     .load::<JoinedRow>(conn)?;
@@ -237,20 +240,20 @@ impl TransactionRepository for TransactionStore {
             .await
     }
 
-    async fn find(&self, user_id: Uuid, id: Uuid) -> StorageResult<Option<Transaction>> {
+    async fn find(&self, ledger_id: Uuid, id: Uuid) -> StorageResult<Option<Transaction>> {
         self.db
             .run(move |conn| {
                 let rows = transactions::table
-                    .inner_join(users::table)
+                    .inner_join(ledgers::table)
                     .inner_join(journal_entries::table.inner_join(accounts::table))
                     .filter(transactions::id.eq(Id(id)))
-                    .filter(transactions::user_id.eq(Id(user_id)))
+                    .filter(transactions::ledger_id.eq(Id(ledger_id)))
                     .select((
                         TransactionRow::as_select(),
                         EntryRow::as_select(),
                         accounts::name,
                         accounts::code,
-                        users::currency,
+                        ledgers::base_currency,
                     ))
                     .order((journal_entries::created_at.asc(), journal_entries::id.asc()))
                     .load::<JoinedRow>(conn)?;
@@ -260,17 +263,23 @@ impl TransactionRepository for TransactionStore {
             .await
     }
 
-    async fn create(&self, user_id: Uuid, draft: TransactionDraft) -> StorageResult<Uuid> {
+    async fn create(
+        &self,
+        ledger_id: Uuid,
+        created_by_user_id: Uuid,
+        draft: TransactionDraft,
+    ) -> StorageResult<Uuid> {
         self.db
             .transaction(move |conn| {
-                let ledger_currency = user_currency_for_posting(conn, user_id)?;
+                let ledger_currency = ledger_currency_for_posting(conn, ledger_id)?;
                 let now = Timestamp::now();
                 let id = Uuid::new_v4();
 
                 diesel::insert_into(transactions::table)
                     .values((
                         transactions::id.eq(Id(id)),
-                        transactions::user_id.eq(Id(user_id)),
+                        transactions::ledger_id.eq(Id(ledger_id)),
+                        transactions::created_by_user_id.eq(Some(Id(created_by_user_id))),
                         transactions::date.eq(draft.date),
                         transactions::description.eq(draft.description),
                         transactions::reference.eq(draft.reference),
@@ -279,7 +288,7 @@ impl TransactionRepository for TransactionStore {
                     ))
                     .execute(conn)?;
 
-                insert_entries(conn, user_id, id, &ledger_currency, &draft.entries, now)?;
+                insert_entries(conn, ledger_id, id, &ledger_currency, &draft.entries, now)?;
                 Ok(id)
             })
             .await
@@ -287,19 +296,19 @@ impl TransactionRepository for TransactionStore {
 
     async fn update(
         &self,
-        user_id: Uuid,
+        ledger_id: Uuid,
         id: Uuid,
         draft: TransactionDraft,
     ) -> StorageResult<bool> {
         self.db
             .transaction(move |conn| {
-                let ledger_currency = user_currency_for_posting(conn, user_id)?;
+                let ledger_currency = ledger_currency_for_posting(conn, ledger_id)?;
                 let now = Timestamp::now();
 
                 let updated = diesel::update(
                     transactions::table
                         .filter(transactions::id.eq(Id(id)))
-                        .filter(transactions::user_id.eq(Id(user_id))),
+                        .filter(transactions::ledger_id.eq(Id(ledger_id))),
                 )
                 .set((
                     transactions::date.eq(draft.date),
@@ -313,30 +322,30 @@ impl TransactionRepository for TransactionStore {
                     return Ok(false);
                 }
 
-                unlink_bank_transactions(conn, user_id, id)?;
+                unlink_bank_transactions(conn, ledger_id, id)?;
                 diesel::delete(
                     journal_entries::table.filter(journal_entries::transaction_id.eq(Id(id))),
                 )
                 .execute(conn)?;
 
-                insert_entries(conn, user_id, id, &ledger_currency, &draft.entries, now)?;
+                insert_entries(conn, ledger_id, id, &ledger_currency, &draft.entries, now)?;
                 Ok(true)
             })
             .await
     }
 
-    async fn delete(&self, user_id: Uuid, id: Uuid) -> StorageResult<bool> {
+    async fn delete(&self, ledger_id: Uuid, id: Uuid) -> StorageResult<bool> {
         self.db
             .transaction(move |conn| {
                 let owned = transactions::table
                     .filter(transactions::id.eq(Id(id)))
-                    .filter(transactions::user_id.eq(Id(user_id)));
+                    .filter(transactions::ledger_id.eq(Id(ledger_id)));
 
                 if !diesel::select(exists(owned.select(transactions::id))).get_result(conn)? {
                     return Ok(false);
                 }
 
-                unlink_bank_transactions(conn, user_id, id)?;
+                unlink_bank_transactions(conn, ledger_id, id)?;
                 diesel::delete(owned).execute(conn)?;
                 Ok(true)
             })

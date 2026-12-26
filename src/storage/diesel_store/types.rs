@@ -17,6 +17,7 @@ use super::connection::{MultiBackend, MultiRawValue};
 use crate::models::{
     account::{AccountType, NormalBalance},
     currency::CurrencyKind,
+    ledger::{InvitationStatus, LedgerKind, LedgerRole},
     transaction::EntryType,
 };
 
@@ -64,6 +65,21 @@ pub struct DbEntryType;
 #[diesel(postgres_type(oid = 25, array_oid = 1009))]
 #[diesel(sqlite_type(name = "Text"))]
 pub struct DbCurrencyKind;
+
+#[derive(SqlType, QueryId, Debug, Clone, Copy, Default)]
+#[diesel(postgres_type(oid = 25, array_oid = 1009))]
+#[diesel(sqlite_type(name = "Text"))]
+pub struct DbLedgerKind;
+
+#[derive(SqlType, QueryId, Debug, Clone, Copy, Default)]
+#[diesel(postgres_type(oid = 25, array_oid = 1009))]
+#[diesel(sqlite_type(name = "Text"))]
+pub struct DbLedgerRole;
+
+#[derive(SqlType, QueryId, Debug, Clone, Copy, Default)]
+#[diesel(postgres_type(oid = 25, array_oid = 1009))]
+#[diesel(sqlite_type(name = "Text"))]
+pub struct DbInvitationStatus;
 
 impl sql_types::Foldable for DbMinorUnits {
     type Sum = Nullable<DbMinorSum>;
@@ -274,7 +290,7 @@ macro_rules! text_enum {
 
         impl ToSql<$sql_type, Pg> for $rust_type {
             fn to_sql<'b>(&'b self, out: &mut Output<'b, '_, Pg>) -> serialize::Result {
-                out.write_all(self.as_str().as_bytes())?;
+                out.write_all(<&'static str>::from(*self).as_bytes())?;
                 Ok(IsNull::No)
             }
         }
@@ -287,7 +303,7 @@ macro_rules! text_enum {
 
         impl ToSql<$sql_type, Sqlite> for $rust_type {
             fn to_sql<'b>(&'b self, out: &mut Output<'b, '_, Sqlite>) -> serialize::Result {
-                out.set_value(self.as_str());
+                out.set_value(<&'static str>::from(*self));
                 Ok(IsNull::No)
             }
         }
@@ -325,6 +341,9 @@ text_enum!(DbAccountType => AccountType);
 text_enum!(DbNormalBalance => NormalBalance);
 text_enum!(DbEntryType => EntryType);
 text_enum!(DbCurrencyKind => CurrencyKind);
+text_enum!(DbLedgerKind => LedgerKind);
+text_enum!(DbLedgerRole => LedgerRole);
+text_enum!(DbInvitationStatus => InvitationStatus);
 
 #[cfg(test)]
 mod tests {
