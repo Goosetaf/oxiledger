@@ -20,31 +20,18 @@ use dioxus_free_icons::{
     },
     Icon,
 };
-use serde::{Deserialize, Serialize};
 use std::rc::Rc;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct SessionContext {
-    user: CurrentUser,
-    ledgers: Vec<LedgerSummary>,
-}
-
 #[get("/api/auth/me")]
-async fn get_current_user() -> Result<Option<SessionContext>, ServerFnError> {
+async fn get_current_user() -> Result<Option<CurrentUser>, ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::server::auth::{extract_context, require_auth};
 
         let (storage, cookies) = extract_context().await?;
         match require_auth(&storage, &cookies).await {
-            Ok(user_id) => {
-                let Some(user) = storage.users.find_current(user_id).await? else {
-                    return Ok(None);
-                };
-                let ledgers = storage.ledgers.list_for_user(user_id, false).await?;
-                Ok(Some(SessionContext { user, ledgers }))
-            }
+            Ok(user_id) => Ok(storage.users.find_current(user_id).await?),
             Err(ServerFnError::ServerError { code, .. })
                 if code == StatusCode::UNAUTHORIZED.as_u16() =>
             {
@@ -163,8 +150,8 @@ pub fn SignedInLayout() -> Element {
     let session_future = use_server_future(get_current_user)?;
 
     match session_future() {
-        Some(Ok(Some(session))) => rsx! {
-            Shell { user: session.user, initial_ledgers: session.ledgers }
+        Some(Ok(Some(user))) => rsx! {
+            Shell { user }
         },
         Some(Ok(None)) => rsx! {
             LoginRedirect {
@@ -183,6 +170,8 @@ pub fn SignedInLayout() -> Element {
 
 const ICON: &str = "size-5.5 shrink-0";
 const ICON_BUTTON: &str = "grid size-11 shrink-0 cursor-pointer place-items-center rounded-sm text-t2 hover:bg-s3 hover:text-t1";
+const BEHIND_SHEET: &str =
+    "sheet-open:invisible sheet-open:transition-[visibility] sheet-open:duration-400";
 const AVATAR: &str =
     "grid size-9 shrink-0 place-items-center rounded-full bg-avatar font-bold text-dk";
 const LABEL: &str =
@@ -218,14 +207,14 @@ fn tab(active: bool) -> String {
 const TAB_ICON: &str = "grid h-8 w-13 max-w-full place-items-center rounded-sm transition-transform ease-spring active:translate-y-0.5";
 
 #[component]
-fn Shell(user: CurrentUser, initial_ledgers: Vec<LedgerSummary>) -> Element {
+fn Shell(user: CurrentUser) -> Element {
     let nav = use_navigator();
     let route = use_route::<Route>();
     let preferences = use_preferences_provider(user.preferences.clone());
-    let mut ledgers = use_signal(|| initial_ledgers.clone());
+    let mut ledgers = use_signal(|| user.ledgers.clone());
     let mut active_id = use_signal(|| {
         resolve_ledger_id(
-            &initial_ledgers,
+            &user.ledgers,
             route.ledger_id(),
             user.preferences.last_active_ledger_id,
         )
@@ -268,14 +257,14 @@ fn Shell(user: CurrentUser, initial_ledgers: Vec<LedgerSummary>) -> Element {
     let refresh = use_callback(move |()| {
         spawn(async move {
             if let Ok(Some(session)) = get_current_user().await {
-                pending_invitations.set(session.user.pending_invitations);
+                pending_invitations.set(session.pending_invitations);
                 let current_id = *active_id.peek();
                 let cur = current_route.peek().clone();
                 let desired_id = cur.ledger_id().or(Some(current_id));
                 let next_active = resolve_ledger_id(
                     &session.ledgers,
                     desired_id,
-                    session.user.preferences.last_active_ledger_id,
+                    session.preferences.last_active_ledger_id,
                 );
                 ledgers.set(session.ledgers);
                 if let Some(next_id) = next_active {
@@ -367,7 +356,7 @@ fn Shell(user: CurrentUser, initial_ledgers: Vec<LedgerSummary>) -> Element {
 
             if !open {
                 a {
-                    class: "fixed left-3 top-3 z-90 rounded-sm bg-sun px-4 py-2.5 font-semibold text-dk -translate-y-20 focus:translate-y-0",
+                    class: "fixed left-3 top-3 z-90 rounded-sm bg-sun px-4 py-2.5 font-semibold text-dk -translate-y-20 focus:translate-y-0 max-phone:sheet-open:invisible",
                     href: "#main",
                     onclick: move |event| {
                         event.prevent_default();
@@ -478,7 +467,7 @@ fn Shell(user: CurrentUser, initial_ledgers: Vec<LedgerSummary>) -> Element {
 
             div { class: "min-w-0 flex-1 phone:pt-8 phone:pl-7 phone:pr-7 phone:pb-20 xl:pr-9 2xl:pr-11", "inert": if open { "true" },
                 header {
-                    class: "sticky top-0 z-30 flex items-center justify-between gap-2 bg-page min-h-16 border-b border-line px-3 pt-safe-top phone:hidden",
+                    class: "sticky top-0 z-30 flex items-center justify-between gap-2 bg-page min-h-16 border-b border-line px-3 pt-safe-top phone:hidden {BEHIND_SHEET}",
                     onresize: move |event| {
                         if event.get_content_box_size().is_ok_and(|size| size.width == 0.0) {
                             close_menu(menu_open);
@@ -518,7 +507,7 @@ fn Shell(user: CurrentUser, initial_ledgers: Vec<LedgerSummary>) -> Element {
                         Outlet::<Route> {}
                     }
                 }
-                nav { class: "fixed inset-x-0 bottom-0 z-40 flex items-end border-t border-line bg-s1 pt-2 px-0.5 pb-safe-tabs phone:hidden", aria_label: "Shortcuts",
+                nav { class: "fixed inset-x-0 bottom-0 z-40 flex items-end border-t border-line bg-s1 pt-2 px-0.5 pb-safe-tabs phone:hidden {BEHIND_SHEET}", aria_label: "Shortcuts",
                     div { class: "flex flex-1 min-w-0",
                         for destination in before_add.iter().copied() {
                             TabLink {

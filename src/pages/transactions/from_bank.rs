@@ -2,12 +2,12 @@ use crate::components::ui::{button, Button, ButtonLink, Notice, Page, Tone};
 use crate::{
     components::transactions::form::{EntryRow, TransactionForm},
     layouts::signed_in::use_active_ledger,
-    models::transaction::CreateTransactionRequest,
+    models::{currency::DEFAULT_CURRENCY, transaction::CreateTransactionRequest},
     pages::transactions::{
         list_accounts_for_txn,
         new::{
             create_transaction, entry_rows_to_inputs, get_bank_transaction_prefill,
-            get_ledger_currency, pending_bank_transactions_for_date, suggest_transfer_matches,
+            pending_bank_transactions_for_date, suggest_transfer_matches,
         },
     },
 };
@@ -21,13 +21,15 @@ fn transfer_description(from_account: &str, to_account: &str) -> String {
 #[component]
 pub fn NewTransactionFromBank(ledger_id: Uuid, bank_txn_id: Uuid) -> Element {
     let nav = use_navigator();
-    let can_write = use_active_ledger().can_write(ledger_id);
+    let active_ledger = use_active_ledger();
+    let can_write = active_ledger.can_write(ledger_id);
     let accounts = use_loader(use_reactive!(|ledger_id| list_accounts_for_txn(ledger_id)))?
         .read()
         .clone();
-    let ledger_currency = use_loader(use_reactive!(|ledger_id| get_ledger_currency(ledger_id)))?
-        .read()
-        .clone();
+    let ledger_currency = active_ledger
+        .for_id(ledger_id)
+        .map(|l| l.base_currency)
+        .unwrap_or_else(|| DEFAULT_CURRENCY.to_string());
 
     let prefill_resource = use_server_future(use_reactive!(|(ledger_id, bank_txn_id)| {
         get_bank_transaction_prefill(ledger_id, bank_txn_id)

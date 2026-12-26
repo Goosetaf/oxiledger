@@ -1,37 +1,68 @@
 mod api;
-mod create;
 mod detail;
-mod invitations;
 mod members;
 
-use api::get_ledgers_overview;
-use create::CreateLedgerCard;
-use detail::LedgerDetailPanel;
-use invitations::PendingInvitationsCard;
+use api::{create_ledger, get_ledgers_overview, respond_ledger_invitation};
+use detail::LedgerDetailCard;
 
 use crate::{
-    components::ui::{
-        button, Button, ButtonLink, Card, Chip, EmptyState, Heading, Notice, Page, PageHeader,
-        Tone,
+    components::{
+        currency::input::CurrencyInput,
+        ui::{
+            button, icon, Button, Card, Chip, DetailCard, EmptyState, Field, Icon, Input,
+            ListDetail, ListPanel, ListRow, Notice, PageHeader, Select, Tone,
+        },
     },
     layouts::signed_in::use_active_ledger,
-    models::ledger::{LedgerDetails, LedgerKind, LedgerSummary},
+    models::{
+        currency::DEFAULT_CURRENCY,
+        ledger::{LedgerDetails, LedgerInvitation, LedgerKind, LedgerSummary},
+    },
     Route,
 };
 use dioxus::prelude::*;
 use dioxus_free_icons::{
-    icons::ld_icons::{LdArrowLeft, LdBookOpen, LdChevronDown, LdPlus, LdUsers},
-    Icon,
+    icons::ld_icons::{LdBookOpen, LdUsers},
+    Icon as FreeIcon,
 };
+use std::future::Future;
 use uuid::Uuid;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Selection {
+    Ledger(Uuid),
+    Create,
+}
+
+pub(super) fn run_action<F>(
+    mut busy: Signal<bool>,
+    on_done: EventHandler<(Tone, String)>,
+    fut: F,
+) where
+    F: Future<Output = (Tone, String)> + 'static,
+{
+    busy.set(true);
+    spawn(async move {
+        let outcome = fut.await;
+        busy.set(false);
+        on_done.call(outcome);
+    });
+}
+
+pub(super) fn ledger_icon(kind: LedgerKind) -> Element {
+    if kind == LedgerKind::Shared {
+        rsx! { FreeIcon { class: "size-5 text-lilac", icon: LdUsers } }
+    } else {
+        rsx! { FreeIcon { class: "size-5", icon: LdBookOpen } }
+    }
+}
 
 #[component]
 pub fn LedgersSettings() -> Element {
     let active_ledger = use_active_ledger();
     let mut overview_loader = use_loader(get_ledgers_overview)?;
-    let mut show_create = use_signal(|| false);
-    let mut show_archived = use_signal(|| false);
-    let mut expanded_id = use_signal(|| None::<Uuid>);
+    let mut selection = use_signal(|| None::<Selection>);
+    let mut sheet_open = use_signal(|| false);
     let mut page_status = use_signal(|| None::<(Tone, String)>);
 
     let on_changed = move |()| {
@@ -39,9 +70,10 @@ pub fn LedgersSettings() -> Element {
         active_ledger.refresh();
     };
 
-    let on_page_event = use_callback(move |(tone, message, collapse): (Tone, String, bool)| {
-        if collapse {
-            expanded_id.set(None);
+    let on_page_event = use_callback(move |(tone, message, close): (Tone, String, bool)| {
+        if close {
+            sheet_open.set(false);
+            selection.set(None);
         }
         page_status.set(Some((tone, message)));
         overview_loader.restart();
@@ -49,8 +81,7 @@ pub fn LedgersSettings() -> Element {
     });
 
     let on_created = move |created: LedgerSummary| {
-        show_create.set(false);
-        expanded_id.set(Some(created.id));
+        selection.set(Some(Selection::Ledger(created.id)));
         page_status.set(Some((
             Tone::Success,
             format!("Created ledger \"{}\".", created.name),
@@ -59,53 +90,95 @@ pub fn LedgersSettings() -> Element {
         active_ledger.refresh();
     };
 
-    let on_toggle = move |id: Uuid| {
-        expanded_id.set((expanded_id() != Some(id)).then_some(id));
+    let on_close = move |()| {
+        sheet_open.set(false);
+        if selection() == Some(Selection::Create) {
+            selection.set(None);
+        }
     };
 
     let overview = overview_loader.read().clone();
+    let active_id = active_ledger.active_id();
+    let resolved = match selection() {
+        Some(Selection::Create) => Selection::Create,
+        Some(Selection::Ledger(id)) if overview.ledgers.iter().any(|d| d.ledger.id == id) => {
+            Selection::Ledger(id)
+        }
+        _ => overview
+            .ledgers
+            .iter()
+            .find(|d| d.ledger.id == active_id)
+            .or_else(|| overview.ledgers.first())
+            .map(|d| Selection::Ledger(d.ledger.id))
+            .unwrap_or(Selection::Create),
+    };
+
+    let selected_details = match resolved {
+        Selection::Ledger(id) => overview.ledgers.iter().find(|d| d.ledger.id == id).cloned(),
+        Selection::Create => None,
+    };
+
     let (archived_ledgers, active_ledgers): (Vec<_>, Vec<_>) =
         overview.ledgers.into_iter().partition(|d| d.ledger.archived);
     let active_count = active_ledgers.len();
     let archived_count = archived_ledgers.len();
-    let active_id = active_ledger.active_id();
+
+    let card = match (resolved, selected_details) {
+        (Selection::Create, _) => rsx! {
+            CreateLedgerCard {
+                on_created,
+                on_cancel: on_close,
+            }
+        },
+        (Selection::Ledger(id), Some(details)) => rsx! {
+            LedgerDetailCard {
+                key: "{id}",
+                details,
+                active_count,
+                on_changed,
+                on_lifecycle: move |(tone, msg)| on_page_event.call((tone, msg, true)),
+            }
+        },
+        _ => rsx! {
+            DetailCard { name: "Ledgers",
+                EmptyState {
+                    title: "No ledgers yet",
+                    description: "Create a ledger to start tracking accounts and transactions.",
+                }
+            }
+        },
+    };
 
     rsx! {
-        Page {
+        ListDetail {
+            open: sheet_open,
+            onclose: on_close,
+            card,
+
             Link {
                 to: Route::Customize {},
-                class: "inline-flex w-fit items-center gap-1.5 rounded-sm text-sm font-medium text-t2 transition hover:text-t1",
-                Icon { class: "size-4", icon: LdArrowLeft }
+                class: "inline-flex w-fit items-center gap-1 rounded-sm text-sm font-medium text-t2 transition hover:text-t1",
+                Icon { kind: icon::Kind::Chevron, class: "size-4 rotate-90" }
                 "Back to Customize"
             }
 
             PageHeader {
                 title: "Ledgers",
-                subtitle: "Manage personal and shared ledgers, base currencies, and member access.",
+                subtitle: "Personal and shared ledgers, base currencies, and member access.",
+                hide_subtitle_on_mobile: true,
                 Button {
-                    kind: if show_create() { button::Kind::Secondary } else { button::Kind::Primary },
                     onclick: move |_| {
-                        show_create.toggle();
+                        selection.set(Some(Selection::Create));
+                        sheet_open.set(true);
                         page_status.set(None);
                     },
-                    if show_create() {
-                        "Close"
-                    } else {
-                        Icon { class: "size-4", icon: LdPlus }
-                        "New ledger"
-                    }
+                    Icon { kind: icon::Kind::Add, class: "size-4" }
+                    "New ledger"
                 }
             }
 
             if let Some((tone, message)) = page_status() {
                 Notice { tone, "{message}" }
-            }
-
-            if show_create() {
-                CreateLedgerCard {
-                    on_created,
-                    on_cancel: move |_| show_create.set(false),
-                }
             }
 
             if !overview.pending_invitations.is_empty() {
@@ -116,44 +189,43 @@ pub fn LedgersSettings() -> Element {
             }
 
             if active_ledgers.is_empty() {
-                Card {
-                    EmptyState {
-                        title: "No active ledgers",
-                        description: "Create a ledger or restore an archived one to get started.",
-                    }
+                EmptyState {
+                    title: "No active ledgers",
+                    description: "Create a ledger or restore an archived one to get started.",
                 }
             } else {
-                LedgerList {
-                    ledgers: active_ledgers,
-                    active_id: Some(active_id),
-                    expanded_id: expanded_id(),
-                    active_count,
-                    on_toggle,
-                    on_changed,
-                    on_lifecycle: move |(tone, msg)| on_page_event.call((tone, msg, true)),
+                ListPanel {
+                    for details in active_ledgers {
+                        LedgerRow {
+                            key: "{details.ledger.id}",
+                            is_active: details.ledger.id == active_id,
+                            selected: resolved == Selection::Ledger(details.ledger.id),
+                            details,
+                            on_select: move |id| {
+                                selection.set(Some(Selection::Ledger(id)));
+                                sheet_open.set(true);
+                                page_status.set(None);
+                            },
+                        }
+                    }
                 }
             }
 
             if archived_count > 0 {
-                div { class: "flex flex-col gap-3",
-                    div { class: "flex items-center justify-between gap-3 pt-2",
-                        Heading { "Archived ({archived_count})" }
-                        Button {
-                            kind: button::Kind::Secondary,
-                            size: button::Size::Small,
-                            onclick: move |_| show_archived.toggle(),
-                            if show_archived() { "Hide archived" } else { "Show archived" }
-                        }
-                    }
-                    if show_archived() {
-                        LedgerList {
-                            ledgers: archived_ledgers,
-                            active_id: None,
-                            expanded_id: expanded_id(),
-                            active_count,
-                            on_toggle,
-                            on_changed,
-                            on_lifecycle: move |(tone, msg)| on_page_event.call((tone, msg, true)),
+                ListPanel {
+                    title: "Archived",
+                    total: "{archived_count}",
+                    for details in archived_ledgers {
+                        LedgerRow {
+                            key: "{details.ledger.id}",
+                            is_active: false,
+                            selected: resolved == Selection::Ledger(details.ledger.id),
+                            details,
+                            on_select: move |id| {
+                                selection.set(Some(Selection::Ledger(id)));
+                                sheet_open.set(true);
+                                page_status.set(None);
+                            },
                         }
                     }
                 }
@@ -163,105 +235,206 @@ pub fn LedgersSettings() -> Element {
 }
 
 #[component]
-fn LedgerList(
-    ledgers: Vec<LedgerDetails>,
-    active_id: Option<Uuid>,
-    expanded_id: Option<Uuid>,
-    active_count: usize,
-    on_toggle: EventHandler<Uuid>,
-    on_changed: EventHandler<()>,
-    on_lifecycle: EventHandler<(Tone, String)>,
-) -> Element {
-    rsx! {
-        div { class: "flex flex-col gap-3",
-            for details in ledgers {
-                LedgerCard {
-                    key: "{details.ledger.id}",
-                    is_active: active_id == Some(details.ledger.id),
-                    expanded: expanded_id == Some(details.ledger.id),
-                    details,
-                    active_count,
-                    on_toggle,
-                    on_changed,
-                    on_lifecycle,
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn LedgerCard(
+fn LedgerRow(
     details: LedgerDetails,
     is_active: bool,
-    expanded: bool,
-    active_count: usize,
-    on_toggle: EventHandler<Uuid>,
-    on_changed: EventHandler<()>,
-    on_lifecycle: EventHandler<(Tone, String)>,
+    selected: bool,
+    on_select: EventHandler<Uuid>,
 ) -> Element {
     let ledger = &details.ledger;
-    let ledger_id = ledger.id;
-    let is_shared = ledger.kind == LedgerKind::Shared;
+    let id = ledger.id;
+    let note = format!("{} · {}", ledger.kind.label(), ledger.role.label());
 
     rsx! {
-        section { class: "overflow-hidden rounded-card bg-s1",
-            div { class: "flex items-center justify-between gap-3 px-4 py-4 tablet:px-6",
-                button {
-                    r#type: "button",
-                    class: "flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-sun",
-                    aria_expanded: "{expanded}",
-                    onclick: move |_| on_toggle.call(ledger_id),
-                    span {
-                        class: "grid size-10 shrink-0 place-items-center rounded-lg bg-s2",
-                        class: if is_shared { "text-lilac" } else { "text-t2" },
-                        if is_shared {
-                            Icon { class: "size-5", icon: LdUsers }
-                        } else {
-                            Icon { class: "size-5", icon: LdBookOpen }
-                        }
-                    }
-                    span { class: "flex min-w-0 flex-1 flex-wrap items-center gap-2",
-                        span { class: "truncate font-semibold text-t1", "{ledger.name}" }
-                        Chip { tone: Tone::Neutral, "{ledger.base_currency}" }
-                        Chip {
-                            tone: if is_shared { Tone::Info } else { Tone::Neutral },
-                            "{ledger.kind.label()}"
-                        }
-                        Chip { tone: Tone::Neutral, "{ledger.role.label()}" }
-                        if is_active {
-                            Chip { tone: Tone::Success, "Active" }
-                        }
-                        if ledger.archived {
-                            Chip { tone: Tone::Warning, "Archived" }
-                        }
-                    }
-                    Icon {
-                        class: if expanded {
-                            "size-5 shrink-0 rotate-180 text-t2 transition-transform ease-spring"
-                        } else {
-                            "size-5 shrink-0 text-t3 transition-transform ease-spring"
-                        },
-                        icon: LdChevronDown
-                    }
-                }
+        ListRow {
+            name: ledger.name.clone(),
+            code: ledger.base_currency.clone(),
+            note,
+            icon: ledger_icon(ledger.kind),
+            selected,
+            muted: ledger.archived,
+            onclick: move |_| on_select.call(id),
+            if is_active {
+                Chip { tone: Tone::Success, "Active" }
+            } else if ledger.kind == LedgerKind::Shared {
+                span { class: "text-xs text-t3", "{details.members.len()}" }
+            }
+        }
+    }
+}
 
-                if !ledger.archived {
-                    ButtonLink {
-                        to: Route::Dashboard { ledger_id },
-                        kind: button::Kind::Secondary,
-                        size: button::Size::Small,
-                        "Open"
+#[component]
+fn PendingInvitationsCard(
+    invitations: Vec<LedgerInvitation>,
+    on_responded: EventHandler<(Tone, String)>,
+) -> Element {
+    let busy = use_signal(|| false);
+
+    rsx! {
+        Card { title: "Pending invitations",
+            ul { class: "divide-y divide-line rounded-md border border-line bg-s2",
+                for invite in invitations {
+                    {
+                        let invite_id = invite.id;
+                        let name_accept = invite.ledger_name.clone();
+                        let name_decline = invite.ledger_name.clone();
+                        let date = invite.created_at.format("%Y-%m-%d").to_string();
+                        rsx! {
+                            li {
+                                key: "{invite.id}",
+                                class: "flex flex-wrap items-center justify-between gap-3 px-4 py-3",
+                                div { class: "min-w-0",
+                                    div { class: "flex flex-wrap items-center gap-2",
+                                        span { class: "font-semibold text-t1", "{invite.ledger_name}" }
+                                        Chip { tone: Tone::Neutral, "{invite.ledger_currency}" }
+                                        Chip { tone: Tone::Info, "{invite.role.label()}" }
+                                    }
+                                    p { class: "mt-0.5 text-xs text-t3",
+                                        if let Some(by) = invite.invited_by_username {
+                                            "Invited by {by} on {date}"
+                                        } else {
+                                            "Invited on {date}"
+                                        }
+                                    }
+                                }
+                                div { class: "flex shrink-0 items-center gap-2",
+                                    Button {
+                                        size: button::Size::Small,
+                                        disabled: busy(),
+                                        onclick: move |_| {
+                                            let ledger_name = name_accept.clone();
+                                            run_action(busy, on_responded, async move {
+                                                match respond_ledger_invitation(invite_id, true).await {
+                                                    Ok(Some(_)) => (Tone::Success, format!("Joined ledger \"{ledger_name}\".")),
+                                                    Ok(None) => (Tone::Warning, "That invitation is no longer pending.".into()),
+                                                    Err(err) => (Tone::Error, err.to_string()),
+                                                }
+                                            });
+                                        },
+                                        "Accept"
+                                    }
+                                    Button {
+                                        kind: button::Kind::Neutral,
+                                        size: button::Size::Small,
+                                        disabled: busy(),
+                                        onclick: move |_| {
+                                            let ledger_name = name_decline.clone();
+                                            run_action(busy, on_responded, async move {
+                                                match respond_ledger_invitation(invite_id, false).await {
+                                                    Ok(Some(_)) => (Tone::Info, format!("Declined invitation to \"{ledger_name}\".")),
+                                                    Ok(None) => (Tone::Warning, "That invitation is no longer pending.".into()),
+                                                    Err(err) => (Tone::Error, err.to_string()),
+                                                }
+                                            });
+                                        },
+                                        "Decline"
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
+        }
+    }
+}
 
-            if expanded {
-                LedgerDetailPanel {
-                    details,
-                    active_count,
-                    on_changed,
-                    on_lifecycle,
+#[component]
+fn CreateLedgerCard(
+    on_created: EventHandler<LedgerSummary>,
+    on_cancel: EventHandler<()>,
+) -> Element {
+    let mut name = use_signal(String::new);
+    let mut kind = use_signal(|| LedgerKind::Personal);
+    let currency = use_signal(|| DEFAULT_CURRENCY.to_string());
+    let mut submitting = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+
+    let on_submit = move |event: Event<FormData>| {
+        event.prevent_default();
+        if submitting() {
+            return;
+        }
+        let next_name = name().trim().to_string();
+        if next_name.is_empty() {
+            error.set(Some("Enter a ledger name.".to_string()));
+            return;
+        }
+        let next_kind = kind();
+        let next_currency = currency();
+        error.set(None);
+        submitting.set(true);
+        spawn(async move {
+            match create_ledger(next_name, next_kind, next_currency).await {
+                Ok(created) => on_created.call(created),
+                Err(err) => error.set(Some(err.to_string())),
+            }
+            submitting.set(false);
+        });
+    };
+
+    rsx! {
+        DetailCard {
+            name: "New ledger",
+            label: "Create ledger",
+            if let Some(err) = error() {
+                Notice { tone: Tone::Error, "{err}" }
+            }
+            form { class: "flex flex-col gap-4", onsubmit: on_submit,
+                Field { label: "Name", r#for: "new-ledger-name",
+                    Input {
+                        id: "new-ledger-name",
+                        placeholder: "e.g. Household",
+                        required: true,
+                        disabled: submitting(),
+                        value: name(),
+                        oninput: move |v| name.set(v),
+                    }
+                }
+                Field { label: "Type", r#for: "new-ledger-kind",
+                    Select {
+                        id: "new-ledger-kind",
+                        disabled: submitting(),
+                        onchange: move |v: String| {
+                            if let Ok(parsed) = v.parse::<LedgerKind>() {
+                                kind.set(parsed);
+                            }
+                        },
+                        for option_kind in [LedgerKind::Personal, LedgerKind::Shared] {
+                            option {
+                                value: Into::<&'static str>::into(option_kind),
+                                selected: kind() == option_kind,
+                                "{option_kind.label()}"
+                            }
+                        }
+                    }
+                    span { class: "text-xs text-t3",
+                        if kind() == LedgerKind::Shared {
+                            "Invite other users with Viewer, Editor, or Owner access."
+                        } else {
+                            "Private to your account."
+                        }
+                    }
+                }
+                Field { label: "Base currency", r#for: "new-ledger-currency",
+                    CurrencyInput {
+                        id: "new-ledger-currency",
+                        value: currency,
+                        disabled: submitting(),
+                    }
+                }
+                div { class: "flex flex-wrap items-center gap-2 pt-1",
+                    Button {
+                        r#type: "submit",
+                        disabled: submitting() || name().trim().is_empty(),
+                        if submitting() { "Creating..." } else { "Create ledger" }
+                    }
+                    Button {
+                        kind: button::Kind::Neutral,
+                        disabled: submitting(),
+                        onclick: move |_| on_cancel.call(()),
+                        "Cancel"
+                    }
                 }
             }
         }

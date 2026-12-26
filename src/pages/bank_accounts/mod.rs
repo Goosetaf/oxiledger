@@ -212,12 +212,7 @@ pub(super) fn AssignmentFields(
                             key: "{acc.id}",
                             value: "{acc.id}",
                             selected: internal_account_id == acc.id.to_string(),
-                            {
-                                match acc.code.as_deref() {
-                                    Some(code) => format!("{} - {}", code, acc.name),
-                                    None => acc.name.clone(),
-                                }
-                            }
+                            "{acc.label()}"
                         }
                     }
                 }

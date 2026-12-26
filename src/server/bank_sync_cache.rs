@@ -15,7 +15,7 @@ use crate::{
     bank_sync::provider::{AspspInfo, ProviderBalance},
     models::{
         bank_sync::SyncResult,
-        currency::{decimal_to_minor, minor_unit_for, Currency, Money},
+        currency::{Currency, Money},
     },
     storage::{
         bank_accounts::{SyncCandidate, SyncableBankAccount},
@@ -386,12 +386,13 @@ async fn sync_bank_account_record(
     let mut currency_cache = HashMap::new();
     let balance = match preferred_balance(&balances, &record.currency) {
         Some(amount) => {
-            let minor_unit = resolve_currency(storage, &mut currency_cache, &record.currency)
-                .await?
-                .and_then(|currency| u32::try_from(currency.minor_unit).ok())
-                .unwrap_or_else(|| minor_unit_for(&record.currency));
-            match decimal_to_minor(amount, minor_unit) {
-                Ok(minor) => Some(Money::new(minor, record.currency.clone())),
+            let balance =
+                match resolve_currency(storage, &mut currency_cache, &record.currency).await? {
+                    Some(currency) => currency.money(amount),
+                    None => Money::from_decimal(amount, &record.currency),
+                };
+            match balance {
+                Ok(money) => Some(money),
                 Err(err) => {
                     eprintln!(
                         "[bank-sync] Clearing cached balance for account {}: out-of-range balance ({err})",
@@ -424,16 +425,8 @@ async fn sync_bank_account_record(
             rejected_count += 1;
             continue;
         };
-        let Ok(minor_unit) = u32::try_from(currency.minor_unit) else {
-            eprintln!(
-                "[bank-sync] Skipping transaction {} for account {}: invalid minor unit {} for '{}'",
-                txn.external_id, record.id, currency.minor_unit, currency.code
-            );
-            rejected_count += 1;
-            continue;
-        };
-        let amount = match decimal_to_minor(txn.amount, minor_unit) {
-            Ok(minor) => Money::new(minor, currency.code),
+        let amount = match currency.money(txn.amount) {
+            Ok(money) => money,
             Err(err) => {
                 eprintln!(
                     "[bank-sync] Skipping transaction {} for account {}: {err}",
@@ -447,17 +440,10 @@ async fn sync_bank_account_record(
         let original = match (txn.original_amount, txn.original_currency) {
             (Some(orig_amt), Some(orig_curr)) => {
                 match resolve_currency(storage, &mut currency_cache, &orig_curr).await? {
-                    Some(orig_currency) if orig_currency.code != amount.currency => {
-                        match u32::try_from(orig_currency.minor_unit)
-                            .ok()
-                            .and_then(|unit| decimal_to_minor(orig_amt, unit).ok())
-                        {
-                            Some(minor) if minor != 0 => {
-                                Some(Money::new(minor, orig_currency.code))
-                            }
-                            _ => None,
-                        }
-                    }
+                    Some(orig_currency) if orig_currency.code != amount.currency => orig_currency
+                        .money(orig_amt)
+                        .ok()
+                        .filter(|money| money.amount != 0),
                     _ => None,
                 }
             }

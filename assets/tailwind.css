@@ -1,6 +1,16 @@
 @import "tailwindcss" source(none);
 @source "../src";
 
+@custom-variant sheet-open (&:where(html:has([data-sheet="open"]) *));
+@custom-variant card-shown {
+  @media (width >= 80rem) {
+    @slot;
+  }
+  &:where(html:has([data-sheet="open"]) *) {
+    @slot;
+  }
+}
+
 @font-face {
   font-family: Lexend;
   font-weight: 100 900;
@@ -26,6 +36,7 @@
   --breakpoint-wide: 68.75rem;
   --breakpoint-narrow: 22.5rem;
   --text-tab: 0.625rem;
+  --text-figure: 3.25rem;
   --container-editor: 55rem;
   --container-compact: 22.5rem;
   --container-rail: 8rem;
@@ -40,9 +51,11 @@
   --spacing-safe-content: calc(8rem + env(safe-area-inset-bottom));
   --shadow-button: 0 4px 0 #120B1A;
   --shadow-pressed: 0 1px 0 #120B1A;
+  --inset-shadow-pressed: inset 0 3px 0 rgb(10 5 18 / 50%);
   --color-danger: #FF9DB3;
   --color-danger-edge: #CF5F7B;
   --color-line-hover: #54426A;
+  --color-selected: #3A2B55;
   --background-image-prism: conic-gradient(from 248deg,
     rgb(255 255 255 / 55%), #FF6F8E 3%, #FFB36B 6%, #F2EC74 9%, #74EDA4 12%,
     #63CBFF 15%, #9A8CFF 18%, rgb(255 255 255 / 55%) 22%, rgb(255 255 255 / 20%) 36%,
@@ -120,6 +133,10 @@
   @media (width < theme(--breakpoint-phone)) {
     html {
       scroll-padding-block: calc(4.5rem + env(safe-area-inset-top)) calc(7rem + env(safe-area-inset-bottom));
+    }
+
+    html:has([data-sheet="open"]) {
+      overflow: hidden;
     }
   }
 

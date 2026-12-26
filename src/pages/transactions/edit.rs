@@ -66,7 +66,7 @@ async fn update_transaction(
 
         let (storage, access) = require_writable_ledger(ledger_id, LedgerRole::Editor).await?;
 
-        let draft = transaction_draft(&storage, req, access, Some(id)).await?;
+        let draft = transaction_draft(&storage, req, &access, Some(id)).await?;
 
         let updated = storage
             .transactions

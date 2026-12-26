@@ -5,7 +5,7 @@ use crate::components::ui::{
 use crate::layouts::signed_in::use_active_ledger;
 use crate::models::{
     currency::{Money, DEFAULT_CURRENCY},
-    transaction::AccountBalance,
+    transaction::{net_position, AccountBalance},
 };
 use dioxus::prelude::*;
 use uuid::Uuid;
@@ -39,19 +39,15 @@ pub fn Dashboard(ledger_id: Uuid) -> Element {
         .iter()
         .filter(|balance| balance.balance.amount >= 0)
         .count();
-    let fallback_currency = active_ledger
-        .for_id(ledger_id)
-        .map(|l| l.base_currency)
-        .unwrap_or_else(|| DEFAULT_CURRENCY.to_string());
-    let display_currency = balances
-        .first()
-        .map(|balance| balance.balance.currency.as_str())
-        .unwrap_or(fallback_currency.as_str());
-    let total_balance = balances
-        .iter()
-        .try_fold(Money::zero(display_currency), |acc, balance| {
-            acc.checked_add(&balance.balance)
-        });
+    let total_balance = if balances.is_empty() {
+        let currency = active_ledger
+            .for_id(ledger_id)
+            .map(|l| l.base_currency)
+            .unwrap_or_else(|| DEFAULT_CURRENCY.to_string());
+        Some(Money::zero(currency))
+    } else {
+        net_position(&balances)
+    };
     let formatted_total = total_balance
         .as_ref()
         .map(ToString::to_string)

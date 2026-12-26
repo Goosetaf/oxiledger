@@ -4,22 +4,27 @@ use crate::{
         ui::{ButtonLink, Notice, Page},
     },
     layouts::signed_in::use_active_ledger,
-    models::bank_sync::BankTransactionPrefill,
-    models::currency::{minor_unit_for, Money},
-    models::transaction::{CreateTransactionRequest, JournalEntryInput},
+    models::{
+        bank_sync::BankTransactionPrefill,
+        currency::DEFAULT_CURRENCY,
+        transaction::{CreateTransactionRequest, JournalEntryInput},
+    },
     pages::transactions::list_accounts_for_txn,
 };
 use dioxus::prelude::*;
 use uuid::Uuid;
 
 #[cfg(feature = "server")]
-use crate::storage::{transactions::TransactionDraft, Storage, StorageError};
+use crate::{
+    models::currency::Money,
+    storage::{transactions::TransactionDraft, Storage, StorageError},
+};
 
 #[cfg(feature = "server")]
 pub(crate) async fn transaction_draft(
     storage: &Storage,
     req: CreateTransactionRequest,
-    access: crate::server::auth::LedgerAccess,
+    access: &crate::server::auth::LedgerAccess,
     current_transaction_id: Option<Uuid>,
 ) -> Result<TransactionDraft, ServerFnError> {
     use crate::storage::currencies::validate_currency_code;
@@ -36,12 +41,7 @@ pub(crate) async fn transaction_draft(
         ));
     }
 
-    let ledger_currency = storage
-        .ledgers
-        .find_summary(access.user_id(), access.ledger_id())
-        .await?
-        .ok_or_else(|| ServerFnError::new("Ledger not found"))?
-        .base_currency;
+    let ledger_currency = access.base_currency();
     for entry in &req.entries {
         if entry.amount.currency != ledger_currency {
             return Err(ServerFnError::new(format!(
@@ -55,7 +55,7 @@ pub(crate) async fn transaction_draft(
         storage,
         &req,
         access.ledger_id(),
-        &ledger_currency,
+        ledger_currency,
         current_transaction_id,
     )
     .await?;
@@ -224,18 +224,17 @@ pub(crate) fn entry_rows_to_inputs(
     rows: &[EntryRow],
     currency: &str,
 ) -> Result<Vec<JournalEntryInput>, String> {
-    let minor_unit = minor_unit_for(currency);
     let mut inputs = Vec::new();
     for row in rows {
-        if row.has_conflicting_amounts(minor_unit) {
+        if row.has_conflicting_amounts(currency) {
             return Err("An entry line cannot have both a debit and a credit amount".to_string());
         }
-        if row.has_invalid_amount(minor_unit) {
+        if row.has_invalid_amount(currency) {
             return Err("One or more entry lines have an invalid amount".to_string());
         }
 
         let account_id = Uuid::parse_str(&row.account_id_str).ok();
-        let entry = row.journal_entry(minor_unit);
+        let entry = row.journal_entry(currency);
         let original = row.original_purchase(currency)?;
 
         match (account_id, entry) {
@@ -243,7 +242,7 @@ pub(crate) fn entry_rows_to_inputs(
                 inputs.push(JournalEntryInput {
                     account_id,
                     entry_type,
-                    amount: Money::new(amount, currency),
+                    amount,
                     original,
                     memo: if row.memo.trim().is_empty() {
                         None
@@ -279,27 +278,6 @@ pub(super) fn pending_bank_transactions_for_date(
     async move { list_pending_bank_transaction_prefills(ledger_id, date_text).await }
 }
 
-#[get("/api/ledgers/:ledger_id/transactions/currency")]
-pub async fn get_ledger_currency(ledger_id: Uuid) -> Result<String, ServerFnError> {
-    #[cfg(feature = "server")]
-    {
-        use crate::models::ledger::LedgerRole;
-        use crate::server::auth::require_ledger_role;
-
-        let (storage, access) = require_ledger_role(ledger_id, LedgerRole::Viewer).await?;
-
-        return Ok(storage
-            .ledgers
-            .find_summary(access.user_id(), access.ledger_id())
-            .await?
-            .ok_or_else(|| ServerFnError::new("Ledger not found"))?
-            .base_currency);
-    }
-
-    #[allow(unreachable_code)]
-    Err(ServerFnError::new("Server only"))
-}
-
 #[post("/api/ledgers/:ledger_id/transactions")]
 pub async fn create_transaction(
     ledger_id: Uuid,
@@ -312,7 +290,7 @@ pub async fn create_transaction(
 
         let (storage, access) = require_writable_ledger(ledger_id, LedgerRole::Editor).await?;
 
-        let draft = transaction_draft(&storage, req, access, None).await?;
+        let draft = transaction_draft(&storage, req, &access, None).await?;
 
         return storage
             .transactions
@@ -400,13 +378,15 @@ pub async fn suggest_transfer_matches(
 #[component]
 pub fn NewTransaction(ledger_id: Uuid) -> Element {
     let nav = use_navigator();
-    let can_write = use_active_ledger().can_write(ledger_id);
+    let active_ledger = use_active_ledger();
+    let can_write = active_ledger.can_write(ledger_id);
     let accounts = use_loader(use_reactive!(|ledger_id| list_accounts_for_txn(ledger_id)))?
         .read()
         .clone();
-    let ledger_currency = use_loader(use_reactive!(|ledger_id| get_ledger_currency(ledger_id)))?
-        .read()
-        .clone();
+    let ledger_currency = active_ledger
+        .for_id(ledger_id)
+        .map(|l| l.base_currency)
+        .unwrap_or_else(|| DEFAULT_CURRENCY.to_string());
 
     let txn_date = use_signal(|| chrono::Local::now().format("%Y-%m-%d").to_string());
     let txn_desc = use_signal(String::new);
@@ -513,14 +493,14 @@ mod tests {
             EntryRow::new(),
         ];
 
-        assert!(!balanced.iter().any(|r| r.is_incomplete(2)));
+        assert!(!balanced.iter().any(|r| r.is_incomplete("EUR")));
         let parsed = entry_rows_to_inputs(&balanced, "EUR").unwrap();
         assert_eq!(parsed.len(), 2);
 
         let mut orphan_receipt = EntryRow::new();
         orphan_receipt.original_amount_str = "10".to_string();
         orphan_receipt.original_currency = "USD".to_string();
-        assert!(orphan_receipt.is_incomplete(2));
+        assert!(orphan_receipt.is_incomplete("EUR"));
 
         let with_orphan_receipt = vec![
             complete_row(food, "10.00", ""),
@@ -531,7 +511,7 @@ mod tests {
 
         let mut missing_account = EntryRow::new();
         missing_account.debit_amount_str = "5.00".to_string();
-        assert!(missing_account.is_incomplete(2));
+        assert!(missing_account.is_incomplete("EUR"));
 
         let with_missing_account = vec![
             complete_row(food, "10.00", ""),

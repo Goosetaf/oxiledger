@@ -25,11 +25,11 @@ pub trait LedgerRepository: Send + Sync {
         ledger_id: Uuid,
     ) -> StorageResult<Option<LedgerSummary>>;
 
-    async fn find_details(
+    async fn list_details_for_user(
         &self,
         user_id: Uuid,
-        ledger_id: Uuid,
-    ) -> StorageResult<Option<LedgerDetails>>;
+        include_archived: bool,
+    ) -> StorageResult<Vec<LedgerDetails>>;
 
     async fn create(&self, user_id: Uuid, draft: NewLedger) -> StorageResult<LedgerSummary>;
 

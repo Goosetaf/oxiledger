@@ -1,7 +1,7 @@
 use super::not_found::NotFound;
 use crate::pages::auth::login_redirect::LoginRedirect;
 use crate::{
-    components::ui::{button, ButtonLink, Notice, Page, PageTitle, Tone},
+    components::ui::{button, ButtonLink, PageTitle},
     layouts::status::StatusLayout,
     Route,
 };
@@ -117,21 +117,13 @@ pub fn AppErrorPage(errors: ErrorContext) -> Element {
 
     if status == StatusCode::INTERNAL_SERVER_ERROR {
         return rsx! {
-            Page {
-                Notice { tone: Tone::Error,
-                    div {
-                        div { class: "mb-1 text-3xl font-extrabold", "500" }
-                        div { class: "mb-2 font-semibold", "Something went wrong" }
-                        div { class: "mb-4 text-sm opacity-70",
-                            "An unexpected error occurred. Please try again or return to the dashboard."
-                        }
-                        Link {
-                            to: Route::Home {},
-                            class: "text-sm underline",
-                            "Go back to the dashboard"
-                        }
-                    }
+            StatusLayout {
+                div { class: "font-figures text-6xl sm:text-8xl font-bold text-sun tracking-tighter", "500" }
+                PageTitle { "{title}" }
+                p { class: "text-t2",
+                    "An unexpected error occurred. Please try again or return to the dashboard."
                 }
+                ButtonLink { to: Route::Home {}, "Go back to the dashboard" }
             }
         };
     }
@@ -147,7 +139,7 @@ pub fn AppErrorPage(errors: ErrorContext) -> Element {
             }
             div { class: "flex flex-wrap justify-center gap-3",
                 ButtonLink { to: Route::Home {}, "Back to dashboard" }
-                ButtonLink { to: Route::Login {}, kind: button::Kind::Secondary, "Sign in" }
+                ButtonLink { to: Route::Login {}, kind: button::Kind::Neutral, "Sign in" }
             }
         }
     }

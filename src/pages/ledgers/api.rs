@@ -24,28 +24,10 @@ pub async fn get_ledgers_overview() -> Result<LedgersOverview, ServerFnError> {
     #[cfg(feature = "server")]
     {
         let (storage, user_id) = auth_context().await?;
-        let summaries = storage.ledgers.list_for_user(user_id, true).await?;
-        let mut ledgers = Vec::with_capacity(summaries.len());
-        for summary in summaries {
-            let details = if summary.kind == LedgerKind::Shared {
-                storage
-                    .ledgers
-                    .find_details(user_id, summary.id)
-                    .await?
-                    .unwrap_or(LedgerDetails {
-                        ledger: summary,
-                        members: Vec::new(),
-                        pending_invitations: Vec::new(),
-                    })
-            } else {
-                LedgerDetails {
-                    ledger: summary,
-                    members: Vec::new(),
-                    pending_invitations: Vec::new(),
-                }
-            };
-            ledgers.push(details);
-        }
+        let ledgers = storage
+            .ledgers
+            .list_details_for_user(user_id, true)
+            .await?;
         let pending_invitations = storage
             .ledgers
             .list_pending_invitations_for_user(user_id)
@@ -87,14 +69,33 @@ pub async fn create_ledger(
     Err(ServerFnError::new("Server only"))
 }
 
-#[post("/api/ledgers/:ledger_id/rename")]
-pub async fn rename_ledger(ledger_id: Uuid, name: String) -> Result<(), ServerFnError> {
+#[post("/api/ledgers/:ledger_id/update")]
+pub async fn update_ledger(
+    ledger_id: Uuid,
+    name: String,
+    base_currency: Option<String>,
+) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
     {
         let (storage, access) = require_writable_ledger(ledger_id, LedgerRole::Owner).await?;
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(ServerFnError::new("Ledger name cannot be empty"));
+        }
+        if let Some(currency) = base_currency {
+            let normalized = crate::models::currency::normalize_currency_code(&currency)
+                .ok_or_else(|| ServerFnError::new("Currency must be a 3-letter ISO code"))?;
+            if normalized != access.base_currency() {
+                storage
+                    .ledgers
+                    .set_base_currency(access.ledger_id(), &normalized)
+                    .await
+                    .map_err(server_err)?;
+            }
+        }
         if !storage
             .ledgers
-            .rename(access.ledger_id(), &name)
+            .rename(access.ledger_id(), trimmed)
             .await
             .map_err(server_err)?
         {
@@ -103,28 +104,6 @@ pub async fn rename_ledger(ledger_id: Uuid, name: String) -> Result<(), ServerFn
     }
 
     Ok(())
-}
-
-#[post("/api/ledgers/:ledger_id/currency")]
-pub async fn update_ledger_currency(
-    ledger_id: Uuid,
-    currency: String,
-) -> Result<String, ServerFnError> {
-    #[cfg(feature = "server")]
-    {
-        let (storage, access) = require_writable_ledger(ledger_id, LedgerRole::Owner).await?;
-        let normalized = crate::models::currency::normalize_currency_code(&currency)
-            .ok_or_else(|| ServerFnError::new("Currency must be a 3-letter ISO code"))?;
-        storage
-            .ledgers
-            .set_base_currency(access.ledger_id(), &normalized)
-            .await
-            .map_err(server_err)?;
-        return Ok(normalized);
-    }
-
-    #[allow(unreachable_code)]
-    Err(ServerFnError::new("Server only"))
 }
 
 #[post("/api/ledgers/:ledger_id/archived")]

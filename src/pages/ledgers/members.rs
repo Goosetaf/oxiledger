@@ -1,9 +1,14 @@
-use super::api::{
-    invite_ledger_member, remove_ledger_member, revoke_ledger_invitation,
-    update_ledger_member_role,
+use super::{
+    api::{
+        invite_ledger_member, remove_ledger_member, revoke_ledger_invitation,
+        update_ledger_member_role,
+    },
+    run_action,
 };
 use crate::{
-    components::ui::{button, Button, Chip, Field, Input, Select, Tone},
+    components::ui::{
+        icon, Button, Chip, DetailSection, Field, Icon, IconButton, Input, Select, Tone,
+    },
     models::ledger::{LedgerInvitation, LedgerMember, LedgerRole},
 };
 use dioxus::prelude::*;
@@ -18,7 +23,7 @@ pub(super) fn MembersSection(
     sole_owner: bool,
     members: Vec<LedgerMember>,
     pending_invitations: Vec<LedgerInvitation>,
-    mut busy: Signal<bool>,
+    busy: Signal<bool>,
     on_event: EventHandler<(Tone, String)>,
 ) -> Element {
     let mut invite_identifier = use_signal(String::new);
@@ -35,23 +40,19 @@ pub(super) fn MembersSection(
             return;
         }
         let role = invite_role();
-        busy.set(true);
-        spawn(async move {
-            let outcome = match invite_ledger_member(ledger_id, identifier, role).await {
+        run_action(busy, on_event, async move {
+            match invite_ledger_member(ledger_id, identifier, role).await {
                 Ok(_) => {
                     invite_identifier.set(String::new());
                     (Tone::Success, "Invitation sent.".into())
                 }
                 Err(err) => (Tone::Error, err.to_string()),
-            };
-            busy.set(false);
-            on_event.call(outcome);
+            }
         });
     };
 
     rsx! {
-        div { class: "flex flex-col gap-3 border-t border-line pt-4",
-            h3 { class: "text-sm font-semibold text-t2", "Members ({members.len()})" }
+        DetailSection { title: "Members", aside: "{members.len()}",
             ul { class: "divide-y divide-line rounded-md border border-line bg-s2",
                 for member in members {
                     MemberRow {
@@ -66,31 +67,53 @@ pub(super) fn MembersSection(
                     }
                 }
             }
+        }
 
-            if is_owner && !pending_invitations.is_empty() {
-                h4 { class: "pt-1 text-sm font-semibold text-t2",
-                    "Pending invitations ({pending_invitations.len()})"
-                }
+        if is_owner && !pending_invitations.is_empty() {
+            DetailSection { title: "Pending invitations", aside: "{pending_invitations.len()}",
                 ul { class: "divide-y divide-line rounded-md border border-line bg-s2",
                     for invite in pending_invitations {
-                        OutgoingInviteRow {
-                            key: "{invite.id}",
-                            ledger_id,
-                            invite,
-                            writable_owner,
-                            busy,
-                            on_revoked: on_event,
+                        {
+                            let invite_id = invite.id;
+                            let date = invite.created_at.format("%Y-%m-%d").to_string();
+                            rsx! {
+                                li {
+                                    key: "{invite.id}",
+                                    class: "flex items-center justify-between gap-2 px-3.5 py-2.5",
+                                    div { class: "min-w-0",
+                                        div { class: "flex flex-wrap items-center gap-2",
+                                            span { class: "font-medium text-t1", "{invite.invited_username}" }
+                                            Chip { tone: Tone::Info, "{invite.role.label()}" }
+                                        }
+                                        span { class: "text-xs text-t3", "Sent {date}" }
+                                    }
+                                    if writable_owner {
+                                        IconButton {
+                                            label: "Revoke invitation",
+                                            disabled: busy(),
+                                            onclick: move |_| {
+                                                run_action(busy, on_event, async move {
+                                                    match revoke_ledger_invitation(ledger_id, invite_id).await {
+                                                        Ok(()) => (Tone::Info, "Invitation revoked.".into()),
+                                                        Err(err) => (Tone::Error, err.to_string()),
+                                                    }
+                                                });
+                                            },
+                                            Icon { kind: icon::Kind::Close, class: "size-4.5" }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
+        }
 
-            if writable_owner {
-                form {
-                    class: "flex flex-col gap-3 rounded-md border border-line bg-s2 p-3.5",
-                    onsubmit: on_invite,
-                    h4 { class: "text-sm font-semibold text-t2", "Invite member" }
-                    div { class: "grid gap-3 tablet:grid-cols-[1fr_11rem_auto] tablet:items-end",
+        if writable_owner {
+            DetailSection { title: "Invite member",
+                form { class: "flex flex-col gap-3", onsubmit: on_invite,
+                    div { class: "grid gap-3 @sm:grid-cols-[1fr_9.5rem]",
                         Field { label: "Username or email", r#for: format!("invite-id-{ledger_id}"),
                             Input {
                                 id: format!("invite-id-{ledger_id}"),
@@ -112,54 +135,13 @@ pub(super) fn MembersSection(
                                 RoleOptions { selected: invite_role() }
                             }
                         }
-                        Button {
-                            r#type: "submit",
-                            disabled: busy() || invite_identifier().trim().is_empty(),
-                            "Send invite"
-                        }
                     }
-                }
-            }
-        }
-    }
-}
-
-#[component]
-fn OutgoingInviteRow(
-    ledger_id: Uuid,
-    invite: LedgerInvitation,
-    writable_owner: bool,
-    mut busy: Signal<bool>,
-    on_revoked: EventHandler<(Tone, String)>,
-) -> Element {
-    let date = invite.created_at.format("%Y-%m-%d").to_string();
-
-    rsx! {
-        li { class: "flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5",
-            div { class: "min-w-0",
-                div { class: "flex flex-wrap items-center gap-2",
-                    span { class: "font-medium text-t1", "{invite.invited_username}" }
-                    Chip { tone: Tone::Info, "{invite.role.label()}" }
-                }
-                span { class: "text-xs text-t3", "Sent {date}" }
-            }
-            if writable_owner {
-                Button {
-                    kind: button::Kind::Secondary,
-                    size: button::Size::Small,
-                    disabled: busy(),
-                    onclick: move |_| {
-                        busy.set(true);
-                        spawn(async move {
-                            let outcome = match revoke_ledger_invitation(ledger_id, invite.id).await {
-                                Ok(()) => (Tone::Info, "Invitation revoked.".into()),
-                                Err(err) => (Tone::Error, err.to_string()),
-                            };
-                            busy.set(false);
-                            on_revoked.call(outcome);
-                        });
-                    },
-                    "Revoke"
+                    Button {
+                        class: "self-start",
+                        r#type: "submit",
+                        disabled: busy() || invite_identifier().trim().is_empty(),
+                        "Send invite"
+                    }
                 }
             }
         }
@@ -186,7 +168,7 @@ fn MemberRow(
     current_user_id: Uuid,
     writable_owner: bool,
     sole_owner: bool,
-    mut busy: Signal<bool>,
+    busy: Signal<bool>,
     on_updated: EventHandler<(Tone, String)>,
 ) -> Element {
     let target_user_id = member.user_id;
@@ -195,7 +177,7 @@ fn MemberRow(
     let can_change_role = writable_owner && !(is_self && sole_owner);
 
     rsx! {
-        li { class: "flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5",
+        li { class: "flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5",
             div { class: "min-w-0",
                 div { class: "flex flex-wrap items-center gap-2",
                     span { class: "font-medium text-t1", "{member.username}" }
@@ -206,10 +188,10 @@ fn MemberRow(
                 p { class: "truncate text-xs text-t3", "{member.email} · Joined {joined}" }
             }
 
-            div { class: "flex shrink-0 items-center gap-2",
+            div { class: "flex shrink-0 items-center gap-1.5",
                 if can_change_role {
                     Select {
-                        class: "min-h-10 w-30 py-1 text-sm",
+                        class: "min-h-10 w-28 py-1 text-sm",
                         aria_label: "Role for {member.username}",
                         disabled: busy(),
                         onchange: move |v: String| {
@@ -219,20 +201,11 @@ fn MemberRow(
                             if next_role == member.role {
                                 return;
                             }
-                            busy.set(true);
-                            spawn(async move {
-                                let outcome = match update_ledger_member_role(
-                                    ledger_id,
-                                    target_user_id,
-                                    next_role,
-                                )
-                                .await
-                                {
+                            run_action(busy, on_updated, async move {
+                                match update_ledger_member_role(ledger_id, target_user_id, next_role).await {
                                     Ok(()) => (Tone::Success, "Member role updated.".into()),
                                     Err(err) => (Tone::Error, err.to_string()),
-                                };
-                                busy.set(false);
-                                on_updated.call(outcome);
+                                }
                             });
                         },
                         RoleOptions { selected: member.role }
@@ -242,23 +215,19 @@ fn MemberRow(
                 }
 
                 if writable_owner && !is_self {
-                    Button {
-                        kind: button::Kind::Danger,
-                        size: button::Size::Small,
+                    IconButton {
+                        label: "Remove member",
+                        class: "hover:text-neg",
                         disabled: busy(),
                         onclick: move |_| {
-                            busy.set(true);
-                            spawn(async move {
-                                let outcome =
-                                    match remove_ledger_member(ledger_id, target_user_id).await {
-                                        Ok(()) => (Tone::Success, "Member removed.".into()),
-                                        Err(err) => (Tone::Error, err.to_string()),
-                                    };
-                                busy.set(false);
-                                on_updated.call(outcome);
+                            run_action(busy, on_updated, async move {
+                                match remove_ledger_member(ledger_id, target_user_id).await {
+                                    Ok(()) => (Tone::Success, "Member removed.".into()),
+                                    Err(err) => (Tone::Error, err.to_string()),
+                                }
                             });
                         },
-                        "Remove"
+                        Icon { kind: icon::Kind::Delete, class: "size-4.5" }
                     }
                 }
             }

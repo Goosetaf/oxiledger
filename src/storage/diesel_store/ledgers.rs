@@ -217,7 +217,7 @@ pub fn count_pending_invitations(conn: &mut DbConnection, user_id: Uuid) -> Quer
 
 fn load_invitations(
     conn: &mut DbConnection,
-    ledger_id: Option<Uuid>,
+    ledger_ids: Option<&[Id]>,
     invited_user_id: Option<Uuid>,
 ) -> QueryResult<Vec<LedgerInvitation>> {
     type Row = (Id, Id, String, String, Id, Option<Id>, LedgerRole, InvitationStatus, Timestamp);
@@ -239,8 +239,11 @@ fn load_invitations(
         .order(li::created_at.desc())
         .into_boxed();
 
-    if let Some(ledger_id) = ledger_id {
-        query = query.filter(li::ledger_id.eq(Id(ledger_id)));
+    if let Some(ledger_ids) = ledger_ids {
+        if ledger_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        query = query.filter(li::ledger_id.eq_any(ledger_ids));
     }
     if let Some(invited_user_id) = invited_user_id {
         query = query.filter(li::invited_user_id.eq(Id(invited_user_id)));
@@ -381,41 +384,68 @@ impl LedgerRepository for LedgerStore {
             .await
     }
 
-    async fn find_details(
+    async fn list_details_for_user(
         &self,
         user_id: Uuid,
-        ledger_id: Uuid,
-    ) -> StorageResult<Option<LedgerDetails>> {
-        let Some(ledger) = self.find_summary(user_id, ledger_id).await? else {
-            return Ok(None);
-        };
+        include_archived: bool,
+    ) -> StorageResult<Vec<LedgerDetails>> {
         self.db
             .run(move |conn| {
-                let members = lm::table
-                    .inner_join(users::table)
-                    .filter(lm::ledger_id.eq(Id(ledger_id)).and(lm::left_at.is_null()))
-                    .select((users::id, users::username, users::email, lm::role, lm::joined_at))
-                    .order((lm::joined_at.asc(), users::username.asc()))
-                    .load::<(Id, String, String, LedgerRole, Timestamp)>(conn)?
-                    .into_iter()
-                    .map(|(user_id, username, email, role, joined_at)| LedgerMember {
-                        user_id: user_id.0,
-                        username,
-                        email,
-                        role,
-                        joined_at: joined_at.0,
-                    })
+                let summaries = load_user_ledgers(conn, user_id, None, include_archived)?;
+                let shared_ids: Vec<Id> = summaries
+                    .iter()
+                    .filter(|l| l.kind == LedgerKind::Shared)
+                    .map(|l| Id(l.id))
                     .collect();
-                let pending_invitations = if ledger.role.is_owner() {
-                    load_invitations(conn, Some(ledger_id), None)?
-                } else {
-                    Vec::new()
-                };
-                Ok(Some(LedgerDetails {
-                    ledger,
-                    members,
-                    pending_invitations,
-                }))
+                let mut members_by_ledger: HashMap<Uuid, Vec<LedgerMember>> = HashMap::new();
+                if !shared_ids.is_empty() {
+                    type MemberRow = (Id, Id, String, String, LedgerRole, Timestamp);
+                    let rows = lm::table
+                        .inner_join(users::table)
+                        .filter(lm::ledger_id.eq_any(&shared_ids).and(lm::left_at.is_null()))
+                        .select((
+                            lm::ledger_id,
+                            users::id,
+                            users::username,
+                            users::email,
+                            lm::role,
+                            lm::joined_at,
+                        ))
+                        .order((lm::joined_at.asc(), users::username.asc()))
+                        .load::<MemberRow>(conn)?;
+                    for (lid, uid, username, email, role, joined_at) in rows {
+                        members_by_ledger.entry(lid.0).or_default().push(LedgerMember {
+                            user_id: uid.0,
+                            username,
+                            email,
+                            role,
+                            joined_at: joined_at.0,
+                        });
+                    }
+                }
+                let owner_shared_ids: Vec<Id> = summaries
+                    .iter()
+                    .filter(|l| l.kind == LedgerKind::Shared && l.role.is_owner())
+                    .map(|l| Id(l.id))
+                    .collect();
+                let mut invites_by_ledger: HashMap<Uuid, Vec<LedgerInvitation>> = HashMap::new();
+                for invite in load_invitations(conn, Some(&owner_shared_ids), None)? {
+                    invites_by_ledger
+                        .entry(invite.ledger_id)
+                        .or_default()
+                        .push(invite);
+                }
+                Ok(summaries
+                    .into_iter()
+                    .map(|ledger| {
+                        let id = ledger.id;
+                        LedgerDetails {
+                            ledger,
+                            members: members_by_ledger.remove(&id).unwrap_or_default(),
+                            pending_invitations: invites_by_ledger.remove(&id).unwrap_or_default(),
+                        }
+                    })
+                    .collect())
             })
             .await
     }

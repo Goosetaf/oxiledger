@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::currency::Money;
+use super::{
+    account::AccountType,
+    currency::{Money, DEFAULT_CURRENCY},
+};
 
 #[derive(
     Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, strum::Display, strum::EnumString, strum::IntoStaticStr,
@@ -35,6 +38,17 @@ pub struct Transaction {
     pub reference: Option<String>,
     pub currency: String,
     pub entries: Vec<JournalEntry>,
+}
+
+impl Transaction {
+    pub fn total(&self) -> Option<Money> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.entry_type == EntryType::Debit)
+            .try_fold(Money::zero(&self.currency), |total, entry| {
+                total.checked_add(&entry.amount)
+            })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -84,5 +98,62 @@ pub struct AccountBalance {
     pub account_id: Uuid,
     pub account_name: String,
     pub account_code: Option<String>,
+    pub account_type: AccountType,
     pub balance: Money,
+}
+
+pub fn net_position(balances: &[AccountBalance]) -> Option<Money> {
+    let currency = balances
+        .first()
+        .map_or(DEFAULT_CURRENCY, |account| &account.balance.currency);
+
+    balances
+        .iter()
+        .filter(|account| {
+            matches!(
+                account.account_type,
+                AccountType::Asset | AccountType::Liability
+            )
+        })
+        .try_fold(Money::zero(currency), |total, account| {
+            total.checked_add(&account.balance)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn balance(account_type: AccountType, amount: i64) -> AccountBalance {
+        AccountBalance {
+            account_id: Uuid::nil(),
+            account_name: account_type.to_string(),
+            account_code: None,
+            account_type,
+            balance: Money::new(amount, "SEK"),
+        }
+    }
+
+    #[test]
+    fn net_position_is_assets_minus_liabilities() {
+        let balances = [
+            balance(AccountType::Asset, 10_000),
+            balance(AccountType::Liability, -6_000),
+            balance(AccountType::Equity, -3_500),
+            balance(AccountType::Revenue, -1_000),
+            balance(AccountType::Expense, 500),
+        ];
+
+        assert_eq!(net_position(&balances), Some(Money::new(4_000, "SEK")));
+    }
+
+    #[test]
+    fn net_position_is_none_on_overflow() {
+        let balances = [
+            balance(AccountType::Asset, i64::MAX),
+            balance(AccountType::Asset, 1),
+        ];
+
+        assert_eq!(net_position(&balances), None);
+    }
 }

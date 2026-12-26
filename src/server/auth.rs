@@ -12,38 +12,49 @@ use crate::storage::{Storage, StorageResult};
 pub const SESSION_COOKIE: &str = "session_token";
 const SESSION_DURATION_DAYS: i64 = 30;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LedgerAccess {
     user_id: Uuid,
     ledger_id: Uuid,
     role: LedgerRole,
     archived: bool,
+    base_currency: String,
 }
 
 impl LedgerAccess {
-    pub fn user_id(self) -> Uuid {
+    pub fn user_id(&self) -> Uuid {
         self.user_id
     }
 
-    pub fn ledger_id(self) -> Uuid {
+    pub fn ledger_id(&self) -> Uuid {
         self.ledger_id
     }
 
-    pub fn role(self) -> LedgerRole {
+    pub fn role(&self) -> LedgerRole {
         self.role
     }
 
-    pub fn is_archived(self) -> bool {
+    pub fn is_archived(&self) -> bool {
         self.archived
     }
 
+    pub fn base_currency(&self) -> &str {
+        &self.base_currency
+    }
+
     #[cfg(test)]
-    pub fn test_access(user_id: Uuid, ledger_id: Uuid, role: LedgerRole) -> Self {
+    pub fn test_access(
+        user_id: Uuid,
+        ledger_id: Uuid,
+        role: LedgerRole,
+        base_currency: impl Into<String>,
+    ) -> Self {
         Self {
             user_id,
             ledger_id,
             role,
             archived: false,
+            base_currency: base_currency.into(),
         }
     }
 }
@@ -124,25 +135,6 @@ pub async fn auth_context() -> Result<(Storage, Uuid), ServerFnError> {
     Ok((storage, user_id))
 }
 
-fn access_for(
-    user_id: Uuid,
-    summary: crate::models::ledger::LedgerSummary,
-    min_role: LedgerRole,
-) -> Result<LedgerAccess, ServerFnError> {
-    if summary.role < min_role {
-        return Err(ServerFnError::from(HttpError::new(
-            StatusCode::FORBIDDEN,
-            "You do not have permission to perform this action in this ledger",
-        )));
-    }
-    Ok(LedgerAccess {
-        user_id,
-        ledger_id: summary.id,
-        role: summary.role,
-        archived: summary.archived,
-    })
-}
-
 pub async fn require_ledger_role(
     ledger_id: Uuid,
     min_role: LedgerRole,
@@ -155,7 +147,22 @@ pub async fn require_ledger_role(
         .ok_or_else(|| {
             ServerFnError::from(HttpError::new(StatusCode::NOT_FOUND, "Ledger not found"))
         })?;
-    Ok((storage, access_for(user_id, summary, min_role)?))
+    if summary.role < min_role {
+        return Err(ServerFnError::from(HttpError::new(
+            StatusCode::FORBIDDEN,
+            "You do not have permission to perform this action in this ledger",
+        )));
+    }
+    Ok((
+        storage,
+        LedgerAccess {
+            user_id,
+            ledger_id: summary.id,
+            role: summary.role,
+            archived: summary.archived,
+            base_currency: summary.base_currency,
+        },
+    ))
 }
 
 pub async fn require_writable_ledger(

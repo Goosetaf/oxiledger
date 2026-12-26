@@ -17,7 +17,7 @@ use super::users::{NewUser, OidcIdentity};
 use super::{Storage, StorageError};
 use crate::bank_sync::provider::ProviderBankAccount;
 use crate::models::account::{AccountType, NormalBalance};
-use crate::models::currency::{parse_minor, Money, DEFAULT_CURRENCY};
+use crate::models::currency::{Money, DEFAULT_CURRENCY};
 use crate::models::ledger::{LedgerKind, LedgerRole, LedgerSummary};
 use crate::models::transaction::{EntryType, JournalEntryInput};
 use crate::navigation::Destination;
@@ -37,12 +37,8 @@ where
     }
 }
 
-fn cents(value: &str) -> i64 {
-    parse_minor(value, 2).unwrap()
-}
-
 fn eur(value: &str) -> Money {
-    Money::new(cents(value), "EUR")
+    Money::parse(value, "EUR").unwrap()
 }
 
 fn day(day: u32) -> NaiveDate {
@@ -671,10 +667,21 @@ async fn balances_are_exact_sums_of_debits_minus_credits() {
         assert_eq!(balance_of(cash), Some(eur("-9000001234.86")));
         assert_eq!(balance_of(unused), Some(Money::zero("EUR")));
         assert_eq!(balance_of(hidden), None);
+        assert_eq!(
+            balances
+                .iter()
+                .map(|balance| (balance.account_id, balance.account_type))
+                .collect::<Vec<_>>(),
+            [
+                (cash, AccountType::Asset),
+                (unused, AccountType::Equity),
+                (food, AccountType::Expense),
+            ]
+        );
 
         assert_eq!(
             storage.accounts.balance(ledger_id, food).await.unwrap(),
-            cents("9000001234.86")
+            eur("9000001234.86").amount
         );
         assert_eq!(storage.accounts.balance(ledger_id, unused).await.unwrap(), 0);
         let stranger = user(&storage, "bob").await;
@@ -1151,7 +1158,7 @@ async fn mapping_a_provider_account_twice_updates_the_same_bank_account() {
                 first,
                 "SEK",
                 vec![],
-                Some(Money::new(cents("10"), "SEK")),
+                Some(Money::parse("10", "SEK").unwrap()),
                 true,
             )
             .await
@@ -2223,7 +2230,7 @@ async fn transaction_draft_and_store_reject_currency_mismatches() {
             .unwrap();
         let cash = account(&storage, ledger_id, "Cash", AccountType::Asset).await;
         let food = account(&storage, ledger_id, "Food", AccountType::Expense).await;
-        let access = LedgerAccess::test_access(id, ledger_id, LedgerRole::Owner);
+        let access = LedgerAccess::test_access(id, ledger_id, LedgerRole::Owner, "SEK");
 
         let eur_bank = storage
             .bank_accounts
@@ -2276,7 +2283,7 @@ async fn transaction_draft_and_store_reject_currency_mismatches() {
                 },
             ],
         };
-        assert!(transaction_draft(&storage, cross_currency_req, access, None)
+        assert!(transaction_draft(&storage, cross_currency_req, &access, None)
             .await
             .is_err());
 
@@ -2303,7 +2310,7 @@ async fn transaction_draft_and_store_reject_currency_mismatches() {
                 },
             ],
         };
-        assert!(transaction_draft(&storage, same_orig_req, access, None)
+        assert!(transaction_draft(&storage, same_orig_req, &access, None)
             .await
             .is_err());
 
@@ -2316,7 +2323,7 @@ async fn transaction_draft_and_store_reject_currency_mismatches() {
                 entry(cash, EntryType::Credit, "10.00"),
             ],
         };
-        assert!(transaction_draft(&storage, wrong_entry_currency, access, None)
+        assert!(transaction_draft(&storage, wrong_entry_currency, &access, None)
             .await
             .is_err());
 
@@ -2445,7 +2452,13 @@ async fn shared_ledger_members_invitations_archiving_and_last_owner_guard() {
         assert!(ledgers.list_for_user(bob, false).await.unwrap().iter().all(|l| l.id != shared.id));
         assert!(ledgers.list_for_user(bob, true).await.unwrap().iter().any(|l| l.id == shared.id && l.archived));
         ledgers.set_archived(bob, shared.id, false).await.unwrap();
-        let details = ledgers.find_details(bob, shared.id).await.unwrap().unwrap();
+        let details = ledgers
+            .list_details_for_user(bob, true)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|d| d.ledger.id == shared.id)
+            .unwrap();
         assert!(!details.ledger.archived);
         assert_eq!(details.members.len(), 1);
     })
