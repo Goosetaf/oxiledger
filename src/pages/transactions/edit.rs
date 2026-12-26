@@ -1,25 +1,26 @@
-use crate::components::ui::{Notice, Page, Tone};
+use crate::components::ui::{ButtonLink, Notice, Page, Tone};
 use crate::{
     components::transactions::form::{EntryRow, TransactionForm},
+    layouts::signed_in::use_active_ledger,
     models::{
         account::Account,
         transaction::{CreateTransactionRequest, Transaction},
     },
-    pages::transactions::new::{entry_rows_to_inputs, list_pending_bank_transaction_prefills},
+    pages::transactions::new::list_pending_bank_transaction_prefills,
 };
 use dioxus::prelude::*;
 use uuid::Uuid;
 
-#[get("/api/transactions/accounts/all")]
-async fn list_accounts_for_edit() -> Result<Vec<Account>, ServerFnError> {
+#[get("/api/ledgers/:ledger_id/transactions/accounts/all")]
+async fn list_accounts_for_edit(ledger_id: Uuid) -> Result<Vec<Account>, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::require_ledger_role;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = require_ledger_role(ledger_id, LedgerRole::Viewer).await?;
 
-        let mut accounts = storage.accounts.list(user_id).await?;
+        let mut accounts = storage.accounts.list(access.ledger_id()).await?;
         accounts.sort_by_key(|account| !account.is_active);
 
         return Ok(accounts);
@@ -29,18 +30,18 @@ async fn list_accounts_for_edit() -> Result<Vec<Account>, ServerFnError> {
     Ok(vec![])
 }
 
-#[get("/api/transactions/:id")]
-async fn get_transaction(id: Uuid) -> Result<Transaction, ServerFnError> {
+#[get("/api/ledgers/:ledger_id/transactions/:id")]
+async fn get_transaction(ledger_id: Uuid, id: Uuid) -> Result<Transaction, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::require_ledger_role;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = require_ledger_role(ledger_id, LedgerRole::Viewer).await?;
 
         return storage
             .transactions
-            .find(user_id, id)
+            .find(access.ledger_id(), id)
             .await?
             .ok_or_else(|| ServerFnError::new("Transaction not found"));
     }
@@ -49,23 +50,27 @@ async fn get_transaction(id: Uuid) -> Result<Transaction, ServerFnError> {
     Err(ServerFnError::new("Server only"))
 }
 
-#[post("/api/transactions/:id")]
-async fn update_transaction(id: Uuid, req: CreateTransactionRequest) -> Result<(), ServerFnError> {
+#[post("/api/ledgers/:ledger_id/transactions/:id")]
+async fn update_transaction(
+    ledger_id: Uuid,
+    id: Uuid,
+    req: CreateTransactionRequest,
+) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::{
+            models::ledger::LedgerRole,
             pages::transactions::new::{transaction_draft, transaction_save_error},
-            server::auth::{extract_context, require_auth},
+            server::auth::require_writable_ledger,
         };
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = require_writable_ledger(ledger_id, LedgerRole::Editor).await?;
 
-        let draft = transaction_draft(&storage, req, user_id, Some(id)).await?;
+        let draft = transaction_draft(&storage, req, &access, Some(id)).await?;
 
         let updated = storage
             .transactions
-            .update(user_id, id, draft)
+            .update(access.ledger_id(), id, draft)
             .await
             .map_err(transaction_save_error)?;
 
@@ -78,10 +83,28 @@ async fn update_transaction(id: Uuid, req: CreateTransactionRequest) -> Result<(
 }
 
 #[component]
-pub fn EditTransaction(id: Uuid) -> Element {
-    let nav = use_navigator();
-    let transaction_resource = use_server_future(move || get_transaction(id))?;
-    let accounts = use_loader(list_accounts_for_edit)?.read().clone();
+pub fn EditTransaction(ledger_id: Uuid, id: Uuid) -> Element {
+    if !use_active_ledger().can_write(ledger_id) {
+        return rsx! {
+            Page {
+                Notice { "You have read-only access to this ledger." }
+                ButtonLink { to: crate::Route::Transactions { ledger_id }, "Back to transactions" }
+            }
+        };
+    }
+
+    rsx! {
+        EditTransactionLoader { key: "{ledger_id}-{id}", ledger_id, id }
+    }
+}
+
+#[component]
+fn EditTransactionLoader(ledger_id: Uuid, id: Uuid) -> Element {
+    let transaction_resource =
+        use_server_future(use_reactive!(|(ledger_id, id)| get_transaction(ledger_id, id)))?;
+    let accounts = use_loader(use_reactive!(|ledger_id| list_accounts_for_edit(ledger_id)))?
+        .read()
+        .clone();
 
     let transaction = match transaction_resource() {
         Some(Ok(transaction)) => transaction,
@@ -101,6 +124,19 @@ pub fn EditTransaction(id: Uuid) -> Element {
         }
     };
 
+    rsx! {
+        EditTransactionForm { key: "{ledger_id}-{id}", ledger_id, id, transaction, accounts }
+    }
+}
+
+#[component]
+fn EditTransactionForm(
+    ledger_id: Uuid,
+    id: Uuid,
+    transaction: Transaction,
+    accounts: Vec<Account>,
+) -> Element {
+    let nav = use_navigator();
     let form_currency = transaction.currency.clone();
     let txn_date = use_signal(|| transaction.date.format("%Y-%m-%d").to_string());
     let txn_desc = use_signal(|| transaction.description.clone());
@@ -114,23 +150,28 @@ pub fn EditTransaction(id: Uuid) -> Element {
     });
     let mut form_error = use_signal(|| None::<String>);
     let mut submitting = use_signal(|| false);
-    let pending_bank_txns_resource = use_resource(move || async move {
+    let pending_bank_txns_resource = use_resource(use_reactive!(|ledger_id| async move {
         let date =
             chrono::NaiveDate::parse_from_str(&txn_date(), "%Y-%m-%d").unwrap_or(transaction.date);
-        list_pending_bank_transaction_prefills(date.to_string()).await
-    });
+        list_pending_bank_transaction_prefills(ledger_id, date.to_string()).await
+    }));
 
     let currency_for_submit = form_currency.clone();
     let handle_submit = move |e: Event<FormData>| {
         e.prevent_default();
-        let nav = nav.clone();
         let currency_for_submit = currency_for_submit.clone();
         async move {
             submitting.set(true);
             form_error.set(None);
 
-            let entries = match entry_rows_to_inputs(&entry_rows(), &currency_for_submit) {
-                Ok(entries) => entries,
+            let req = match super::build_transaction_request(
+                &entry_rows(),
+                &currency_for_submit,
+                &txn_date(),
+                txn_desc(),
+                txn_ref(),
+            ) {
+                Ok(req) => req,
                 Err(err) => {
                     form_error.set(Some(err));
                     submitting.set(false);
@@ -138,23 +179,9 @@ pub fn EditTransaction(id: Uuid) -> Element {
                 }
             };
 
-            let date = chrono::NaiveDate::parse_from_str(&txn_date(), "%Y-%m-%d")
-                .unwrap_or(transaction.date);
-
-            let req = CreateTransactionRequest {
-                date,
-                description: txn_desc(),
-                reference: if txn_ref().trim().is_empty() {
-                    None
-                } else {
-                    Some(txn_ref())
-                },
-                entries,
-            };
-
-            match update_transaction(id, req).await {
+            match update_transaction(ledger_id, id, req).await {
                 Ok(_) => {
-                    let _ = nav.push(crate::Route::Transactions {});
+                    let _ = nav.push(crate::Route::Transactions { ledger_id });
                 }
                 Err(err) => form_error.set(Some(err.to_string())),
             }

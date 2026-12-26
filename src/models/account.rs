@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, strum::EnumString)]
+#[derive(
+    Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, strum::Display, strum::EnumString, strum::IntoStaticStr,
+)]
 pub enum AccountType {
     Asset,
     Liability,
@@ -19,49 +21,20 @@ impl AccountType {
             }
         }
     }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            AccountType::Asset => "Asset",
-            AccountType::Liability => "Liability",
-            AccountType::Equity => "Equity",
-            AccountType::Revenue => "Revenue",
-            AccountType::Expense => "Expense",
-        }
-    }
 }
 
-impl std::fmt::Display for AccountType {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, strum::EnumString)]
+#[derive(
+    Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, strum::Display, strum::EnumString, strum::IntoStaticStr,
+)]
 pub enum NormalBalance {
     Debit,
     Credit,
 }
 
-impl NormalBalance {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            NormalBalance::Debit => "Debit",
-            NormalBalance::Credit => "Credit",
-        }
-    }
-}
-
-impl std::fmt::Display for NormalBalance {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Account {
     pub id: Uuid,
-    pub user_id: Uuid,
+    pub ledger_id: Uuid,
     pub name: String,
     pub code: Option<String>,
     pub account_type: AccountType,

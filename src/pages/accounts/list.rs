@@ -2,57 +2,61 @@ use crate::components::ui::{
     button, table, Button, ButtonLink, Cell, Chip, Column, EmptyState, Metric, Metrics, Notice,
     Page, PageHeader, Row, Table, Tone,
 };
+use crate::layouts::signed_in::use_active_ledger;
 use dioxus::prelude::*;
 use uuid::Uuid;
 
 use crate::models::account::Account;
 
-#[get("/api/accounts")]
-async fn list_accounts() -> Result<Vec<Account>, ServerFnError> {
+#[get("/api/ledgers/:ledger_id/accounts")]
+async fn list_accounts(ledger_id: Uuid) -> Result<Vec<Account>, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::require_ledger_role;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = require_ledger_role(ledger_id, LedgerRole::Viewer).await?;
 
-        return Ok(storage.accounts.list(user_id).await?);
+        return Ok(storage.accounts.list(access.ledger_id()).await?);
     }
 
     #[allow(unreachable_code)]
     Ok(vec![])
 }
 
-#[post("/api/accounts/toggle")]
-async fn toggle_account(account_id: Uuid) -> Result<(), ServerFnError> {
+#[post("/api/ledgers/:ledger_id/accounts/toggle")]
+async fn toggle_account(ledger_id: Uuid, account_id: Uuid) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::require_writable_ledger;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = require_writable_ledger(ledger_id, LedgerRole::Editor).await?;
 
-        storage.accounts.toggle_active(user_id, account_id).await?;
+        storage
+            .accounts
+            .toggle_active(access.ledger_id(), account_id)
+            .await?;
     }
 
     Ok(())
 }
 
-#[post("/api/accounts/:id/delete")]
-async fn delete_account(id: Uuid) -> Result<(), ServerFnError> {
+#[post("/api/ledgers/:ledger_id/accounts/:id/delete")]
+async fn delete_account(ledger_id: Uuid, id: Uuid) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::{
-            server::auth::{extract_context, require_auth},
+            models::ledger::LedgerRole,
+            server::auth::require_writable_ledger,
             storage::StorageError,
         };
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = require_writable_ledger(ledger_id, LedgerRole::Editor).await?;
 
         let deleted = storage
             .accounts
-            .delete(user_id, id)
+            .delete(access.ledger_id(), id)
             .await
             .map_err(|e| match e {
                 StorageError::ForeignKeyViolation(_) => ServerFnError::new(
@@ -70,13 +74,14 @@ async fn delete_account(id: Uuid) -> Result<(), ServerFnError> {
 }
 
 #[component]
-pub fn Accounts() -> Element {
-    let mut accounts_resource = use_loader(list_accounts)?;
+pub fn Accounts(ledger_id: Uuid) -> Element {
+    let mut accounts_resource = use_loader(use_reactive!(|ledger_id| list_accounts(ledger_id)))?;
     let mut action_error = use_signal(|| None::<String>);
+    let can_write = use_active_ledger().can_write(ledger_id);
 
     let handle_toggle = move |id: Uuid| async move {
         action_error.set(None);
-        match toggle_account(id).await {
+        match toggle_account(ledger_id, id).await {
             Ok(_) => accounts_resource.restart(),
             Err(err) => action_error.set(Some(err.to_string())),
         }
@@ -84,7 +89,7 @@ pub fn Accounts() -> Element {
 
     let handle_delete = move |id: Uuid| async move {
         action_error.set(None);
-        match delete_account(id).await {
+        match delete_account(ledger_id, id).await {
             Ok(_) => accounts_resource.restart(),
             Err(err) => action_error.set(Some(err.to_string())),
         }
@@ -102,9 +107,11 @@ pub fn Accounts() -> Element {
                 title: "Accounts",
                 subtitle: "Manage your ledger accounts and their statuses.",
                 hide_subtitle_on_mobile: true,
-                ButtonLink {
-                    to: crate::Route::NewAccount {},
-                    "New account"
+                if can_write {
+                    ButtonLink {
+                        to: crate::Route::NewAccount { ledger_id },
+                        "New account"
+                    }
                 }
             }
 
@@ -132,21 +139,27 @@ pub fn Accounts() -> Element {
                             Column { "Type" }
                             Column { "Normal" }
                             Column { "Status" }
-                            Column { right: true, "Action" }
+                            if can_write {
+                                Column { right: true, "Action" }
+                            }
                         }
                     }
                     tbody {
                         for account in accounts {
-                            Row { expansion: table::Expansion::Actions,
+                            Row { expansion: if can_write { table::Expansion::Actions } else { table::Expansion::None },
                                 Cell { kind: table::Kind::Code,
                                     {account.code.as_deref().unwrap_or("-")}
                                 }
                                 Cell { kind: table::Kind::Name,
                                     div { class: "flex flex-col gap-0.5 tablet:gap-2",
-                                        label {
-                                            class: "font-medium wrap-anywhere max-tablet:after:absolute max-tablet:after:inset-0 max-tablet:cursor-pointer",
-                                            r#for: format!("account-{}-toggle", account.id),
-                                            "{account.name}"
+                                        if can_write {
+                                            label {
+                                                class: "font-medium wrap-anywhere max-tablet:after:absolute max-tablet:after:inset-0 max-tablet:cursor-pointer",
+                                                r#for: format!("account-{}-toggle", account.id),
+                                                "{account.name}"
+                                            }
+                                        } else {
+                                            span { class: "font-medium wrap-anywhere", "{account.name}" }
                                         }
                                         if let Some(description) = account.description.clone() {
                                             span { class: "text-sm text-t3", "{description}" }
@@ -155,7 +168,7 @@ pub fn Accounts() -> Element {
                                 }
                                 Cell { kind: table::Kind::Meta, class: "tablet:text-t2 max-tablet:ml-13.5", "{account.account_type}" }
                                 Cell { class: "text-t2 max-tablet:hidden", "{account.normal_balance}" }
-                                Cell { kind: table::Kind::Value, expandable: true,
+                                Cell { kind: table::Kind::Value, expandable: can_write,
                                     Chip {
                                         tone: if account.is_active { Tone::Success } else { Tone::Warning },
                                         if account.is_active {
@@ -164,40 +177,45 @@ pub fn Accounts() -> Element {
                                             "Inactive"
                                         }
                                     }
-                                    input {
-                                        id: "account-{account.id}-toggle",
-                                        class: "sr-only tablet:hidden",
-                                        aria_label: "Show actions for {account.name}",
-                                        r#type: "checkbox",
-                                        r#autocomplete: "off",
+                                    if can_write {
+                                        input {
+                                            id: "account-{account.id}-toggle",
+                                            class: "sr-only tablet:hidden",
+                                            aria_label: "Show actions for {account.name}",
+                                            r#type: "checkbox",
+                                            r#autocomplete: "off",
+                                        }
                                     }
                                 }
-                                Cell { kind: table::Kind::Actions, class: "max-tablet:relative max-tablet:z-1 max-tablet:hidden max-tablet:group-has-checked:block",
-                                    div { class: "flex flex-wrap items-center gap-2 tablet:justify-end",
-                                        ButtonLink {
-                                            kind: button::Kind::Secondary,
-                                            size: button::Size::Small,
-                                            to: crate::Route::EditAccount {
-                                                id: account.id,
-                                            },
-                                            "Edit"
-                                        }
-                                        Button {
-                                            kind: button::Kind::Secondary,
-                                            size: button::Size::Small,
-                                            onclick: move |_| handle_toggle(account.id),
-                                            if account.is_active {
-                                                "Deactivate"
-                                            } else {
-                                                "Activate"
+                                if can_write {
+                                    Cell { kind: table::Kind::Actions, class: "max-tablet:relative max-tablet:z-1 max-tablet:hidden max-tablet:group-has-checked:block",
+                                        div { class: "flex flex-wrap items-center gap-2 tablet:justify-end",
+                                            ButtonLink {
+                                                kind: button::Kind::Secondary,
+                                                size: button::Size::Small,
+                                                to: crate::Route::EditAccount {
+                                                    ledger_id,
+                                                    id: account.id,
+                                                },
+                                                "Edit"
                                             }
-                                        }
-                                        Button {
-                                            kind: button::Kind::Danger,
-                                            size: button::Size::Small,
-                                            class: "max-tablet:ml-auto",
-                                            onclick: move |_| handle_delete(account.id),
-                                            "Delete"
+                                            Button {
+                                                kind: button::Kind::Secondary,
+                                                size: button::Size::Small,
+                                                onclick: move |_| handle_toggle(account.id),
+                                                if account.is_active {
+                                                    "Deactivate"
+                                                } else {
+                                                    "Activate"
+                                                }
+                                            }
+                                            Button {
+                                                kind: button::Kind::Danger,
+                                                size: button::Size::Small,
+                                                class: "max-tablet:ml-auto",
+                                                onclick: move |_| handle_delete(account.id),
+                                                "Delete"
+                                            }
                                         }
                                     }
                                 }

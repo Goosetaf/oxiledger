@@ -1,12 +1,12 @@
-use crate::components::ui::{button, Button, Notice, Page, Tone};
+use crate::components::ui::{button, Button, ButtonLink, Notice, Page, Tone};
 use crate::{
     components::transactions::form::{EntryRow, TransactionForm},
-    models::transaction::CreateTransactionRequest,
+    layouts::signed_in::use_active_ledger,
     pages::transactions::{
         list_accounts_for_txn,
         new::{
-            create_transaction, entry_rows_to_inputs, get_bank_transaction_prefill,
-            get_ledger_currency, pending_bank_transactions_for_date, suggest_transfer_matches,
+            create_transaction, get_bank_transaction_prefill, pending_bank_transactions_for_date,
+            suggest_transfer_matches,
         },
     },
 };
@@ -18,12 +18,39 @@ fn transfer_description(from_account: &str, to_account: &str) -> String {
 }
 
 #[component]
-pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
-    let nav = use_navigator();
-    let accounts = use_loader(list_accounts_for_txn)?.read().clone();
-    let ledger_currency = use_loader(get_ledger_currency)?.read().clone();
+pub fn NewTransactionFromBank(ledger_id: Uuid, bank_txn_id: Uuid) -> Element {
+    let active_ledger = use_active_ledger();
+    let Some(ledger) = active_ledger.for_id(ledger_id).filter(|l| l.can_write()) else {
+        return rsx! {
+            Page {
+                Notice { "You have read-only access to this ledger." }
+                ButtonLink { to: crate::Route::Transactions { ledger_id }, "Back to transactions" }
+            }
+        };
+    };
 
-    let prefill_resource = use_server_future(move || get_bank_transaction_prefill(bank_txn_id))?;
+    rsx! {
+        NewTransactionFromBankLoader {
+            key: "{ledger_id}-{bank_txn_id}",
+            ledger_id,
+            bank_txn_id,
+            ledger_currency: ledger.base_currency,
+        }
+    }
+}
+
+#[component]
+fn NewTransactionFromBankLoader(
+    ledger_id: Uuid,
+    bank_txn_id: Uuid,
+    ledger_currency: String,
+) -> Element {
+    let accounts = use_loader(use_reactive!(|ledger_id| list_accounts_for_txn(ledger_id)))?
+        .read()
+        .clone();
+    let prefill_resource = use_server_future(use_reactive!(|(ledger_id, bank_txn_id)| {
+        get_bank_transaction_prefill(ledger_id, bank_txn_id)
+    }))?;
 
     let prefill = match prefill_resource() {
         Some(Ok(p)) => p,
@@ -53,7 +80,27 @@ pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
         };
     }
 
-    let form_currency = ledger_currency;
+    rsx! {
+        NewTransactionFromBankForm {
+            key: "{ledger_id}-{bank_txn_id}",
+            ledger_id,
+            bank_txn_id,
+            form_currency: ledger_currency,
+            accounts,
+            prefill,
+        }
+    }
+}
+
+#[component]
+fn NewTransactionFromBankForm(
+    ledger_id: Uuid,
+    bank_txn_id: Uuid,
+    form_currency: String,
+    accounts: Vec<crate::models::account::Account>,
+    prefill: crate::models::bank_sync::BankTransactionPrefill,
+) -> Element {
+    let nav = use_navigator();
     let locked_row = EntryRow::from_bank_prefill(&prefill);
 
     let txn_date = use_signal(|| prefill.date.format("%Y-%m-%d").to_string());
@@ -62,9 +109,12 @@ pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
     let mut entry_rows: Signal<Vec<EntryRow>> = use_signal(|| vec![locked_row, EntryRow::new()]);
     let mut form_error = use_signal(|| None::<String>);
     let mut submitting = use_signal(|| false);
-    let pending_bank_txns_resource =
-        use_resource(move || pending_bank_transactions_for_date(&txn_date()));
-    let transfer_suggestions_resource = use_resource(move || suggest_transfer_matches(bank_txn_id));
+    let pending_bank_txns_resource = use_resource(use_reactive!(|ledger_id| {
+        pending_bank_transactions_for_date(ledger_id, &txn_date())
+    }));
+    let transfer_suggestions_resource = use_resource(use_reactive!(|(ledger_id, bank_txn_id)| {
+        suggest_transfer_matches(ledger_id, bank_txn_id)
+    }));
     let source_account_name = prefill.internal_account_name.clone().unwrap_or_default();
     let selected_bank_txn_ids: Vec<Uuid> = entry_rows()
         .iter()
@@ -80,14 +130,19 @@ pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
     let currency_for_submit = form_currency.clone();
     let handle_submit = move |e: Event<FormData>| {
         e.prevent_default();
-        let nav = nav.clone();
         let currency_for_submit = currency_for_submit.clone();
         async move {
             submitting.set(true);
             form_error.set(None);
 
-            let entries = match entry_rows_to_inputs(&entry_rows(), &currency_for_submit) {
-                Ok(entries) => entries,
+            let req = match super::build_transaction_request(
+                &entry_rows(),
+                &currency_for_submit,
+                &txn_date(),
+                txn_desc(),
+                txn_ref(),
+            ) {
+                Ok(req) => req,
                 Err(err) => {
                     form_error.set(Some(err));
                     submitting.set(false);
@@ -95,23 +150,9 @@ pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
                 }
             };
 
-            let date = chrono::NaiveDate::parse_from_str(&txn_date(), "%Y-%m-%d")
-                .unwrap_or_else(|_| chrono::Local::now().date_naive());
-
-            let req = CreateTransactionRequest {
-                date,
-                description: txn_desc(),
-                reference: if txn_ref().trim().is_empty() {
-                    None
-                } else {
-                    Some(txn_ref())
-                },
-                entries,
-            };
-
-            match create_transaction(req).await {
+            match create_transaction(ledger_id, req).await {
                 Ok(_) => {
-                    let _ = nav.push(crate::Route::Transactions {});
+                    let _ = nav.push(crate::Route::Transactions { ledger_id });
                 }
                 Err(e) => form_error.set(Some(e.to_string())),
             }

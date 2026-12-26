@@ -4,9 +4,13 @@ use chrono::{Duration, NaiveDate, Utc};
 use uuid::Uuid;
 
 use super::accounts::AccountDraft;
-use super::bank_accounts::{BankAccountDetails, BankAuthState, NewBankConnection, ProviderAccount};
+use super::bank_accounts::{
+    BankAccountAssignmentTarget, BankAccountDetails, BankAccountUpdate, BankAuthState,
+    NewBankConnection, ProviderAccount,
+};
 use super::bank_transactions::NewBankTransaction;
 use super::diesel_store::test_support;
+use super::ledgers::NewLedger;
 use super::sessions::OidcState;
 use super::transactions::TransactionDraft;
 use super::users::{NewUser, OidcIdentity};
@@ -14,9 +18,11 @@ use super::{Storage, StorageError};
 use crate::bank_sync::provider::ProviderBankAccount;
 use crate::models::account::{AccountType, NormalBalance};
 use crate::models::currency::{Money, DEFAULT_CURRENCY};
+use crate::models::ledger::{LedgerKind, LedgerRole, LedgerSummary};
 use crate::models::transaction::{EntryType, JournalEntryInput};
 use crate::navigation::Destination;
 use crate::preferences::Preferences;
+use crate::server::auth::LedgerAccess;
 
 async fn on_each_database<F, Fut>(test: F)
 where
@@ -52,6 +58,54 @@ async fn user(storage: &Storage, name: &str) -> Uuid {
     storage.users.create(password_user(name)).await.unwrap()
 }
 
+async fn personal_ledger(storage: &Storage, user_id: Uuid) -> Uuid {
+    storage
+        .ledgers
+        .list_for_user(user_id, false)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|ledger| ledger.kind == LedgerKind::Personal)
+        .unwrap()
+        .id
+}
+
+async fn user_ledger(storage: &Storage, name: &str) -> (Uuid, Uuid) {
+    let id = user(storage, name).await;
+    (id, personal_ledger(storage, id).await)
+}
+
+async fn shared_ledger(storage: &Storage, owner: Uuid, name: &str, currency: &str) -> LedgerSummary {
+    storage
+        .ledgers
+        .create(
+            owner,
+            NewLedger {
+                name: name.to_string(),
+                kind: LedgerKind::Shared,
+                base_currency: currency.to_string(),
+            },
+        )
+        .await
+        .unwrap()
+}
+
+async fn role_of(storage: &Storage, user_id: Uuid, ledger_id: Uuid) -> Option<LedgerRole> {
+    storage
+        .ledgers
+        .find_summary(user_id, ledger_id)
+        .await
+        .unwrap()
+        .map(|s| s.role)
+}
+
+fn assign(ledger_id: Uuid, internal_account_id: Uuid) -> BankAccountAssignmentTarget {
+    BankAccountAssignmentTarget {
+        ledger_id,
+        internal_account_id,
+    }
+}
+
 fn account_draft(name: &str, code: Option<&str>, account_type: AccountType) -> AccountDraft {
     AccountDraft {
         name: name.to_string(),
@@ -62,10 +116,10 @@ fn account_draft(name: &str, code: Option<&str>, account_type: AccountType) -> A
     }
 }
 
-async fn account(storage: &Storage, user_id: Uuid, name: &str, kind: AccountType) -> Uuid {
+async fn account(storage: &Storage, ledger_id: Uuid, name: &str, kind: AccountType) -> Uuid {
     storage
         .accounts
-        .create(user_id, account_draft(name, None, kind))
+        .create(ledger_id, account_draft(name, None, kind))
         .await
         .unwrap()
         .id
@@ -103,12 +157,15 @@ fn draft(date: NaiveDate, description: &str, entries: Vec<JournalEntryInput>) ->
     }
 }
 
-fn bank_details(name: &str, internal_account_id: Option<Uuid>) -> BankAccountDetails {
+fn bank_details(
+    name: &str,
+    assignment: Option<BankAccountAssignmentTarget>,
+) -> BankAccountDetails {
     BankAccountDetails {
         name: name.to_string(),
         iban: None,
         currency: "EUR".to_string(),
-        internal_account_id,
+        assignment,
     }
 }
 
@@ -157,12 +214,12 @@ async fn connection(storage: &Storage, user_id: Uuid, source: Option<Uuid>) -> U
 async fn pending_bank_transaction(
     storage: &Storage,
     user_id: Uuid,
-    internal_account_id: Option<Uuid>,
+    assignment: Option<BankAccountAssignmentTarget>,
     amount: &str,
 ) -> (Uuid, Uuid) {
     let bank_account_id = storage
         .bank_accounts
-        .create_manual(user_id, bank_details("Checking", internal_account_id))
+        .create_manual(user_id, bank_details("Checking", assignment))
         .await
         .unwrap();
     storage
@@ -407,6 +464,8 @@ async fn accounts_are_listed_by_type_then_code_then_name() {
     on_each_database(|storage| async move {
         let id = user(&storage, "ada").await;
         let other = user(&storage, "bob").await;
+        let ledger_id = personal_ledger(&storage, id).await;
+        let other_ledger = personal_ledger(&storage, other).await;
         let accounts = &storage.accounts;
 
         for (name, code, kind) in [
@@ -418,12 +477,15 @@ async fn accounts_are_listed_by_type_then_code_then_name() {
             ("Opening balance", None, AccountType::Equity),
         ] {
             accounts
-                .create(id, account_draft(name, code, kind))
+                .create(ledger_id, account_draft(name, code, kind))
                 .await
                 .unwrap();
         }
         accounts
-            .create(other, account_draft("Not mine", None, AccountType::Asset))
+            .create(
+                other_ledger,
+                account_draft("Not mine", None, AccountType::Asset),
+            )
             .await
             .unwrap();
 
@@ -433,7 +495,7 @@ async fn accounts_are_listed_by_type_then_code_then_name() {
                 .collect::<Vec<_>>()
         };
 
-        let listed = accounts.list(id).await.unwrap();
+        let listed = accounts.list(ledger_id).await.unwrap();
         assert_eq!(listed[0].normal_balance, NormalBalance::Debit);
         assert_eq!(
             names(listed.clone()),
@@ -447,15 +509,18 @@ async fn accounts_are_listed_by_type_then_code_then_name() {
             ]
         );
 
-        assert!(accounts.toggle_active(id, listed[1].id).await.unwrap());
-        assert!(!accounts.toggle_active(other, listed[0].id).await.unwrap());
+        assert!(accounts.toggle_active(ledger_id, listed[1].id).await.unwrap());
+        assert!(!accounts
+            .toggle_active(other_ledger, listed[0].id)
+            .await
+            .unwrap());
         assert_eq!(
-            names(accounts.list_active(id).await.unwrap()),
+            names(accounts.list_active(ledger_id).await.unwrap()),
             ["Cash", "Loan", "Opening balance", "Salary", "Groceries"]
         );
         assert!(
             !accounts
-                .find(id, listed[1].id)
+                .find(ledger_id, listed[1].id)
                 .await
                 .unwrap()
                 .unwrap()
@@ -470,29 +535,34 @@ async fn accounts_can_be_changed_only_by_their_owner_and_codes_stay_unique() {
     on_each_database(|storage| async move {
         let id = user(&storage, "ada").await;
         let other = user(&storage, "bob").await;
+        let ledger_id = personal_ledger(&storage, id).await;
+        let other_ledger = personal_ledger(&storage, other).await;
         let accounts = &storage.accounts;
 
         let cash = accounts
-            .create(id, account_draft("Cash", Some("1000"), AccountType::Asset))
+            .create(
+                ledger_id,
+                account_draft("Cash", Some("1000"), AccountType::Asset),
+            )
             .await
             .unwrap();
         assert!(cash.is_active);
         assert_eq!(
-            accounts.find(id, cash.id).await.unwrap(),
+            accounts.find(ledger_id, cash.id).await.unwrap(),
             Some(cash.clone())
         );
-        assert_eq!(accounts.find(other, cash.id).await.unwrap(), None);
+        assert_eq!(accounts.find(other_ledger, cash.id).await.unwrap(), None);
 
         let duplicate = accounts
             .create(
-                id,
+                ledger_id,
                 account_draft("Wallet", Some("1000"), AccountType::Asset),
             )
             .await;
         assert!(matches!(duplicate, Err(StorageError::UniqueViolation(_))));
         accounts
             .create(
-                other,
+                other_ledger,
                 account_draft("Cash", Some("1000"), AccountType::Asset),
             )
             .await
@@ -501,21 +571,21 @@ async fn accounts_can_be_changed_only_by_their_owner_and_codes_stay_unique() {
         let mut changed = account_draft("Petty cash", None, AccountType::Liability);
         changed.description = Some("Coins".to_string());
         assert!(!accounts
-            .update(other, cash.id, changed.clone())
+            .update(other_ledger, cash.id, changed.clone())
             .await
             .unwrap());
-        assert!(accounts.update(id, cash.id, changed).await.unwrap());
+        assert!(accounts.update(ledger_id, cash.id, changed).await.unwrap());
 
-        let found = accounts.find(id, cash.id).await.unwrap().unwrap();
+        let found = accounts.find(ledger_id, cash.id).await.unwrap().unwrap();
         assert_eq!(found.name, "Petty cash");
         assert_eq!(found.code, None);
         assert_eq!(found.account_type, AccountType::Liability);
         assert_eq!(found.normal_balance, NormalBalance::Credit);
         assert_eq!(found.description.as_deref(), Some("Coins"));
 
-        assert!(!accounts.delete(other, cash.id).await.unwrap());
-        assert!(accounts.delete(id, cash.id).await.unwrap());
-        assert_eq!(accounts.find(id, cash.id).await.unwrap(), None);
+        assert!(!accounts.delete(other_ledger, cash.id).await.unwrap());
+        assert!(accounts.delete(ledger_id, cash.id).await.unwrap());
+        assert_eq!(accounts.find(ledger_id, cash.id).await.unwrap(), None);
     })
     .await;
 }
@@ -524,12 +594,14 @@ async fn accounts_can_be_changed_only_by_their_owner_and_codes_stay_unique() {
 async fn an_account_with_journal_entries_cannot_be_deleted() {
     on_each_database(|storage| async move {
         let id = user(&storage, "ada").await;
-        let cash = account(&storage, id, "Cash", AccountType::Asset).await;
-        let food = account(&storage, id, "Food", AccountType::Expense).await;
+        let ledger_id = personal_ledger(&storage, id).await;
+        let cash = account(&storage, ledger_id, "Cash", AccountType::Asset).await;
+        let food = account(&storage, ledger_id, "Food", AccountType::Expense).await;
 
         storage
             .transactions
             .create(
+                ledger_id,
                 id,
                 draft(
                     day(1),
@@ -543,7 +615,7 @@ async fn an_account_with_journal_entries_cannot_be_deleted() {
             .await
             .unwrap();
 
-        let deleted = storage.accounts.delete(id, cash).await;
+        let deleted = storage.accounts.delete(ledger_id, cash).await;
         assert!(matches!(deleted, Err(StorageError::ForeignKeyViolation(_))));
     })
     .await;
@@ -553,16 +625,22 @@ async fn an_account_with_journal_entries_cannot_be_deleted() {
 async fn balances_are_exact_sums_of_debits_minus_credits() {
     on_each_database(|storage| async move {
         let id = user(&storage, "ada").await;
-        let cash = account(&storage, id, "Cash", AccountType::Asset).await;
-        let food = account(&storage, id, "Food", AccountType::Expense).await;
-        let unused = account(&storage, id, "Unused", AccountType::Equity).await;
-        let hidden = account(&storage, id, "Hidden", AccountType::Asset).await;
-        storage.accounts.toggle_active(id, hidden).await.unwrap();
+        let ledger_id = personal_ledger(&storage, id).await;
+        let cash = account(&storage, ledger_id, "Cash", AccountType::Asset).await;
+        let food = account(&storage, ledger_id, "Food", AccountType::Expense).await;
+        let unused = account(&storage, ledger_id, "Unused", AccountType::Equity).await;
+        let hidden = account(&storage, ledger_id, "Hidden", AccountType::Asset).await;
+        storage
+            .accounts
+            .toggle_active(ledger_id, hidden)
+            .await
+            .unwrap();
 
         for amount in ["0.10", "0.20", "1234.56", "9000000000.00"] {
             storage
                 .transactions
                 .create(
+                    ledger_id,
                     id,
                     draft(
                         day(1),
@@ -577,7 +655,7 @@ async fn balances_are_exact_sums_of_debits_minus_credits() {
                 .unwrap();
         }
 
-        let balances = storage.accounts.balances(id).await.unwrap();
+        let balances = storage.accounts.balances(ledger_id).await.unwrap();
         let balance_of = |account_id: Uuid| {
             balances
                 .iter()
@@ -602,12 +680,20 @@ async fn balances_are_exact_sums_of_debits_minus_credits() {
         );
 
         assert_eq!(
-            storage.accounts.balance(id, food).await.unwrap(),
+            storage.accounts.balance(ledger_id, food).await.unwrap(),
             eur("9000001234.86").amount
         );
-        assert_eq!(storage.accounts.balance(id, unused).await.unwrap(), 0);
+        assert_eq!(storage.accounts.balance(ledger_id, unused).await.unwrap(), 0);
         let stranger = user(&storage, "bob").await;
-        assert_eq!(storage.accounts.balance(stranger, food).await.unwrap(), 0);
+        let stranger_ledger = personal_ledger(&storage, stranger).await;
+        assert_eq!(
+            storage
+                .accounts
+                .balance(stranger_ledger, food)
+                .await
+                .unwrap(),
+            0
+        );
     })
     .await;
 }
@@ -617,8 +703,10 @@ async fn transactions_keep_their_entries_and_list_newest_first() {
     on_each_database(|storage| async move {
         let id = user(&storage, "ada").await;
         let other = user(&storage, "bob").await;
-        let cash = account(&storage, id, "Cash", AccountType::Asset).await;
-        let food = account(&storage, id, "Food", AccountType::Expense).await;
+        let ledger_id = personal_ledger(&storage, id).await;
+        let other_ledger = personal_ledger(&storage, other).await;
+        let cash = account(&storage, ledger_id, "Cash", AccountType::Asset).await;
+        let food = account(&storage, ledger_id, "Food", AccountType::Expense).await;
         let transactions = &storage.transactions;
 
         let mut lunch = draft(
@@ -631,10 +719,11 @@ async fn transactions_keep_their_entries_and_list_newest_first() {
         );
         lunch.reference = Some("R-1".to_string());
         lunch.entries[0].memo = Some("Card".to_string());
-        let lunch_id = transactions.create(id, lunch).await.unwrap();
+        let lunch_id = transactions.create(ledger_id, id, lunch).await.unwrap();
 
         let dinner_id = transactions
             .create(
+                ledger_id,
                 id,
                 draft(
                     day(2),
@@ -648,7 +737,7 @@ async fn transactions_keep_their_entries_and_list_newest_first() {
             .await
             .unwrap();
 
-        let listed = transactions.list(id).await.unwrap();
+        let listed = transactions.list(ledger_id).await.unwrap();
         assert_eq!(
             listed
                 .iter()
@@ -661,9 +750,13 @@ async fn transactions_keep_their_entries_and_list_newest_first() {
                 && transaction.entries[0].entry_type == EntryType::Debit
                 && transaction.entries[1].entry_type == EntryType::Credit
         }));
-        assert!(transactions.list(other).await.unwrap().is_empty());
+        assert!(transactions.list(other_ledger).await.unwrap().is_empty());
 
-        let found = transactions.find(id, lunch_id).await.unwrap().unwrap();
+        let found = transactions
+            .find(ledger_id, lunch_id)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(found.date, day(1));
         assert_eq!(found.description, "Lunch");
         assert_eq!(found.reference.as_deref(), Some("R-1"));
@@ -676,7 +769,11 @@ async fn transactions_keep_their_entries_and_list_newest_first() {
         assert_eq!(credit.account_name.as_deref(), Some("Cash"));
         assert_eq!(credit.amount, eur("12.34"));
         assert_eq!(credit.memo.as_deref(), Some("Card"));
-        assert!(transactions.find(other, lunch_id).await.unwrap().is_none());
+        assert!(transactions
+            .find(other_ledger, lunch_id)
+            .await
+            .unwrap()
+            .is_none());
 
         let replacement = draft(
             day(3),
@@ -688,24 +785,32 @@ async fn transactions_keep_their_entries_and_list_newest_first() {
             ],
         );
         assert!(!transactions
-            .update(other, lunch_id, replacement.clone())
+            .update(other_ledger, lunch_id, replacement.clone())
             .await
             .unwrap());
         assert!(transactions
-            .update(id, lunch_id, replacement)
+            .update(ledger_id, lunch_id, replacement)
             .await
             .unwrap());
 
-        let found = transactions.find(id, lunch_id).await.unwrap().unwrap();
+        let found = transactions
+            .find(ledger_id, lunch_id)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(found.date, day(3));
         assert_eq!(found.description, "Late lunch");
         assert_eq!(found.reference, None);
         assert_eq!(found.entries.len(), 3);
 
-        assert!(!transactions.delete(other, lunch_id).await.unwrap());
-        assert!(transactions.delete(id, lunch_id).await.unwrap());
-        assert!(transactions.find(id, lunch_id).await.unwrap().is_none());
-        assert_eq!(transactions.list(id).await.unwrap().len(), 1);
+        assert!(!transactions.delete(other_ledger, lunch_id).await.unwrap());
+        assert!(transactions.delete(ledger_id, lunch_id).await.unwrap());
+        assert!(transactions
+            .find(ledger_id, lunch_id)
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(transactions.list(ledger_id).await.unwrap().len(), 1);
     })
     .await;
 }
@@ -714,10 +819,11 @@ async fn transactions_keep_their_entries_and_list_newest_first() {
 async fn a_bank_transaction_is_linked_while_a_journal_entry_names_it() {
     on_each_database(|storage| async move {
         let id = user(&storage, "ada").await;
-        let checking = account(&storage, id, "Checking", AccountType::Asset).await;
-        let income = account(&storage, id, "Income", AccountType::Revenue).await;
+        let ledger_id = personal_ledger(&storage, id).await;
+        let checking = account(&storage, ledger_id, "Checking", AccountType::Asset).await;
+        let income = account(&storage, ledger_id, "Income", AccountType::Revenue).await;
         let (bank_account_id, bank_transaction_id) =
-            pending_bank_transaction(&storage, id, Some(checking), "100").await;
+            pending_bank_transaction(&storage, id, Some(assign(ledger_id, checking)), "100").await;
 
         let linking = || {
             draft(
@@ -740,7 +846,11 @@ async fn a_bank_transaction_is_linked_while_a_journal_entry_names_it() {
             )
         };
 
-        let transaction_id = storage.transactions.create(id, linking()).await.unwrap();
+        let transaction_id = storage
+            .transactions
+            .create(ledger_id, id, linking())
+            .await
+            .unwrap();
         assert_eq!(
             status_of(&storage, id, bank_account_id, bank_transaction_id).await,
             "linked"
@@ -748,7 +858,7 @@ async fn a_bank_transaction_is_linked_while_a_journal_entry_names_it() {
 
         let info = storage
             .bank_transactions
-            .link_info(id, vec![bank_transaction_id])
+            .link_info(ledger_id, vec![bank_transaction_id])
             .await
             .unwrap();
         assert_eq!(info.len(), 1);
@@ -758,7 +868,7 @@ async fn a_bank_transaction_is_linked_while_a_journal_entry_names_it() {
 
         let found = storage
             .transactions
-            .find(id, transaction_id)
+            .find(ledger_id, transaction_id)
             .await
             .unwrap()
             .unwrap();
@@ -769,7 +879,7 @@ async fn a_bank_transaction_is_linked_while_a_journal_entry_names_it() {
 
         assert!(storage
             .transactions
-            .update(id, transaction_id, linking())
+            .update(ledger_id, transaction_id, linking())
             .await
             .unwrap());
         assert_eq!(
@@ -777,13 +887,13 @@ async fn a_bank_transaction_is_linked_while_a_journal_entry_names_it() {
             "linked"
         );
 
-        let taken = storage.transactions.create(id, linking()).await;
+        let taken = storage.transactions.create(ledger_id, id, linking()).await;
         assert!(matches!(taken, Err(StorageError::Conflict(_))));
-        assert_eq!(storage.transactions.list(id).await.unwrap().len(), 1);
+        assert_eq!(storage.transactions.list(ledger_id).await.unwrap().len(), 1);
 
         assert!(storage
             .transactions
-            .update(id, transaction_id, plain())
+            .update(ledger_id, transaction_id, plain())
             .await
             .unwrap());
         assert_eq!(
@@ -793,12 +903,12 @@ async fn a_bank_transaction_is_linked_while_a_journal_entry_names_it() {
 
         assert!(storage
             .transactions
-            .update(id, transaction_id, linking())
+            .update(ledger_id, transaction_id, linking())
             .await
             .unwrap());
         assert!(storage
             .transactions
-            .delete(id, transaction_id)
+            .delete(ledger_id, transaction_id)
             .await
             .unwrap());
         assert_eq!(
@@ -807,7 +917,7 @@ async fn a_bank_transaction_is_linked_while_a_journal_entry_names_it() {
         );
         let info = storage
             .bank_transactions
-            .link_info(id, vec![bank_transaction_id])
+            .link_info(ledger_id, vec![bank_transaction_id])
             .await
             .unwrap();
         assert_eq!(info[0].linked_transaction_id, None);
@@ -820,14 +930,22 @@ async fn another_users_bank_transaction_cannot_be_linked() {
     on_each_database(|storage| async move {
         let id = user(&storage, "ada").await;
         let other = user(&storage, "bob").await;
-        let checking = account(&storage, id, "Checking", AccountType::Asset).await;
-        let income = account(&storage, id, "Income", AccountType::Revenue).await;
-        let (_, foreign_bank_transaction_id) =
-            pending_bank_transaction(&storage, other, None, "100").await;
+        let ledger_id = personal_ledger(&storage, id).await;
+        let other_ledger = personal_ledger(&storage, other).await;
+        let checking = account(&storage, ledger_id, "Checking", AccountType::Asset).await;
+        let income = account(&storage, ledger_id, "Income", AccountType::Revenue).await;
+        let other_checking = account(&storage, other_ledger, "Checking", AccountType::Asset).await;
+        let (_, foreign_bank_transaction_id) = pending_bank_transaction(
+            &storage,
+            other,
+            Some(assign(other_ledger, other_checking)),
+            "100",
+        )
+        .await;
 
         assert!(storage
             .bank_transactions
-            .link_info(id, vec![foreign_bank_transaction_id])
+            .link_info(ledger_id, vec![foreign_bank_transaction_id])
             .await
             .unwrap()
             .is_empty());
@@ -835,6 +953,7 @@ async fn another_users_bank_transaction_cannot_be_linked() {
         let created = storage
             .transactions
             .create(
+                ledger_id,
                 id,
                 draft(
                     day(5),
@@ -853,7 +972,7 @@ async fn another_users_bank_transaction_cannot_be_linked() {
             .await;
 
         assert!(matches!(created, Err(StorageError::Conflict(_))));
-        assert!(storage.transactions.list(id).await.unwrap().is_empty());
+        assert!(storage.transactions.list(ledger_id).await.unwrap().is_empty());
     })
     .await;
 }
@@ -863,11 +982,12 @@ async fn manual_bank_accounts_can_be_created_changed_and_deleted() {
     on_each_database(|storage| async move {
         let id = user(&storage, "ada").await;
         let other = user(&storage, "bob").await;
-        let checking = account(&storage, id, "Checking", AccountType::Asset).await;
+        let ledger_id = personal_ledger(&storage, id).await;
+        let checking = account(&storage, ledger_id, "Checking", AccountType::Asset).await;
         let bank_accounts = &storage.bank_accounts;
 
         let bank_account_id = bank_accounts
-            .create_manual(id, bank_details("Wallet", Some(checking)))
+            .create_manual(id, bank_details("Wallet", Some(assign(ledger_id, checking))))
             .await
             .unwrap();
 
@@ -879,7 +999,10 @@ async fn manual_bank_accounts_can_be_created_changed_and_deleted() {
         assert!(found.is_manual);
         assert_eq!(found.name.as_deref(), Some("Wallet"));
         assert_eq!(found.currency, "EUR");
-        assert_eq!(found.internal_account_id, Some(checking));
+        let assignment = found.assignment.as_ref().unwrap();
+        assert_eq!(assignment.ledger_id, ledger_id);
+        assert_eq!(assignment.internal_account_id, checking);
+        assert_eq!(assignment.internal_account_name, "Checking");
         assert_eq!(found.bank_connection_id, None);
         assert_eq!(found.balance, None);
         assert!(bank_accounts
@@ -894,7 +1017,13 @@ async fn manual_bank_accounts_can_be_created_changed_and_deleted() {
             .unwrap()
             .unwrap();
         assert!(summary.is_manual);
-        assert_eq!(summary.internal_account_name.as_deref(), Some("Checking"));
+        assert_eq!(
+            summary
+                .assignment
+                .as_ref()
+                .map(|a| a.internal_account_name.as_str()),
+            Some("Checking")
+        );
         assert_eq!(summary.provider_id, None);
         assert!(bank_accounts
             .find_summary(other, bank_account_id)
@@ -902,11 +1031,10 @@ async fn manual_bank_accounts_can_be_created_changed_and_deleted() {
             .unwrap()
             .is_none());
 
-        let changed = BankAccountDetails {
+        let changed = BankAccountUpdate {
             name: "Purse".to_string(),
             iban: Some("SE00".to_string()),
-            currency: "SEK".to_string(),
-            internal_account_id: None,
+            assignment: None,
         };
         assert!(!bank_accounts
             .update(other, bank_account_id, changed.clone())
@@ -924,8 +1052,8 @@ async fn manual_bank_accounts_can_be_created_changed_and_deleted() {
             .unwrap();
         assert_eq!(found.name.as_deref(), Some("Purse"));
         assert_eq!(found.iban.as_deref(), Some("SE00"));
-        assert_eq!(found.currency, "SEK");
-        assert_eq!(found.internal_account_id, None);
+        assert_eq!(found.currency, "EUR");
+        assert_eq!(found.assignment, None);
 
         assert!(!bank_accounts.delete(other, bank_account_id).await.unwrap());
         assert!(bank_accounts.delete(id, bank_account_id).await.unwrap());
@@ -1003,7 +1131,13 @@ async fn bank_accounts_are_listed_by_bank_name_then_account_name() {
 async fn mapping_a_provider_account_twice_updates_the_same_bank_account() {
     on_each_database(|storage| async move {
         let id = user(&storage, "ada").await;
-        let checking = account(&storage, id, "Checking", AccountType::Asset).await;
+        let ledger_id = personal_ledger(&storage, id).await;
+        storage
+            .ledgers
+            .update(ledger_id, None, Some("SEK"))
+            .await
+            .unwrap();
+        let checking = account(&storage, ledger_id, "Checking", AccountType::Asset).await;
         let connection_id = connection(&storage, id, None).await;
         let other_connection_id = connection(&storage, id, None).await;
         let bank_accounts = &storage.bank_accounts;
@@ -1035,7 +1169,7 @@ async fn mapping_a_provider_account_twice_updates_the_same_bank_account() {
                 id,
                 connection_id,
                 provider_account("uid-1", Some("Renamed")),
-                Some(checking),
+                Some(assign(ledger_id, checking)),
             )
             .await
             .unwrap();
@@ -1043,7 +1177,10 @@ async fn mapping_a_provider_account_twice_updates_the_same_bank_account() {
 
         let found = bank_accounts.find(id, first).await.unwrap().unwrap();
         assert_eq!(found.name.as_deref(), Some("Renamed"));
-        assert_eq!(found.internal_account_id, Some(checking));
+        assert_eq!(
+            found.assignment.as_ref().map(|a| a.internal_account_id),
+            Some(checking)
+        );
         assert_eq!(found.balance, None);
         assert_eq!(found.last_synced_at, None);
 
@@ -1410,8 +1547,10 @@ async fn bank_transactions_can_be_dismissed_and_restored() {
     on_each_database(|storage| async move {
         let id = user(&storage, "ada").await;
         let other = user(&storage, "bob").await;
+        let ledger_id = personal_ledger(&storage, id).await;
+        let checking = account(&storage, ledger_id, "Checking", AccountType::Asset).await;
         let (bank_account_id, bank_transaction_id) =
-            pending_bank_transaction(&storage, id, None, "10").await;
+            pending_bank_transaction(&storage, id, Some(assign(ledger_id, checking)), "10").await;
         let bank_transactions = &storage.bank_transactions;
 
         assert!(!bank_transactions
@@ -1441,7 +1580,7 @@ async fn bank_transactions_can_be_dismissed_and_restored() {
             "dismissed"
         );
         assert!(bank_transactions
-            .find_pending_prefill(id, bank_transaction_id)
+            .find_pending_prefill(ledger_id, bank_transaction_id)
             .await
             .unwrap()
             .is_none());
@@ -1454,6 +1593,11 @@ async fn bank_transactions_can_be_dismissed_and_restored() {
             status_of(&storage, id, bank_account_id, bank_transaction_id).await,
             "pending"
         );
+        assert!(bank_transactions
+            .find_pending_prefill(ledger_id, bank_transaction_id)
+            .await
+            .unwrap()
+            .is_some());
     })
     .await;
 }
@@ -1462,17 +1606,24 @@ async fn bank_transactions_can_be_dismissed_and_restored() {
 async fn pending_bank_transactions_prefill_new_transactions() {
     on_each_database(|storage| async move {
         let id = user(&storage, "ada").await;
-        let checking = account(&storage, id, "Checking", AccountType::Asset).await;
-        let savings = account(&storage, id, "Savings", AccountType::Asset).await;
+        let ledger_id = personal_ledger(&storage, id).await;
+        let checking = account(&storage, ledger_id, "Checking", AccountType::Asset).await;
+        let savings = account(&storage, ledger_id, "Savings", AccountType::Asset).await;
         let bank_accounts = &storage.bank_accounts;
         let bank_transactions = &storage.bank_transactions;
 
         let checking_bank = bank_accounts
-            .create_manual(id, bank_details("Checking", Some(checking)))
+            .create_manual(
+                id,
+                bank_details("Checking", Some(assign(ledger_id, checking))),
+            )
             .await
             .unwrap();
         let savings_bank = bank_accounts
-            .create_manual(id, bank_details("Savings", Some(savings)))
+            .create_manual(
+                id,
+                bank_details("Savings", Some(assign(ledger_id, savings))),
+            )
             .await
             .unwrap();
         let unlinked_bank = bank_accounts
@@ -1535,18 +1686,19 @@ async fn pending_bank_transactions_prefill_new_transactions() {
         let out = id_of(&checking_pending, "out");
 
         let prefill = bank_transactions
-            .find_pending_prefill(id, out)
+            .find_pending_prefill(ledger_id, out)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(prefill.bank_transaction_id, out);
+        assert_eq!(prefill.ledger_id, Some(ledger_id));
         assert_eq!(prefill.date, day(7));
         assert_eq!(prefill.amount, eur("-250"));
         assert_eq!(prefill.internal_account_id, Some(checking));
         assert_eq!(prefill.internal_account_name.as_deref(), Some("Checking"));
 
         let for_day = bank_transactions
-            .list_pending_prefills(id, day(7))
+            .list_pending_prefills(ledger_id, day(7))
             .await
             .unwrap();
         let described: Vec<_> = for_day
@@ -1561,7 +1713,6 @@ async fn pending_bank_transactions_prefill_new_transactions() {
         assert_eq!(
             described,
             [
-                (None, eur("250")),
                 (Some("Checking"), eur("-3")),
                 (Some("Checking"), eur("-250")),
                 (Some("Savings"), eur("250")),
@@ -1569,24 +1720,25 @@ async fn pending_bank_transactions_prefill_new_transactions() {
         );
 
         let matches = bank_transactions
-            .list_transfer_matches(id, out)
+            .list_transfer_matches(ledger_id, out)
             .await
             .unwrap();
         let matched: Vec<_> = matches
             .iter()
             .map(|prefill| prefill.internal_account_name.as_deref())
             .collect();
-        assert_eq!(matched, [None, Some("Savings")]);
+        assert_eq!(matched, [Some("Savings")]);
         assert!(matches.iter().all(|prefill| prefill.amount == eur("250")));
 
         let stranger = user(&storage, "bob").await;
+        let stranger_ledger = personal_ledger(&storage, stranger).await;
         assert!(bank_transactions
-            .find_pending_prefill(stranger, out)
+            .find_pending_prefill(stranger_ledger, out)
             .await
             .unwrap()
             .is_none());
         assert!(bank_transactions
-            .list_transfer_matches(stranger, out)
+            .list_transfer_matches(stranger_ledger, out)
             .await
             .unwrap()
             .is_empty());
@@ -1598,14 +1750,16 @@ async fn pending_bank_transactions_prefill_new_transactions() {
 async fn deleting_a_bank_account_removes_its_bank_transactions_and_unlinks_entries() {
     on_each_database(|storage| async move {
         let id = user(&storage, "ada").await;
-        let checking = account(&storage, id, "Checking", AccountType::Asset).await;
-        let income = account(&storage, id, "Income", AccountType::Revenue).await;
+        let ledger_id = personal_ledger(&storage, id).await;
+        let checking = account(&storage, ledger_id, "Checking", AccountType::Asset).await;
+        let income = account(&storage, ledger_id, "Income", AccountType::Revenue).await;
         let (bank_account_id, bank_transaction_id) =
-            pending_bank_transaction(&storage, id, Some(checking), "100").await;
+            pending_bank_transaction(&storage, id, Some(assign(ledger_id, checking)), "100").await;
 
         let transaction_id = storage
             .transactions
             .create(
+                ledger_id,
                 id,
                 draft(
                     day(5),
@@ -1627,7 +1781,7 @@ async fn deleting_a_bank_account_removes_its_bank_transactions_and_unlinks_entri
 
         let found = storage
             .transactions
-            .find(id, transaction_id)
+            .find(ledger_id, transaction_id)
             .await
             .unwrap()
             .unwrap();
@@ -1641,7 +1795,7 @@ async fn deleting_a_bank_account_removes_its_bank_transactions_and_unlinks_entri
 }
 
 #[tokio::test]
-async fn currencies_catalog_is_seeded_and_user_currency_is_persisted() {
+async fn currencies_catalog_is_seeded_and_ledger_currency_is_persisted() {
     on_each_database(|storage| async move {
         let currencies = storage.currencies.list_active().await.unwrap();
         assert!(currencies.len() >= 150);
@@ -1658,65 +1812,76 @@ async fn currencies_catalog_is_seeded_and_user_currency_is_persisted() {
 
         assert!(storage.currencies.find("ZZZ").await.unwrap().is_none());
 
-        let id = user(&storage, "ada").await;
-        assert_eq!(
-            storage.currencies.for_user(id).await.unwrap(),
-            DEFAULT_CURRENCY
-        );
+        let carol = user(&storage, "carol").await;
+        let ledger_id = personal_ledger(&storage, carol).await;
+        let summary = storage
+            .ledgers
+            .find_summary(carol, ledger_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(summary.base_currency, DEFAULT_CURRENCY);
+        assert!(!summary.currency_locked);
 
-        let mut sek = bank_details("SEK Checking", None);
-        sek.currency = "SEK".to_string();
-        storage.bank_accounts.create_manual(id, sek).await.unwrap();
-        assert_eq!(storage.currencies.for_user(id).await.unwrap(), "SEK");
-
-        for label in ["USD Card 1", "USD Card 2"] {
-            let mut usd = bank_details(label, None);
-            usd.currency = "USD".to_string();
-            storage.bank_accounts.create_manual(id, usd).await.unwrap();
-        }
-        assert_eq!(storage.currencies.for_user(id).await.unwrap(), "SEK");
-
-        let bob = user(&storage, "bob").await;
-        let cash = account(&storage, bob, "Cash", AccountType::Asset).await;
-        let food = account(&storage, bob, "Food", AccountType::Expense).await;
+        assert!(storage
+            .ledgers
+            .update(ledger_id, None, Some("ZZZ"))
+            .await
+            .is_err());
         storage
-            .transactions
-            .create(
-                bob,
-                draft(
-                    day(1),
-                    "Coffee",
-                    vec![
-                        entry(food, EntryType::Debit, "4.50"),
-                        entry(cash, EntryType::Credit, "4.50"),
-                    ],
-                ),
-            )
+            .ledgers
+            .update(ledger_id, None, Some("sek"))
             .await
             .unwrap();
-        let mut jpy_bank = bank_details("JPY Travel", None);
-        jpy_bank.currency = "JPY".to_string();
+        let summary = storage
+            .ledgers
+            .find_summary(carol, ledger_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(summary.base_currency, "SEK");
+        assert!(!summary.currency_locked);
+
+        let carol_cash = account(&storage, ledger_id, "Cash", AccountType::Asset).await;
+        let carol_food = account(&storage, ledger_id, "Food", AccountType::Expense).await;
+
+        let mut sek_bank = bank_details("SEK Main", Some(assign(ledger_id, carol_cash)));
+        sek_bank.currency = "SEK".to_string();
+        let sek_bank_id = storage
+            .bank_accounts
+            .create_manual(carol, sek_bank)
+            .await
+            .unwrap();
+
+        let locked_by_bank = storage
+            .ledgers
+            .find_summary(carol, ledger_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(locked_by_bank.currency_locked);
+        assert!(matches!(
+            storage.ledgers.update(ledger_id, None, Some("USD")).await,
+            Err(StorageError::Conflict(_))
+        ));
+
         storage
             .bank_accounts
-            .create_manual(bob, jpy_bank)
+            .set_assignment(carol, sek_bank_id, None)
             .await
             .unwrap();
-        assert_eq!(storage.currencies.for_user(bob).await.unwrap(), "EUR");
+        let unlocked = storage
+            .ledgers
+            .find_summary(carol, ledger_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!unlocked.currency_locked);
 
-        let carol = user(&storage, "carol").await;
-        let settings = storage.currencies.user_settings(carol).await.unwrap();
-        assert_eq!(settings.currency, DEFAULT_CURRENCY);
-        assert!(!settings.locked);
-
-        assert!(storage.currencies.set_for_user(carol, "ZZZ").await.is_err());
-        storage.currencies.set_for_user(carol, "sek").await.unwrap();
-        assert_eq!(storage.currencies.for_user(carol).await.unwrap(), "SEK");
-
-        let carol_cash = account(&storage, carol, "Cash", AccountType::Asset).await;
-        let carol_food = account(&storage, carol, "Food", AccountType::Expense).await;
         storage
             .transactions
             .create(
+                ledger_id,
                 carol,
                 TransactionDraft {
                     date: day(1),
@@ -1745,11 +1910,16 @@ async fn currencies_catalog_is_seeded_and_user_currency_is_persisted() {
             .await
             .unwrap();
 
-        let locked_settings = storage.currencies.user_settings(carol).await.unwrap();
-        assert_eq!(locked_settings.currency, "SEK");
-        assert!(locked_settings.locked);
+        let locked_by_txn = storage
+            .ledgers
+            .find_summary(carol, ledger_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(locked_by_txn.base_currency, "SEK");
+        assert!(locked_by_txn.currency_locked);
         assert!(matches!(
-            storage.currencies.set_for_user(carol, "USD").await,
+            storage.ledgers.update(ledger_id, None, Some("USD")).await,
             Err(StorageError::Conflict(_))
         ));
     })
@@ -1760,10 +1930,16 @@ async fn currencies_catalog_is_seeded_and_user_currency_is_persisted() {
 async fn original_receipt_metadata_persists_and_transfer_matches_require_same_currency() {
     on_each_database(|storage| async move {
         let id = user(&storage, "ada").await;
-        let card = account(&storage, id, "SEK Card", AccountType::Asset).await;
-        let dining = account(&storage, id, "Dining", AccountType::Expense).await;
+        let ledger_id = personal_ledger(&storage, id).await;
+        storage
+            .ledgers
+            .update(ledger_id, None, Some("SEK"))
+            .await
+            .unwrap();
+        let card = account(&storage, ledger_id, "SEK Card", AccountType::Asset).await;
+        let dining = account(&storage, ledger_id, "Dining", AccountType::Expense).await;
 
-        let mut sek_bank = bank_details("SEK Card", Some(card));
+        let mut sek_bank = bank_details("SEK Card", Some(assign(ledger_id, card)));
         sek_bank.currency = "SEK".to_string();
         let sek_bank_id = storage
             .bank_accounts
@@ -1829,14 +2005,14 @@ async fn original_receipt_metadata_persists_and_transfer_matches_require_same_cu
         let bank_txn_id = pending[0].id;
         assert!(storage
             .bank_transactions
-            .list_transfer_matches(id, bank_txn_id)
+            .list_transfer_matches(ledger_id, bank_txn_id)
             .await
             .unwrap()
             .is_empty());
 
         let prefill = storage
             .bank_transactions
-            .find_pending_prefill(id, bank_txn_id)
+            .find_pending_prefill(ledger_id, bank_txn_id)
             .await
             .unwrap()
             .unwrap();
@@ -1845,6 +2021,7 @@ async fn original_receipt_metadata_persists_and_transfer_matches_require_same_cu
         let txn_id = storage
             .transactions
             .create(
+                ledger_id,
                 id,
                 draft(
                     day(10),
@@ -1874,7 +2051,7 @@ async fn original_receipt_metadata_persists_and_transfer_matches_require_same_cu
 
         let found = storage
             .transactions
-            .find(id, txn_id)
+            .find(ledger_id, txn_id)
             .await
             .unwrap()
             .unwrap();
@@ -1884,24 +2061,36 @@ async fn original_receipt_metadata_persists_and_transfer_matches_require_same_cu
             assert_eq!(entry.original, Some(Money::new(5000, "EUR")));
         }
 
-        assert_eq!(storage.accounts.balance(id, dining).await.unwrap(), 57500);
-        assert_eq!(storage.accounts.balance(id, card).await.unwrap(), -57500);
+        assert_eq!(
+            storage.accounts.balance(ledger_id, dining).await.unwrap(),
+            57500
+        );
+        assert_eq!(
+            storage.accounts.balance(ledger_id, card).await.unwrap(),
+            -57500
+        );
     })
     .await;
 }
 
 #[tokio::test]
-async fn changing_bank_account_currency_clears_balance_and_guards_import_races() {
+async fn bank_import_guards_currency_and_zero_or_min_transfer_edge_cases() {
     on_each_database(|storage| async move {
         let id = user(&storage, "bob").await;
+        let ledger_id = personal_ledger(&storage, id).await;
+        let main_acc = account(&storage, ledger_id, "Main", AccountType::Asset).await;
+        let savings_acc = account(&storage, ledger_id, "Savings", AccountType::Asset).await;
         let bank_a = storage
             .bank_accounts
-            .create_manual(id, bank_details("Main", None))
+            .create_manual(id, bank_details("Main", Some(assign(ledger_id, main_acc))))
             .await
             .unwrap();
         let bank_b = storage
             .bank_accounts
-            .create_manual(id, bank_details("Savings", None))
+            .create_manual(
+                id,
+                bank_details("Savings", Some(assign(ledger_id, savings_acc))),
+            )
             .await
             .unwrap();
 
@@ -1970,51 +2159,39 @@ async fn changing_bank_account_currency_clears_balance_and_guards_import_races()
         for txn in &pending_a {
             assert!(storage
                 .bank_transactions
-                .list_transfer_matches(id, txn.id)
+                .list_transfer_matches(ledger_id, txn.id)
                 .await
                 .unwrap()
                 .is_empty());
         }
-
-        let mut changed = bank_details("Main", None);
-        changed.currency = "JPY".to_string();
-        assert!(storage
-            .bank_accounts
-            .update(id, bank_a, changed)
-            .await
-            .unwrap());
-        let updated = storage
-            .bank_accounts
-            .find(id, bank_a)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(updated.currency, "JPY");
-        assert_eq!(updated.balance, None);
 
         let stale_err = storage
             .bank_transactions
             .import(
                 id,
                 bank_a,
-                "EUR",
+                "JPY",
                 vec![NewBankTransaction {
-                    external_id: "stale-eur".to_string(),
+                    external_id: "stale-jpy".to_string(),
                     date: day(6),
-                    amount: Money::new(-1000, "EUR"),
+                    amount: Money::new(-1000, "JPY"),
                     original: None,
-                    description: "Stale EUR".to_string(),
+                    description: "Stale JPY".to_string(),
                     reference: None,
                 }],
-                Some(Money::new(99999, "EUR")),
+                Some(Money::new(99999, "JPY")),
                 true,
             )
             .await
             .unwrap_err();
-        assert!(matches!(
-            stale_err,
-            crate::storage::StorageError::Conflict(_)
-        ));
+        assert!(matches!(stale_err, StorageError::Conflict(_)));
+
+        let connection_id = connection(&storage, id, Some(bank_a)).await;
+        let connect_mismatch = storage
+            .bank_accounts
+            .connect_to_provider(id, bank_a, connection_id, provider_account("uid-1", None))
+            .await;
+        assert!(matches!(connect_mismatch, Err(StorageError::Conflict(_))));
 
         let after_stale = storage
             .bank_accounts
@@ -2022,8 +2199,8 @@ async fn changing_bank_account_currency_clears_balance_and_guards_import_races()
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(after_stale.currency, "JPY");
-        assert_eq!(after_stale.balance, None);
+        assert_eq!(after_stale.currency, "EUR");
+        assert_eq!(after_stale.balance, Some(Money::new(10000, "EUR")));
         assert_eq!(after_stale.last_synced_at, None);
         assert_eq!(
             storage
@@ -2045,20 +2222,19 @@ async fn transaction_draft_and_store_reject_currency_mismatches() {
 
     on_each_database(|storage| async move {
         let id = user(&storage, "carol").await;
-        let cash = account(&storage, id, "Cash", AccountType::Asset).await;
-        let food = account(&storage, id, "Food", AccountType::Expense).await;
-
-        let mut sek_bank_details = bank_details("SEK Main", Some(cash));
-        sek_bank_details.currency = "SEK".to_string();
+        let ledger_id = personal_ledger(&storage, id).await;
         storage
-            .bank_accounts
-            .create_manual(id, sek_bank_details)
+            .ledgers
+            .update(ledger_id, None, Some("SEK"))
             .await
             .unwrap();
+        let cash = account(&storage, ledger_id, "Cash", AccountType::Asset).await;
+        let food = account(&storage, ledger_id, "Food", AccountType::Expense).await;
+        let access = LedgerAccess::test_access(id, ledger_id, LedgerRole::Owner, "SEK");
 
         let eur_bank = storage
             .bank_accounts
-            .create_manual(id, bank_details("EUR Card", Some(cash)))
+            .create_manual(id, bank_details("EUR Card", None))
             .await
             .unwrap();
         storage
@@ -2107,7 +2283,7 @@ async fn transaction_draft_and_store_reject_currency_mismatches() {
                 },
             ],
         };
-        assert!(transaction_draft(&storage, cross_currency_req, id, None)
+        assert!(transaction_draft(&storage, cross_currency_req, &access, None)
             .await
             .is_err());
 
@@ -2134,7 +2310,7 @@ async fn transaction_draft_and_store_reject_currency_mismatches() {
                 },
             ],
         };
-        assert!(transaction_draft(&storage, same_orig_req, id, None)
+        assert!(transaction_draft(&storage, same_orig_req, &access, None)
             .await
             .is_err());
 
@@ -2147,13 +2323,14 @@ async fn transaction_draft_and_store_reject_currency_mismatches() {
                 entry(cash, EntryType::Credit, "10.00"),
             ],
         };
-        assert!(transaction_draft(&storage, wrong_entry_currency, id, None)
+        assert!(transaction_draft(&storage, wrong_entry_currency, &access, None)
             .await
             .is_err());
 
         let direct = storage
             .transactions
             .create(
+                ledger_id,
                 id,
                 draft(
                     day(12),
@@ -2171,66 +2348,207 @@ async fn transaction_draft_and_store_reject_currency_mismatches() {
 }
 
 #[tokio::test]
-async fn another_users_account_cannot_be_posted_to() {
+async fn another_ledgers_account_cannot_be_posted_to() {
     on_each_database(|storage| async move {
-        let alice = user(&storage, "alice").await;
-        let bob = user(&storage, "bob").await;
+        let (_, alice_ledger) = user_ledger(&storage, "alice").await;
+        let (bob, bob_ledger) = user_ledger(&storage, "bob").await;
+        let alice_cash = account(&storage, alice_ledger, "Alice Cash", AccountType::Asset).await;
+        let bob_cash = account(&storage, bob_ledger, "Bob Cash", AccountType::Asset).await;
+        let bob_food = account(&storage, bob_ledger, "Bob Food", AccountType::Expense).await;
 
-        let alice_cash = account(&storage, alice, "Alice Cash", AccountType::Asset).await;
-        let bob_cash = account(&storage, bob, "Bob Cash", AccountType::Asset).await;
-        let bob_food = account(&storage, bob, "Bob Food", AccountType::Expense).await;
-
-        let create_err = storage
-            .transactions
-            .create(
-                bob,
-                draft(
-                    day(15),
-                    "Cross-user attempt",
-                    vec![
-                        entry(alice_cash, EntryType::Debit, "50.00"),
-                        entry(bob_cash, EntryType::Credit, "50.00"),
-                    ],
-                ),
-            )
-            .await;
-        assert!(matches!(create_err, Err(StorageError::Conflict(_))));
+        let cross = draft(
+            day(15),
+            "Cross-ledger",
+            vec![entry(alice_cash, EntryType::Debit, "20.00"), entry(bob_cash, EntryType::Credit, "20.00")],
+        );
+        assert!(matches!(storage.transactions.create(bob_ledger, bob, cross.clone()).await, Err(StorageError::Conflict(_))));
 
         let bob_txn = storage
             .transactions
+            .create(bob_ledger, bob, draft(day(15), "Valid", vec![entry(bob_food, EntryType::Debit, "20.00"), entry(bob_cash, EntryType::Credit, "20.00")]))
+            .await
+            .unwrap();
+        assert!(matches!(storage.transactions.update(bob_ledger, bob_txn, cross).await, Err(StorageError::Conflict(_))));
+
+        let alice_balances = storage.accounts.balances(alice_ledger).await.unwrap();
+        assert_eq!(alice_balances.len(), 1);
+        assert_eq!(alice_balances[0].balance, Money::new(0, "EUR"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn personal_ledger_is_provisioned_for_all_user_creation_paths() {
+    on_each_database(|storage| async move {
+        let first = storage.users.create_first(password_user("first")).await.unwrap().unwrap();
+        let second = user(&storage, "second").await;
+        let oidc = storage
+            .users
+            .upsert_oidc("oidc_user", "oidc@example.com", &OidcIdentity { provider: "1".into(), subject: "sub-1".into() })
+            .await
+            .unwrap();
+
+        for uid in [first, second, oidc] {
+            let ledgers = storage.ledgers.list_for_user(uid, false).await.unwrap();
+            assert_eq!(ledgers.len(), 1);
+            assert_eq!((ledgers[0].kind, ledgers[0].role), (LedgerKind::Personal, LedgerRole::Owner));
+            assert_eq!(ledgers[0].base_currency, DEFAULT_CURRENCY);
+            assert_eq!(storage.users.find_current(uid).await.unwrap().unwrap().pending_invitations, 0);
+        }
+
+        assert_eq!(storage.users.find_by_identifier("first").await.unwrap().map(|u| u.id), Some(first));
+        assert_eq!(storage.users.find_by_identifier("second@example.com").await.unwrap().map(|u| u.id), Some(second));
+        assert_eq!(storage.users.find_by_identifier("nobody").await.unwrap(), None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn shared_ledger_members_invitations_archiving_and_last_owner_guard() {
+    on_each_database(|storage| async move {
+        let (ada, ada_personal) = user_ledger(&storage, "ada").await;
+        let bob = user(&storage, "bob").await;
+        let carol = user(&storage, "carol").await;
+        let ledgers = &storage.ledgers;
+
+        assert!(matches!(ledgers.invite(ada_personal, ada, bob, LedgerRole::Editor).await, Err(StorageError::Conflict(_))));
+        assert!(matches!(ledgers.set_archived(ada, ada_personal, true).await, Err(StorageError::Conflict(_))));
+
+        let shared = shared_ledger(&storage, ada, "Household", "SEK").await;
+        assert_eq!((shared.kind, shared.role, shared.base_currency.as_str()), (LedgerKind::Shared, LedgerRole::Owner, "SEK"));
+        ledgers.update(shared.id, Some("Home Budget"), None).await.unwrap();
+
+        let invite_id = ledgers.invite(shared.id, ada, bob, LedgerRole::Editor).await.unwrap();
+        assert_eq!(storage.users.find_current(bob).await.unwrap().unwrap().pending_invitations, 1);
+        assert!(matches!(ledgers.invite(shared.id, ada, bob, LedgerRole::Viewer).await, Err(StorageError::Conflict(_))));
+
+        assert_eq!(ledgers.respond_invitation(bob, invite_id, false).await.unwrap(), Some(shared.id));
+        assert_eq!(storage.users.find_current(bob).await.unwrap().unwrap().pending_invitations, 0);
+        assert_eq!(role_of(&storage, bob, shared.id).await, None);
+
+        let reinvite_id = ledgers.invite(shared.id, ada, bob, LedgerRole::Editor).await.unwrap();
+        let pending = ledgers.list_pending_invitations_for_user(bob).await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].ledger_name, "Home Budget");
+
+        assert_eq!(ledgers.respond_invitation(bob, reinvite_id, true).await.unwrap(), Some(shared.id));
+        assert_eq!(role_of(&storage, bob, shared.id).await, Some(LedgerRole::Editor));
+        assert!(matches!(ledgers.invite(shared.id, ada, bob, LedgerRole::Viewer).await, Err(StorageError::Conflict(_))));
+
+        let carol_invite_id = ledgers.invite(shared.id, ada, carol, LedgerRole::Viewer).await.unwrap();
+        assert!(ledgers.revoke_invitation(shared.id, carol_invite_id).await.unwrap());
+        assert!(ledgers.list_pending_invitations_for_user(carol).await.unwrap().is_empty());
+
+        assert!(matches!(ledgers.set_member_role(shared.id, ada, LedgerRole::Editor).await, Err(StorageError::Conflict(_))));
+        assert!(matches!(ledgers.remove_member(shared.id, ada, true).await, Err(StorageError::Conflict(_))));
+
+        ledgers.set_member_role(shared.id, bob, LedgerRole::Owner).await.unwrap();
+        ledgers.set_member_role(shared.id, ada, LedgerRole::Viewer).await.unwrap();
+        assert_eq!(role_of(&storage, ada, shared.id).await, Some(LedgerRole::Viewer));
+        ledgers.remove_member(shared.id, ada, true).await.unwrap();
+        assert_eq!(role_of(&storage, ada, shared.id).await, None);
+
+        ledgers.set_archived(bob, shared.id, true).await.unwrap();
+        assert!(ledgers.list_for_user(bob, false).await.unwrap().iter().all(|l| l.id != shared.id));
+        assert!(ledgers.list_for_user(bob, true).await.unwrap().iter().any(|l| l.id == shared.id && l.archived));
+        ledgers.set_archived(bob, shared.id, false).await.unwrap();
+        let details = ledgers
+            .list_details_for_user(bob, true)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|d| d.ledger.id == shared.id)
+            .unwrap();
+        assert!(!details.ledger.archived);
+        assert_eq!(details.members.len(), 1);
+        assert!(details.members[0].email.is_some());
+
+        let reinvite_ada = ledgers.invite(shared.id, bob, ada, LedgerRole::Viewer).await.unwrap();
+        ledgers.respond_invitation(ada, reinvite_ada, true).await.unwrap();
+        let ada_details = ledgers
+            .list_details_for_user(ada, true)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|d| d.ledger.id == shared.id)
+            .unwrap();
+        let bob_view = ada_details.members.iter().find(|m| m.user_id == bob).unwrap();
+        let self_view = ada_details.members.iter().find(|m| m.user_id == ada).unwrap();
+        assert_eq!(bob_view.email, None);
+        assert!(self_view.email.is_some());
+
+        let pending_carol = ledgers.invite(shared.id, bob, carol, LedgerRole::Viewer).await.unwrap();
+        ledgers.set_archived(bob, shared.id, true).await.unwrap();
+        assert!(matches!(ledgers.update(shared.id, Some("Nope"), None).await, Err(StorageError::Conflict(_))));
+        assert!(matches!(ledgers.revoke_invitation(shared.id, pending_carol).await, Err(StorageError::Conflict(_))));
+        assert!(matches!(ledgers.remove_member(shared.id, ada, false).await, Err(StorageError::Conflict(_))));
+        ledgers.remove_member(shared.id, ada, true).await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn bank_assignments_enforce_rules_and_preserve_historical_isolation() {
+    on_each_database(|storage| async move {
+        let (ada, ada_personal) = user_ledger(&storage, "ada").await;
+        let bob = user(&storage, "bob").await;
+        let ada_cash = account(&storage, ada_personal, "Ada Cash", AccountType::Asset).await;
+
+        let shared = shared_ledger(&storage, ada, "Shared EUR", "EUR").await;
+        let shared_bank_acc = account(&storage, shared.id, "Shared Checking", AccountType::Asset).await;
+        let shared_expense = account(&storage, shared.id, "Groceries", AccountType::Expense).await;
+
+        let sek_shared = shared_ledger(&storage, ada, "Shared SEK", "SEK").await;
+        let sek_acc = account(&storage, sek_shared.id, "SEK Cash", AccountType::Asset).await;
+
+        let inv_id = storage.ledgers.invite(shared.id, ada, bob, LedgerRole::Viewer).await.unwrap();
+        storage.ledgers.respond_invitation(bob, inv_id, true).await.unwrap();
+
+        let ba = &storage.bank_accounts;
+        assert!(matches!(ba.create_manual(bob, bank_details("Bob Bank", Some(assign(shared.id, shared_bank_acc)))).await, Err(StorageError::Conflict(_))));
+        assert!(matches!(ba.create_manual(ada, bank_details("EUR Bank", Some(assign(sek_shared.id, sek_acc)))).await, Err(StorageError::Conflict(_))));
+        assert!(matches!(ba.create_manual(ada, bank_details("EUR Bank", Some(assign(shared.id, ada_cash)))).await, Err(StorageError::Conflict(_))));
+
+        storage.ledgers.set_archived(ada, sek_shared.id, true).await.unwrap();
+        let mut sek_bank = bank_details("SEK Bank", Some(assign(sek_shared.id, sek_acc)));
+        sek_bank.currency = "SEK".to_string();
+        assert!(matches!(ba.create_manual(ada, sek_bank).await, Err(StorageError::Conflict(_))));
+
+        storage.ledgers.set_member_role(shared.id, bob, LedgerRole::Editor).await.unwrap();
+
+        let bank_id = ba.create_manual(ada, bank_details("Ada EUR", Some(assign(ada_personal, ada_cash)))).await.unwrap();
+        storage.bank_transactions.import(ada, bank_id, "EUR", vec![bank_transaction("hist-a", day(1), "-20.00")], None, true).await.unwrap();
+
+        ba.set_assignment(ada, bank_id, Some(assign(shared.id, shared_bank_acc))).await.unwrap();
+        storage.bank_transactions.import(ada, bank_id, "EUR", vec![bank_transaction("shared-b", day(2), "-35.00")], None, true).await.unwrap();
+
+        let pending = storage.bank_transactions.list_pending(ada, bank_id).await.unwrap();
+        let hist_a = pending.iter().find(|t| t.external_id == "hist-a").unwrap();
+        let shared_b = pending.iter().find(|t| t.external_id == "shared-b").unwrap();
+        assert_eq!((hist_a.ledger_id, shared_b.ledger_id), (Some(ada_personal), Some(shared.id)));
+        assert_ne!(hist_a.assignment_id, shared_b.assignment_id);
+
+        let prefill_a = storage.bank_transactions.find_pending_prefill(ada_personal, hist_a.id).await.unwrap().unwrap();
+        assert_eq!(prefill_a.internal_account_id, Some(ada_cash));
+        assert!(storage.bank_transactions.find_pending_prefill(shared.id, hist_a.id).await.unwrap().is_none());
+        assert!(storage.bank_transactions.find_pending_prefill(ada_personal, shared_b.id).await.unwrap().is_none());
+
+        let bob_posted = storage
+            .transactions
             .create(
+                shared.id,
                 bob,
-                draft(
-                    day(15),
-                    "Valid Bob txn",
-                    vec![
-                        entry(bob_food, EntryType::Debit, "20.00"),
-                        entry(bob_cash, EntryType::Credit, "20.00"),
-                    ],
-                ),
+                draft(day(2), "Shared Groceries", vec![entry(shared_expense, EntryType::Debit, "35.00"), linked_entry(shared_bank_acc, EntryType::Credit, "35.00", shared_b.id)]),
             )
             .await
             .unwrap();
-        let update_err = storage
-            .transactions
-            .update(
-                bob,
-                bob_txn,
-                draft(
-                    day(15),
-                    "Cross-user update",
-                    vec![
-                        entry(alice_cash, EntryType::Debit, "20.00"),
-                        entry(bob_cash, EntryType::Credit, "20.00"),
-                    ],
-                ),
-            )
-            .await;
-        assert!(matches!(update_err, Err(StorageError::Conflict(_))));
+        assert_eq!(status_of(&storage, ada, bank_id, shared_b.id).await, "linked");
+        assert_eq!(storage.transactions.find(shared.id, bob_posted).await.unwrap().unwrap().created_by_user_id, Some(bob));
 
-        let alice_balances = storage.accounts.balances(alice).await.unwrap();
-        assert_eq!(alice_balances.len(), 1);
-        assert_eq!(alice_balances[0].balance, Money::new(0, "EUR"));
+        let bob_bank = ba.create_manual(bob, bank_details("Bob EUR", Some(assign(shared.id, shared_bank_acc)))).await.unwrap();
+        assert!(ba.find(bob, bob_bank).await.unwrap().unwrap().assignment.is_some());
+        storage.ledgers.set_member_role(shared.id, bob, LedgerRole::Viewer).await.unwrap();
+        assert!(ba.find(bob, bob_bank).await.unwrap().unwrap().assignment.is_none());
     })
     .await;
 }

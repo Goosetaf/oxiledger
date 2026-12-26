@@ -2,35 +2,60 @@ use crate::components::ui::{
     metrics, table, ButtonLink, Cell, Column, EmptyState, Heading, Metric, Metrics, Page,
     PageHeader, Row, Table,
 };
-use crate::models::transaction::{net_position, AccountBalance};
+use crate::layouts::signed_in::use_active_ledger;
+use crate::models::{
+    currency::Money,
+    transaction::{net_position, AccountBalance},
+};
 use dioxus::prelude::*;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
-#[get("/api/dashboard/balances")]
-async fn get_account_balances() -> Result<Vec<AccountBalance>, ServerFnError> {
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct DashboardBalances {
+    currency: String,
+    balances: Vec<AccountBalance>,
+}
+
+#[get("/api/ledgers/:ledger_id/balances")]
+async fn get_account_balances(ledger_id: Uuid) -> Result<DashboardBalances, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::require_ledger_role;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = require_ledger_role(ledger_id, LedgerRole::Viewer).await?;
+        let balances = storage.accounts.balances(access.ledger_id()).await?;
 
-        return Ok(storage.accounts.balances(user_id).await?);
+        return Ok(DashboardBalances {
+            currency: access.base_currency().to_string(),
+            balances,
+        });
     }
 
     #[allow(unreachable_code)]
-    Ok(vec![])
+    Err(ServerFnError::new("Server only"))
 }
 
 #[component]
-pub fn Dashboard() -> Element {
-    let balances = use_loader(get_account_balances)?.read().clone();
+pub fn Dashboard(ledger_id: Uuid) -> Element {
+    let active_ledger = use_active_ledger();
+    let data = use_loader(use_reactive!(|ledger_id| get_account_balances(ledger_id)))?
+        .read()
+        .clone();
+    let balances = data.balances;
+    let can_write = active_ledger.can_write(ledger_id);
 
     let active_accounts = balances.len();
     let positive_accounts = balances
         .iter()
         .filter(|balance| balance.balance.amount >= 0)
         .count();
-    let total_balance = net_position(&balances);
+    let total_balance = if balances.is_empty() {
+        Some(Money::zero(data.currency))
+    } else {
+        net_position(&balances)
+    };
     let formatted_total = total_balance
         .as_ref()
         .map(ToString::to_string)
@@ -63,9 +88,11 @@ pub fn Dashboard() -> Element {
                     EmptyState {
                         title: "No accounts yet",
                         description: "Create your first account to start seeing balances here.",
-                        ButtonLink {
-                            to: crate::Route::Accounts {},
-                            "Create an account"
+                        if can_write {
+                            ButtonLink {
+                                to: crate::Route::Accounts { ledger_id },
+                                "Create an account"
+                            }
                         }
                     }
                 } else {

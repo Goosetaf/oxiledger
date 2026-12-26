@@ -6,34 +6,35 @@ use crate::components::ui::{
 use dioxus::prelude::*;
 use uuid::Uuid;
 
+use crate::layouts::signed_in::use_active_ledger;
 use crate::models::transaction::{EntryType, JournalEntry, Transaction};
 
-#[get("/api/transactions")]
-async fn list_transactions() -> Result<Vec<Transaction>, ServerFnError> {
+#[get("/api/ledgers/:ledger_id/transactions")]
+async fn list_transactions(ledger_id: Uuid) -> Result<Vec<Transaction>, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::require_ledger_role;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = require_ledger_role(ledger_id, LedgerRole::Viewer).await?;
 
-        return Ok(storage.transactions.list(user_id).await?);
+        return Ok(storage.transactions.list(access.ledger_id()).await?);
     }
 
     #[allow(unreachable_code)]
     Ok(vec![])
 }
 
-#[post("/api/transactions/:id/delete")]
-async fn delete_transaction(id: Uuid) -> Result<(), ServerFnError> {
+#[post("/api/ledgers/:ledger_id/transactions/:id/delete")]
+async fn delete_transaction(ledger_id: Uuid, id: Uuid) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::require_writable_ledger;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = require_writable_ledger(ledger_id, LedgerRole::Editor).await?;
 
-        if !storage.transactions.delete(user_id, id).await? {
+        if !storage.transactions.delete(access.ledger_id(), id).await? {
             return Err(ServerFnError::new("Transaction not found"));
         }
     }
@@ -55,14 +56,17 @@ fn entry_original_label(entry: &JournalEntry) -> Option<String> {
 }
 
 #[component]
-pub fn Transactions() -> Element {
-    let mut txns_resource = use_loader(list_transactions)?;
-    let accounts = use_loader(list_accounts_for_txn)?.read().clone();
+pub fn Transactions(ledger_id: Uuid) -> Element {
+    let can_write = use_active_ledger().can_write(ledger_id);
+    let mut txns_resource = use_loader(use_reactive!(|ledger_id| list_transactions(ledger_id)))?;
+    let accounts = use_loader(use_reactive!(|ledger_id| list_accounts_for_txn(ledger_id)))?
+        .read()
+        .clone();
     let mut action_error = use_signal(|| None::<String>);
 
     let handle_delete = move |id: Uuid| async move {
         action_error.set(None);
-        match delete_transaction(id).await {
+        match delete_transaction(ledger_id, id).await {
             Ok(_) => txns_resource.restart(),
             Err(err) => action_error.set(Some(err.to_string())),
         }
@@ -89,10 +93,12 @@ pub fn Transactions() -> Element {
                 title: "Transactions",
                 subtitle: "Review activity and create manual entries.",
                 hide_subtitle_on_mobile: true,
-                ButtonLink {
-                    class: "max-tablet:hidden",
-                    to: crate::Route::NewTransaction {},
-                    "New transaction"
+                if can_write {
+                    ButtonLink {
+                        class: "max-tablet:hidden",
+                        to: crate::Route::NewTransaction { ledger_id },
+                        "New transaction"
+                    }
                 }
             }
 
@@ -210,21 +216,24 @@ pub fn Transactions() -> Element {
                                                     }
                                                 }
                                             }
-                                            div { class: "flex flex-wrap items-center gap-2 tablet:justify-end",
-                                                ButtonLink {
-                                                    kind: button::Kind::Secondary,
-                                                    size: button::Size::Small,
-                                                    to: crate::Route::EditTransaction {
-                                                        id: txn.id,
-                                                    },
-                                                    "Edit"
-                                                }
-                                                Button {
-                                                    kind: button::Kind::Danger,
-                                                    size: button::Size::Small,
-                                                    class: "max-tablet:ml-auto",
-                                                    onclick: move |_| handle_delete(txn.id),
-                                                    "Delete"
+                                            if can_write {
+                                                div { class: "flex flex-wrap items-center gap-2 tablet:justify-end",
+                                                    ButtonLink {
+                                                        kind: button::Kind::Secondary,
+                                                        size: button::Size::Small,
+                                                        to: crate::Route::EditTransaction {
+                                                            ledger_id,
+                                                            id: txn.id,
+                                                        },
+                                                        "Edit"
+                                                    }
+                                                    Button {
+                                                        kind: button::Kind::Danger,
+                                                        size: button::Size::Small,
+                                                        class: "max-tablet:ml-auto",
+                                                        onclick: move |_| handle_delete(txn.id),
+                                                        "Delete"
+                                                    }
                                                 }
                                             }
                                         }

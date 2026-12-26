@@ -1,55 +1,17 @@
 use crate::{
-    components::{
-        currency::input::CurrencyInput,
-        ui::{button, Button, Card, Field, Heading, Notice, Page, PageHeader, Tone},
-    },
-    models::currency::LedgerCurrencySettings,
+    components::ui::{button, Button, Card, Chip, Heading, Notice, Page, PageHeader, Tone},
+    layouts::signed_in::use_active_ledger,
     navigation::{Destination, NavPreferences, SHORTCUT_SLOTS},
     preferences::use_preferences,
+    Route,
 };
 use dioxus::prelude::*;
 use dioxus_free_icons::{
-    icons::ld_icons::{LdChevronDown, LdChevronUp, LdEye, LdEyeOff, LdPlus},
+    icons::ld_icons::{
+        LdBookOpen, LdChevronDown, LdChevronRight, LdChevronUp, LdEye, LdEyeOff, LdPlus,
+    },
     Icon,
 };
-
-#[get("/api/settings/currency")]
-pub async fn get_ledger_currency_settings() -> Result<LedgerCurrencySettings, ServerFnError> {
-    #[cfg(feature = "server")]
-    {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
-        return Ok(storage.currencies.user_settings(user_id).await?);
-    }
-
-    #[allow(unreachable_code)]
-    Err(ServerFnError::new("Server only"))
-}
-
-#[post("/api/settings/currency")]
-pub async fn update_ledger_currency(currency: String) -> Result<String, ServerFnError> {
-    #[cfg(feature = "server")]
-    {
-        use crate::models::currency::normalize_currency_code;
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
-        let normalized = normalize_currency_code(&currency)
-            .ok_or_else(|| ServerFnError::new("Currency must be a 3-letter ISO code"))?;
-        storage
-            .currencies
-            .set_for_user(user_id, &normalized)
-            .await
-            .map_err(|err| ServerFnError::new(err.to_string()))?;
-        return Ok(normalized);
-    }
-
-    #[allow(unreachable_code)]
-    Err(ServerFnError::new("Server only"))
-}
 
 #[component]
 pub fn Customize() -> Element {
@@ -65,7 +27,7 @@ pub fn Customize() -> Element {
                 Notice { tone: Tone::Error, "Not saved, so the change was undone: {err}" }
             }
 
-            LedgerCurrencyCard {}
+            LedgersSettingsEntry {}
 
             Card {
                 div { class: "flex items-center justify-between gap-3",
@@ -127,101 +89,32 @@ pub fn Customize() -> Element {
 }
 
 #[component]
-fn LedgerCurrencyCard() -> Element {
-    let settings_resource = use_server_future(get_ledger_currency_settings)?;
-    let mut currency = use_signal(String::new);
-    let mut saved_currency = use_signal(String::new);
-    let mut locked = use_signal(|| false);
-    let mut initialized = use_signal(|| false);
-    let mut saving = use_signal(|| false);
-    let mut error_msg = use_signal(|| None::<String>);
-    let mut saved_msg = use_signal(|| false);
-
-    if let Some(Ok(settings)) = settings_resource.read().as_ref() {
-        if !initialized() {
-            currency.set(settings.currency.clone());
-            saved_currency.set(settings.currency.clone());
-            locked.set(settings.locked);
-            initialized.set(true);
-        }
-    }
-
-    let load_error = match settings_resource.read().as_ref() {
-        Some(Err(err)) => Some(err.to_string()),
-        _ => None,
-    };
-
-    let unchanged = currency().trim().eq_ignore_ascii_case(&saved_currency());
-
-    let on_submit = move |event: Event<FormData>| {
-        event.prevent_default();
-        if locked() || saving() {
-            return;
-        }
-        let next_currency = currency();
-        error_msg.set(None);
-        saved_msg.set(false);
-        saving.set(true);
-
-        spawn(async move {
-            match update_ledger_currency(next_currency).await {
-                Ok(updated) => {
-                    currency.set(updated.clone());
-                    saved_currency.set(updated);
-                    saved_msg.set(true);
-                }
-                Err(err) => {
-                    error_msg.set(Some(err.to_string()));
-                }
-            }
-            saving.set(false);
-        });
-    };
+fn LedgersSettingsEntry() -> Element {
+    let invite_count = use_active_ledger().pending_invitations();
 
     rsx! {
-        Card { title: "Ledger currency",
-            if let Some(err) = load_error {
-                Notice { tone: Tone::Error, "Failed to load ledger currency: {err}" }
-            } else if !initialized() {
-                Notice { tone: Tone::Info, "Loading ledger currency..." }
-            } else {
-                if let Some(err) = error_msg() {
-                    Notice { tone: Tone::Error, "{err}" }
+        Link {
+            to: Route::LedgersSettings {},
+            class: "group flex items-center justify-between gap-3 rounded-card bg-s1 px-4 py-4 transition hover:bg-s2 focus-visible:outline-2 focus-visible:outline-sun tablet:px-6 tablet:py-5",
+            div { class: "flex min-w-0 items-center gap-3.5",
+                span { class: "grid size-10 shrink-0 place-items-center rounded-lg bg-s2 text-lilac group-hover:bg-s3",
+                    Icon { class: "size-5", icon: LdBookOpen }
                 }
-                if saved_msg() {
-                    Notice { tone: Tone::Success, "Ledger currency updated to {saved_currency()}." }
-                }
-
-                form { class: "flex flex-col items-start gap-3", onsubmit: on_submit,
-                    Field { label: "Currency", r#for: "ledger-currency",
-                        CurrencyInput {
-                            id: "ledger-currency",
-                            value: currency,
-                            disabled: locked() || saving(),
-                        }
-                        if locked() {
-                            span { class: "text-sm text-t3",
-                                "Locked because this ledger already has transactions."
-                            }
+                span { class: "font-semibold text-t1", "Ledgers" }
+            }
+            div { class: "flex shrink-0 items-center gap-2",
+                if invite_count > 0 {
+                    Chip { tone: Tone::Warning,
+                        if invite_count == 1 {
+                            "1 invite"
                         } else {
-                            span { class: "text-sm text-t3",
-                                "Used for all journal entries in this ledger. Can be changed until your first transaction is posted."
-                            }
+                            "{invite_count} invites"
                         }
                     }
-
-                    if !locked() {
-                        Button {
-                            size: button::Size::Small,
-                            r#type: "submit",
-                            disabled: saving() || unchanged,
-                            if saving() {
-                                "Saving..."
-                            } else {
-                                "Save currency"
-                            }
-                        }
-                    }
+                }
+                Icon {
+                    class: "size-5 text-t3 transition-transform group-hover:translate-x-0.5 group-hover:text-t1",
+                    icon: LdChevronRight
                 }
             }
         }

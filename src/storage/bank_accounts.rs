@@ -5,13 +5,21 @@ use uuid::Uuid;
 use super::StorageResult;
 use crate::bank_sync::provider::ProviderBankAccount;
 use crate::models::bank_sync::{BankAccountRecord, BankAccountSummary};
+pub use crate::models::bank_sync::BankAccountAssignmentTarget;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BankAccountDetails {
     pub name: String,
     pub iban: Option<String>,
     pub currency: String,
-    pub internal_account_id: Option<Uuid>,
+    pub assignment: Option<BankAccountAssignmentTarget>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BankAccountUpdate {
+    pub name: String,
+    pub iban: Option<String>,
+    pub assignment: Option<BankAccountAssignmentTarget>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,7 +117,14 @@ pub trait BankAccountRepository: Send + Sync {
         &self,
         user_id: Uuid,
         id: Uuid,
-        details: BankAccountDetails,
+        details: BankAccountUpdate,
+    ) -> StorageResult<bool>;
+
+    async fn set_assignment(
+        &self,
+        user_id: Uuid,
+        id: Uuid,
+        assignment: Option<BankAccountAssignmentTarget>,
     ) -> StorageResult<bool>;
 
     async fn delete(&self, user_id: Uuid, id: Uuid) -> StorageResult<bool>;
@@ -119,7 +134,7 @@ pub trait BankAccountRepository: Send + Sync {
         user_id: Uuid,
         connection_id: Uuid,
         account: ProviderAccount,
-        internal_account_id: Option<Uuid>,
+        assignment: Option<BankAccountAssignmentTarget>,
     ) -> StorageResult<Uuid>;
 
     async fn connect_to_provider(

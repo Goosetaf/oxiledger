@@ -1,9 +1,20 @@
 use crate::components::ui::{
-    button, Button, ButtonLink, Card, Chip, Field, Notice, Page, PageHeader, Select, Tone,
+    button, Button, ButtonLink, Card, Chip, Notice, Page, PageHeader, Tone,
 };
 use crate::models::bank_sync::ProviderBankAccountInfo;
 use dioxus::prelude::*;
 use uuid::Uuid;
+
+#[derive(Clone, PartialEq)]
+struct MappingRow {
+    uid: String,
+    name: Option<String>,
+    iban: Option<String>,
+    currency: String,
+    ledger_id: String,
+    internal_account_id: String,
+    already_linked: bool,
+}
 
 #[get("/api/bank-sync/connection/:connection_id/source-account")]
 async fn get_connection_source_bank_account_id(
@@ -11,10 +22,7 @@ async fn get_connection_source_bank_account_id(
 ) -> Result<Option<Uuid>, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         return Ok(storage
             .bank_accounts
@@ -33,10 +41,7 @@ pub async fn list_connection_accounts(
 ) -> Result<Vec<crate::models::bank_sync::BankAccountRecord>, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         return Ok(storage
             .bank_accounts
@@ -48,44 +53,49 @@ pub async fn list_connection_accounts(
     Ok(vec![])
 }
 
+#[cfg(feature = "server")]
+async fn find_provider_account(
+    storage: &crate::storage::Storage,
+    user_id: Uuid,
+    connection_id: Uuid,
+    provider_account_uid: &str,
+) -> Result<(Option<Uuid>, crate::storage::bank_accounts::ProviderAccount), ServerFnError> {
+    let connection = storage
+        .bank_accounts
+        .find_connection(user_id, connection_id)
+        .await?
+        .ok_or_else(|| ServerFnError::new("Connection not found"))?;
+    let account = connection
+        .provider_accounts
+        .into_iter()
+        .find(|a| a.uid == provider_account_uid)
+        .map(|a| crate::storage::bank_accounts::ProviderAccount {
+            uid: a.uid,
+            name: a.name,
+            iban: a.iban,
+            currency: a.currency,
+        })
+        .ok_or_else(|| ServerFnError::new("Provider account not found on this connection"))?;
+    Ok((connection.source_bank_account_id, account))
+}
+
 #[post("/api/bank-sync/connection/:connection_id/map")]
 pub async fn map_bank_account(
     connection_id: Uuid,
     provider_account_uid: String,
-    provider_account_name: Option<String>,
-    provider_account_iban: Option<String>,
-    provider_account_currency: String,
-    internal_account_id: Option<Uuid>,
+    assignment: Option<crate::models::bank_sync::BankAccountAssignmentTarget>,
 ) -> Result<Uuid, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::{
-            server::auth::{extract_context, require_auth},
-            storage::bank_accounts::ProviderAccount,
-        };
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
-
-        storage
-            .bank_accounts
-            .find_connection(user_id, connection_id)
-            .await?
-            .ok_or_else(|| ServerFnError::new("Connection not found"))?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
+        let (_, account) =
+            find_provider_account(&storage, user_id, connection_id, &provider_account_uid).await?;
+        let assignment =
+            super::resolve_assignment_target(&storage, user_id, assignment, None).await?;
 
         return Ok(storage
             .bank_accounts
-            .map_provider_account(
-                user_id,
-                connection_id,
-                ProviderAccount {
-                    uid: provider_account_uid,
-                    name: provider_account_name,
-                    iban: provider_account_iban,
-                    currency: provider_account_currency,
-                },
-                internal_account_id,
-            )
+            .map_provider_account(user_id, connection_id, account, assignment)
             .await?);
     }
 
@@ -98,19 +108,10 @@ pub async fn link_existing_bank_account(
     connection_id: Uuid,
     bank_account_id: Uuid,
     provider_account_uid: String,
-    provider_account_name: Option<String>,
-    provider_account_iban: Option<String>,
-    provider_account_currency: String,
 ) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::{
-            server::auth::{extract_context, require_auth},
-            storage::bank_accounts::ProviderAccount,
-        };
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         let existing = storage
             .bank_accounts
@@ -124,11 +125,8 @@ pub async fn link_existing_bank_account(
             ));
         }
 
-        let source_bank_account_id = storage
-            .bank_accounts
-            .find_connection(user_id, connection_id)
-            .await?
-            .and_then(|connection| connection.source_bank_account_id);
+        let (source_bank_account_id, account) =
+            find_provider_account(&storage, user_id, connection_id, &provider_account_uid).await?;
 
         if source_bank_account_id != Some(bank_account_id) {
             return Err(ServerFnError::new(
@@ -138,17 +136,7 @@ pub async fn link_existing_bank_account(
 
         storage
             .bank_accounts
-            .connect_to_provider(
-                user_id,
-                bank_account_id,
-                connection_id,
-                ProviderAccount {
-                    uid: provider_account_uid,
-                    name: provider_account_name,
-                    iban: provider_account_iban,
-                    currency: provider_account_currency,
-                },
-            )
+            .connect_to_provider(user_id, bank_account_id, connection_id, account)
             .await?;
         crate::server::bank_sync_cache::clear_sync_attempt(bank_account_id);
 
@@ -165,10 +153,7 @@ async fn get_provider_accounts_for_connection(
 ) -> Result<Vec<ProviderBankAccountInfo>, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         let accounts = storage
             .bank_accounts
@@ -205,14 +190,10 @@ async fn get_provider_accounts_for_connection(
 
 #[component]
 pub fn BankAccountMap(connection_id: Uuid) -> Element {
-    let nav = use_navigator();
-    let internal_accounts_resource = use_loader(crate::pages::transactions::list_accounts_for_txn)?;
     let provider_accounts_resource =
         use_server_future(move || get_provider_accounts_for_connection(connection_id))?;
     let source_account_resource =
         use_server_future(move || get_connection_source_bank_account_id(connection_id))?;
-    let mut mapping_error = use_signal(|| None::<String>);
-    let mut mapping_done = use_signal(|| false);
 
     let provider_accounts = match provider_accounts_resource() {
         Some(Ok(list)) => list,
@@ -223,7 +204,13 @@ pub fn BankAccountMap(connection_id: Uuid) -> Element {
                 }
             };
         }
-        None => vec![],
+        None => {
+            return rsx! {
+                Page {
+                    Notice { "Loading provider accounts..." }
+                }
+            };
+        }
     };
 
     let source_bank_account_id = match source_account_resource() {
@@ -235,30 +222,55 @@ pub fn BankAccountMap(connection_id: Uuid) -> Element {
                 }
             };
         }
-        None => None,
+        None => {
+            return rsx! {
+                Page {
+                    Notice { "Loading connection context..." }
+                }
+            };
+        }
     };
 
-    let internal_accounts = internal_accounts_resource.read().clone();
-    let mut selections: Signal<
-        Vec<(String, Option<String>, Option<String>, String, String, bool)>,
-    > = use_signal(|| {
+    rsx! {
+        BankAccountMapForm {
+            key: "{connection_id}",
+            connection_id,
+            provider_accounts,
+            source_bank_account_id,
+        }
+    }
+}
+
+#[component]
+fn BankAccountMapForm(
+    connection_id: Uuid,
+    provider_accounts: Vec<ProviderBankAccountInfo>,
+    source_bank_account_id: Option<Uuid>,
+) -> Element {
+    let nav = use_navigator();
+    let mut mapping_error = use_signal(|| None::<String>);
+    let mut saving = use_signal(|| false);
+
+    let mut selections: Signal<Vec<MappingRow>> = use_signal(|| {
         provider_accounts
             .iter()
-            .map(|a| {
-                (
-                    a.uid.clone(),
-                    a.name.clone(),
-                    a.iban.clone(),
-                    a.currency.clone(),
-                    String::new(),
-                    a.already_linked,
-                )
+            .map(|a| MappingRow {
+                uid: a.uid.clone(),
+                name: a.name.clone(),
+                iban: a.iban.clone(),
+                currency: a.currency.clone(),
+                ledger_id: String::new(),
+                internal_account_id: String::new(),
+                already_linked: a.already_linked,
             })
             .collect()
     });
     let mut selected_uid: Signal<Option<String>> = use_signal(|| {
         if source_bank_account_id.is_some() {
-            provider_accounts.first().map(|a| a.uid.clone())
+            provider_accounts
+                .iter()
+                .find(|a| !a.already_linked)
+                .map(|a| a.uid.clone())
         } else {
             None
         }
@@ -271,6 +283,10 @@ pub fn BankAccountMap(connection_id: Uuid) -> Element {
     };
 
     let handle_save = move |_| async move {
+        if saving() {
+            return;
+        }
+        saving.set(true);
         mapping_error.set(None);
         let sels = selections();
 
@@ -279,77 +295,60 @@ pub fn BankAccountMap(connection_id: Uuid) -> Element {
                 Some(uid) => uid,
                 None => {
                     mapping_error.set(Some("Please select a bank account to link.".to_string()));
+                    saving.set(false);
                     return;
                 }
             };
 
-            let entry = sels.into_iter().find(|s| s.0 == uid);
-            let (_, name, iban, currency, _, _) = match entry {
-                Some(e) => e,
-                None => {
-                    mapping_error.set(Some("Selected bank account not found.".to_string()));
-                    return;
-                }
+            let Some(row) = sels.into_iter().find(|s| s.uid == uid) else {
+                mapping_error.set(Some("Selected bank account not found.".to_string()));
+                saving.set(false);
+                return;
             };
 
-            match link_existing_bank_account(
-                connection_id,
-                source_bank_account_id,
-                uid,
-                name,
-                iban,
-                currency,
-            )
-            .await
-            {
+            match link_existing_bank_account(connection_id, source_bank_account_id, row.uid).await {
                 Ok(_) => {
-                    mapping_done.set(true);
                     let _ = nav.push(crate::Route::BankAccounts {});
                 }
-                Err(e) => mapping_error.set(Some(e.to_string())),
+                Err(e) => {
+                    mapping_error.set(Some(e.to_string()));
+                    saving.set(false);
+                }
             }
             return;
         }
 
-        for (uid, name, iban, currency, internal_id_str, already_linked) in &sels {
-            if *already_linked {
+        let mut parsed = Vec::new();
+        for row in &sels {
+            if row.already_linked {
                 continue;
             }
-
-            let internal_id = if internal_id_str.is_empty() {
-                None
-            } else {
-                match Uuid::parse_str(internal_id_str) {
-                    Ok(id) => Some(id),
-                    Err(_) => {
-                        mapping_error.set(Some(format!(
-                            "Invalid ledger account for: {}",
-                            name.as_deref().or(iban.as_deref()).unwrap_or(uid)
-                        )));
-                        return;
-                    }
-                }
-            };
-
-            match map_bank_account(
-                connection_id,
-                uid.clone(),
-                name.clone(),
-                iban.clone(),
-                currency.clone(),
-                internal_id,
-            )
-            .await
-            {
-                Ok(_) => {}
-                Err(e) => {
-                    mapping_error.set(Some(e.to_string()));
+            match super::parse_assignment_selection(&row.ledger_id, &row.internal_account_id) {
+                Ok(assignment) => parsed.push((row, assignment)),
+                Err(err) => {
+                    let label = row
+                        .name
+                        .as_deref()
+                        .or(row.iban.as_deref())
+                        .unwrap_or(&row.uid);
+                    mapping_error.set(Some(format!("{label}: {err}")));
+                    saving.set(false);
                     return;
                 }
             }
         }
 
-        mapping_done.set(true);
+        for (row, assignment) in parsed {
+            match map_bank_account(connection_id, row.uid.clone(), assignment).await {
+                Ok(_) => {}
+                Err(e) => {
+                    mapping_error.set(Some(e.to_string()));
+                    saving.set(false);
+                    return;
+                }
+            }
+        }
+
         let _ = nav.push(crate::Route::BankAccounts {});
     };
 
@@ -360,7 +359,7 @@ pub fn BankAccountMap(connection_id: Uuid) -> Element {
                 subtitle: if source_bank_account_id.is_some() {
                     "Choose which provider account should be linked to your manual bank account."
                 } else {
-                    "Assign each bank account to a ledger account."
+                    "Optionally assign each bank account to a matching ledger and account."
                 },
             }
 
@@ -381,62 +380,50 @@ pub fn BankAccountMap(connection_id: Uuid) -> Element {
             } else {
                 Card {
                     for (i , account) in provider_accounts.iter().enumerate() {
-                        div { class: "min-w-0 rounded-card bg-s1",
-                            div {
-                                class: "grid gap-4 p-4",
-                                class: if source_bank_account_id.is_none() { "tablet:grid-cols-2" },
-                                div { class: "min-w-0",
-                                    div { class: "flex items-center gap-2",
-                                        div { class: "flex flex-col gap-2",
-                                            span { class: "font-medium text-t1 wrap-anywhere",
-                                                if source_bank_account_id.is_some() {
-                                                    input {
-                                                        r#type: "radio",
-                                                        name: "provider-account",
-                                                        value: "{account.uid}",
-                                                        checked: selected_uid() == Some(account.uid.clone()),
-                                                        oninput: move |event| selected_uid.set(Some(event.value())),
-                                                    }
-                                                }
-                                                {account.name.as_deref().unwrap_or("Unnamed")}
-                                                if account.already_linked {
-                                                    Chip { tone: Tone::Warning,
-                                                        "Already linked"
-                                                    }
-                                                }
-                                            }
-                                            if let Some(iban) = account.iban.as_deref() {
-                                                span { class: "text-sm text-t3 font-figures font-semibold tabular-nums wrap-anywhere",
-                                                    "{iban}"
-                                                }
-                                            }
-                                            span { class: "text-sm text-t3",
-                                                "{account.currency}"
-                                            }
+                        div { class: "min-w-0 rounded-card bg-s1 p-4 flex flex-col gap-4",
+                            div { class: "min-w-0 flex flex-col gap-1",
+                                span { class: "flex flex-wrap items-center gap-2 font-medium text-t1 wrap-anywhere",
+                                    if source_bank_account_id.is_some() {
+                                        input {
+                                            r#type: "radio",
+                                            name: "provider-account",
+                                            value: "{account.uid}",
+                                            disabled: account.already_linked,
+                                            checked: selected_uid() == Some(account.uid.clone()),
+                                            oninput: move |event| selected_uid.set(Some(event.value())),
+                                        }
+                                    }
+                                    {account.name.as_deref().unwrap_or("Unnamed")}
+                                    if account.already_linked {
+                                        Chip { tone: Tone::Warning,
+                                            "Already linked"
                                         }
                                     }
                                 }
-                                if source_bank_account_id.is_none() {
-                                    Field { label: "Ledger account", r#for: "ledger-account-{i}",
-                                        Select {
-                                            id: "ledger-account-{i}",
-                                            onchange: move |value| {
-                                                selections.write()[i].4 = value;
-                                            },
-                                            option {
-                                                value: "",
-                                                disabled: true,
-                                                selected: selections()[i].4.is_empty(),
-                                                "Select a ledger account"
-                                            }
-                                            for acc in internal_accounts.iter() {
-                                                option {
-                                                    value: "{acc.id}",
-                                                    selected: selections()[i].4 == acc.id.to_string(),
-                                                    "{acc.label()}"
-                                                }
-                                            }
-                                        }
+                                if let Some(iban) = account.iban.as_deref() {
+                                    span { class: "text-sm text-t3 font-figures font-semibold tabular-nums wrap-anywhere",
+                                        "{iban}"
+                                    }
+                                }
+                                span { class: "text-sm text-t3",
+                                    "{account.currency}"
+                                }
+                            }
+                            if source_bank_account_id.is_none() && !account.already_linked {
+                                div { class: "grid gap-4 tablet:grid-cols-2",
+                                    super::AssignmentFields {
+                                        id_prefix: format!("map-account-{i}"),
+                                        currency: account.currency.clone(),
+                                        ledger_id: selections()[i].ledger_id.clone(),
+                                        internal_account_id: selections()[i].internal_account_id.clone(),
+                                        on_ledger_change: move |value| {
+                                            let mut rows = selections.write();
+                                            rows[i].ledger_id = value;
+                                            rows[i].internal_account_id.clear();
+                                        },
+                                        on_account_change: move |value| {
+                                            selections.write()[i].internal_account_id = value;
+                                        },
                                     }
                                 }
                             }
@@ -450,7 +437,7 @@ pub fn BankAccountMap(connection_id: Uuid) -> Element {
                             "Cancel"
                         }
                         Button {
-                            disabled: mapping_done(),
+                            disabled: saving(),
                             onclick: handle_save,
                             if source_bank_account_id.is_some() {
                                 "Link account"

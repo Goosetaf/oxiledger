@@ -6,17 +6,17 @@ pub async fn create_manual_bank_account(
     name: String,
     iban: Option<String>,
     currency: String,
-    internal_account_id: Option<Uuid>,
+    assignment: Option<crate::models::bank_sync::BankAccountAssignmentTarget>,
 ) -> Result<Uuid, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::{
-            server::auth::{extract_context, require_auth},
-            storage::{bank_accounts::BankAccountDetails, currencies::validate_currency_code},
+        use crate::storage::{
+            bank_accounts::BankAccountDetails, currencies::validate_currency_code,
         };
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
+        let assignment =
+            super::resolve_assignment_target(&storage, user_id, assignment, None).await?;
 
         let name_trimmed = name.trim().to_string();
         if name_trimmed.is_empty() {
@@ -28,17 +28,11 @@ pub async fn create_manual_bank_account(
                 .await
                 .map_err(ServerFnError::new)?;
 
-        if let Some(account_id) = internal_account_id {
-            if storage.accounts.find(user_id, account_id).await?.is_none() {
-                return Err(ServerFnError::new("Ledger account not found"));
-            }
-        }
-
         let details = BankAccountDetails {
             name: name_trimmed,
             iban: iban.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
             currency: currency_code,
-            internal_account_id,
+            assignment,
         };
 
         return Ok(storage

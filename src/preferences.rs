@@ -1,11 +1,14 @@
 use crate::navigation::NavPreferences;
 use dioxus::prelude::*;
 use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
+use uuid::Uuid;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Preferences {
     #[serde(default, deserialize_with = "or_default")]
     pub navigation: NavPreferences,
+    #[serde(default, deserialize_with = "or_default")]
+    pub last_active_ledger_id: Option<Uuid>,
 }
 
 fn or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
@@ -13,18 +16,19 @@ where
     D: Deserializer<'de>,
     T: DeserializeOwned + Default,
 {
-    let stored = serde_json::Value::deserialize(deserializer)?;
-    Ok(serde_json::from_value(stored).unwrap_or_default())
+    if deserializer.is_human_readable() {
+        let stored = serde_json::Value::deserialize(deserializer)?;
+        Ok(serde_json::from_value(stored).unwrap_or_default())
+    } else {
+        T::deserialize(deserializer)
+    }
 }
 
 #[post("/api/preferences")]
 async fn save_preferences(preferences: Preferences) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         storage
             .users
@@ -45,6 +49,10 @@ pub struct PreferencesStore {
 impl PreferencesStore {
     pub fn get(&self) -> Preferences {
         (self.current)()
+    }
+
+    pub fn peek(&self) -> Preferences {
+        self.current.peek().clone()
     }
 
     pub fn save_error(&self) -> Option<String> {
@@ -118,7 +126,10 @@ mod tests {
         let read = |stored| serde_json::from_value::<Preferences>(stored).unwrap();
 
         assert_eq!(read(json!({})), Preferences::default());
-        assert_eq!(read(json!({ "navigation": 5 })), Preferences::default());
+        assert_eq!(
+            read(json!({ "navigation": 5, "last_active_ledger_id": "bad" })),
+            Preferences::default()
+        );
     }
 
     #[test]
@@ -127,12 +138,30 @@ mod tests {
         preferences
             .navigation
             .move_later(crate::navigation::Destination::Dashboard);
+        preferences.last_active_ledger_id = Some(Uuid::new_v4());
 
         let saved = serde_json::to_value(&preferences).unwrap();
 
         assert_eq!(
             serde_json::from_value::<Preferences>(saved).unwrap(),
             preferences
+        );
+    }
+
+    #[test]
+    fn binary_hydration_round_trips_preferences_with_active_ledger() {
+        use dioxus::fullstack::Transportable;
+
+        let mut preferences = Preferences::default();
+        preferences
+            .navigation
+            .move_later(crate::navigation::Destination::Dashboard);
+        preferences.last_active_ledger_id = Some(Uuid::new_v4());
+
+        let bytes = preferences.transport_to_bytes();
+        assert_eq!(
+            Preferences::transport_from_bytes(&bytes).ok(),
+            Some(preferences)
         );
     }
 }

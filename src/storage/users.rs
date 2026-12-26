@@ -2,7 +2,10 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use super::StorageResult;
-use crate::{models::user::CurrentUser, preferences::Preferences};
+use crate::{
+    models::user::{CurrentUser, User},
+    preferences::Preferences,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OidcIdentity {
@@ -29,6 +32,8 @@ pub trait UserRepository: Send + Sync {
     async fn any_exist(&self) -> StorageResult<bool>;
 
     async fn find_current(&self, id: Uuid) -> StorageResult<Option<CurrentUser>>;
+
+    async fn find_by_identifier(&self, identifier: &str) -> StorageResult<Option<User>>;
 
     async fn find_credentials(&self, username: &str) -> StorageResult<Option<UserCredentials>>;
 

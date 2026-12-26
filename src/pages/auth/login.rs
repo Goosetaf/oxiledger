@@ -139,7 +139,7 @@ pub fn Login() -> Element {
 
             match login_action(req).await {
                 Ok(()) => {
-                    nav.push(crate::Route::Dashboard {});
+                    nav.push(crate::Route::Home {});
                 }
                 Err(e) => {
                     error_msg.set(Some(e.to_string()));

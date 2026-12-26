@@ -1,3 +1,4 @@
+use crate::models::ledger::LedgerSummary;
 use crate::preferences::Preferences;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -24,8 +25,11 @@ pub struct LoginRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CurrentUser {
+    pub id: Uuid,
     pub username: String,
     pub preferences: Preferences,
+    pub ledgers: Vec<LedgerSummary>,
+    pub pending_invitations: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
