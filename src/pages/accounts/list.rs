@@ -1,6 +1,6 @@
 use crate::{
     components::ui::{
-        button, icon, page_title, ButtonLink, DetailCard, EmptyState, Fact, Facts, Icon,
+        button, icon, page_title, ButtonLink, Confirm, DetailCard, EmptyState, Fact, Facts, Icon,
         IconButton, IconLink, ListDetail, ListPanel, ListRow, Notice, Page, PageHeader, Tone,
     },
     models::account::Account,
@@ -86,6 +86,8 @@ pub fn Accounts() -> Element {
     let mut selected = use_signal(|| None::<Uuid>);
     let mut open = use_signal(|| false);
     let mut action_error = use_signal(|| None::<(Uuid, String)>);
+    let mut confirming = use_signal(|| None::<Uuid>);
+    let mut delete_button = use_signal(|| None);
 
     let handle_toggle = move |id: Uuid| async move {
         action_error.set(None);
@@ -150,11 +152,12 @@ pub fn Accounts() -> Element {
             open,
             onclose: move |_| {
                 action_error.set(None);
+                confirming.set(None);
                 open.set(false);
             },
             card: rsx! {
                 DetailCard {
-                    name: account.name,
+                    name: account.name.clone(),
                     code: account.code,
                     label: account.account_type.as_str(),
                     actions: rsx! {
@@ -166,12 +169,27 @@ pub fn Accounts() -> Element {
                             onclick: move |_| handle_toggle(id),
                             Icon { kind: if account.is_active { icon::Kind::Archive } else { icon::Kind::Restore } }
                         }
-                        IconButton { label: "Delete", onclick: move |_| handle_delete(id),
+                        IconButton {
+                            label: "Delete",
+                            onclick: move |_| {
+                                action_error.set(None);
+                                confirming.set(Some(id));
+                            },
+                            onmounted: move |event: MountedEvent| delete_button.set(Some(event.data())),
                             Icon { kind: icon::Kind::Delete }
                         }
                     },
                     if let Some((_, err)) = action_error().filter(|(account, _)| *account == id) {
                         Notice { tone: Tone::Error, "{err}" }
+                    }
+                    if confirming() == Some(id) {
+                        Confirm {
+                            question: "Delete {account.name}?",
+                            action: "Confirm delete",
+                            trigger: delete_button,
+                            onconfirm: move |_| handle_delete(id),
+                            onclose: move |_| confirming.set(None),
+                        }
                     }
                     if let Some(description) = account.description {
                         p { class: "max-w-prose whitespace-pre-line wrap-anywhere text-t2", "{description}" }
@@ -198,6 +216,7 @@ pub fn Accounts() -> Element {
                                 move |_| {
                                     if row_id != id {
                                         action_error.set(None);
+                                        confirming.set(None);
                                     }
                                     selected.set(Some(row_id));
                                     open.set(true);
