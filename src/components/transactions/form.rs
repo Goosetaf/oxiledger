@@ -1,5 +1,5 @@
 use super::{
-    balance_panel::BalancePanel,
+    balance_panel::{Balance, BalancePanel},
     line_card::{LineCard, LineHeadings, LockedLineCard},
 };
 use crate::components::{
@@ -161,45 +161,6 @@ impl EntryRow {
     }
 }
 
-fn balance_problem(
-    rows: &[EntryRow],
-    currency: &str,
-    debit: Option<&Money>,
-    credit: Option<&Money>,
-) -> Option<String> {
-    let any = |check: fn(&EntryRow, &str) -> bool| rows.iter().any(|row| check(row, currency));
-    let entry_count = rows
-        .iter()
-        .filter(|row| row.journal_entry(currency).is_some() && !row.account_id_str.is_empty())
-        .count();
-
-    let problem = if any(EntryRow::has_conflicting_amounts) {
-        "One side per line"
-    } else if any(EntryRow::has_invalid_amount) {
-        "Invalid amount"
-    } else if rows
-        .iter()
-        .any(|row| row.original_purchase(currency).is_err())
-    {
-        "Check original currency"
-    } else if any(EntryRow::is_incomplete) {
-        "Incomplete line"
-    } else {
-        let difference = debit
-            .zip(credit)
-            .and_then(|(debit, credit)| debit.checked_sub(credit));
-        match difference {
-            None => "Total overflow",
-            Some(difference) if difference.amount != 0 => {
-                return Some(format!("Out of balance by {}", difference.abs()));
-            }
-            Some(_) if entry_count >= 2 => return None,
-            Some(_) => "Not balanced",
-        }
-    };
-    Some(problem.to_string())
-}
-
 #[component]
 pub fn TransactionForm(
     heading: String,
@@ -230,17 +191,8 @@ pub fn TransactionForm(
     let show_original = show_original_currency() || has_locked_original;
     let removable = rows.len() > 2;
 
-    let total = |amount: fn(&EntryRow, &str) -> Option<Money>| {
-        rows.iter()
-            .filter_map(|row| amount(row, &currency))
-            .try_fold(Money::zero(&currency), |total, amount| {
-                total.checked_add(&amount)
-            })
-    };
-    let debit = total(EntryRow::debit_amount);
-    let credit = total(EntryRow::credit_amount);
-    let problem = balance_problem(&rows, &currency, debit.as_ref(), credit.as_ref());
-    let is_balanced = problem.is_none();
+    let balance = Balance::new(&rows, &currency);
+    let is_balanced = balance.is_balanced();
 
     let focus_new_line = move |event: MountedEvent| async move {
         if *is_ready.peek() {
@@ -352,7 +304,6 @@ pub fn TransactionForm(
                                     } else {
                                         LineCard {
                                             index,
-                                            row,
                                             rows: entry_rows,
                                             accounts: accounts.clone(),
                                             currency: currency.clone(),
@@ -402,7 +353,7 @@ pub fn TransactionForm(
                             }
                         }
 
-                        BalancePanel { debit, credit, currency: currency.clone(), problem }
+                        BalancePanel { balance }
 
                         if let Some(err) = form_error() {
                             div {
@@ -450,60 +401,4 @@ fn web_sys_confirm(message: &str) -> bool {
     }
     let _ = message;
     true
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn row(debit: &str, credit: &str) -> EntryRow {
-        EntryRow {
-            account_id_str: Uuid::nil().to_string(),
-            debit_amount_str: debit.to_string(),
-            credit_amount_str: credit.to_string(),
-            ..EntryRow::new()
-        }
-    }
-
-    fn problem(rows: &[EntryRow], debit: Option<i64>, credit: Option<i64>) -> Option<String> {
-        let [debit, credit] =
-            [debit, credit].map(|total| total.map(|amount| Money::new(amount, "SEK")));
-        balance_problem(rows, "SEK", debit.as_ref(), credit.as_ref())
-    }
-
-    #[test]
-    fn the_first_problem_in_the_lines_is_reported() {
-        let balanced = [row("10", ""), row("", "10")];
-        assert_eq!(problem(&balanced, Some(1000), Some(1000)), None);
-
-        let mut half_receipt = row("10", "");
-        half_receipt.original_amount_str = "2".to_string();
-        let mut no_account = row("10", "");
-        no_account.account_id_str.clear();
-
-        for (first, expected) in [
-            (row("10", "10"), "One side per line"),
-            (row("ten", ""), "Invalid amount"),
-            (half_receipt, "Check original currency"),
-            (no_account, "Incomplete line"),
-        ] {
-            let rows = [first, row("", "10")];
-            assert_eq!(
-                problem(&rows, Some(1000), Some(1000)).as_deref(),
-                Some(expected)
-            );
-        }
-        assert_eq!(
-            problem(&balanced, None, Some(1000)).as_deref(),
-            Some("Total overflow")
-        );
-        assert_eq!(
-            problem(&balanced, Some(1000), Some(21250)).as_deref(),
-            Some("Out of balance by 202,50\u{a0}SEK")
-        );
-        assert_eq!(
-            problem(&[EntryRow::new(), EntryRow::new()], Some(0), Some(0)).as_deref(),
-            Some("Not balanced")
-        );
-    }
 }

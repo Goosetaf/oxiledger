@@ -1,3 +1,4 @@
+use super::balance_panel::Balance;
 use dioxus::prelude::*;
 
 const FACE: &str = "#C8622C";
@@ -12,7 +13,10 @@ const FULL_STACK: f64 = 5.0;
 const LEAN: &str = "transition-transform duration-900 ease-settle";
 
 #[component]
-pub fn Crab(debit: i64, credit: i64, balanced: bool) -> Element {
+pub fn Crab(balance: Balance) -> Element {
+    let balanced = balance.is_balanced();
+    let totals = balance.totals();
+    let (debit, credit) = totals.unwrap_or_default();
     let mut was_unbalanced = use_signal(|| false);
     use_effect(use_reactive!(|balanced| {
         if !balanced {
@@ -33,7 +37,7 @@ pub fn Crab(debit: i64, credit: i64, balanced: bool) -> Element {
     };
     let mouth = if balanced {
         "M168 160Q180 172 192 160"
-    } else if debit == 0 && credit == 0 {
+    } else if totals == Some((0, 0)) {
         "M171 164Q180 164 189 164"
     } else {
         "M169 168Q180 158 191 168"

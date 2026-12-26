@@ -1,6 +1,8 @@
 use super::form::EntryRow;
 use crate::components::ui::{button, icon, input, Button, Icon, IconButton, Input, Select};
-use crate::models::{account::Account, bank_sync::BankTransactionPrefill, currency::Money};
+use crate::models::{
+    account::Account, bank_sync::BankTransactionPrefill, currency::Money, transaction::EntryType,
+};
 use dioxus::prelude::*;
 use uuid::Uuid;
 
@@ -29,7 +31,6 @@ pub fn LineHeadings() -> Element {
 #[component]
 pub fn LineCard(
     index: usize,
-    row: EntryRow,
     mut rows: Signal<Vec<EntryRow>>,
     accounts: Vec<Account>,
     currency: String,
@@ -40,6 +41,7 @@ pub fn LineCard(
     onremove: EventHandler,
     onmounted: EventHandler<MountedEvent>,
 ) -> Element {
+    let row = rows.read()[index].clone();
     let amount_placeholder = Money::zero(&currency).input_amount();
 
     rsx! {
@@ -182,12 +184,12 @@ pub fn LockedLineCard(
         .map_or_else(|| "Unknown account".to_string(), Account::label);
     let (side, column, amount) = if row.debit_amount_str.is_empty() {
         (
-            "Credit",
+            EntryType::Credit,
             "@md:col-start-2 @md:text-right @2xl:col-start-3",
             &row.credit_amount_str,
         )
     } else {
-        ("Debit", "@2xl:col-start-2", &row.debit_amount_str)
+        (EntryType::Debit, "@2xl:col-start-2", &row.debit_amount_str)
     };
 
     rsx! {
