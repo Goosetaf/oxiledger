@@ -46,35 +46,40 @@ fn week_of(date: NaiveDate) -> NaiveWeek {
     date.week(Weekday::Mon)
 }
 
-fn week_label(week: NaiveWeek, today: NaiveDate) -> String {
-    if week == week_of(today) {
-        return "This week".to_string();
-    }
-    let (first, last) = (week.first_day(), week.last_day());
-    if first.year() != last.year() {
-        return format!(
-            "{} – {}",
-            first.format("%-d %b %Y"),
-            last.format("%-d %b %Y")
-        );
-    }
-    let dates = if first.month() == last.month() {
-        format!("{}–{}", first.day(), last.format("%-d %b"))
-    } else {
-        format!("{} – {}", first.format("%-d %b"), last.format("%-d %b"))
-    };
-    if last.year() == today.year() {
-        dates
-    } else {
-        format!("{dates} {}", last.year())
-    }
-}
+#[derive(Clone, Copy, PartialEq)]
+struct Today(NaiveDate);
 
-fn day_label(date: NaiveDate, today: NaiveDate) -> String {
-    match (today - date).num_days() {
-        0 => "Today".to_string(),
-        1 => "Yesterday".to_string(),
-        _ => date.format("%-d %b").to_string(),
+impl Today {
+    fn week_label(self, week: NaiveWeek) -> String {
+        if week == week_of(self.0) {
+            return "This week".to_string();
+        }
+        let (first, last) = (week.first_day(), week.last_day());
+        if first.year() != last.year() {
+            return format!(
+                "{} – {}",
+                first.format("%-d %b %Y"),
+                last.format("%-d %b %Y")
+            );
+        }
+        let dates = if first.month() == last.month() {
+            format!("{}–{}", first.day(), last.format("%-d %b"))
+        } else {
+            format!("{} – {}", first.format("%-d %b"), last.format("%-d %b"))
+        };
+        if last.year() == self.0.year() {
+            dates
+        } else {
+            format!("{dates} {}", last.year())
+        }
+    }
+
+    fn day_label(self, date: NaiveDate) -> String {
+        match (self.0 - date).num_days() {
+            0 => "Today".to_string(),
+            1 => "Yesterday".to_string(),
+            _ => date.format("%-d %b").to_string(),
+        }
     }
 }
 
@@ -86,7 +91,7 @@ pub fn Transactions() -> Element {
 
     use_effect(move || today.set(Local::now().date_naive()));
 
-    let today = today();
+    let today = Today(today());
     let transactions_by_date = transactions.read();
     let count = transactions_by_date.len();
     let weeks = transactions_by_date
@@ -110,7 +115,7 @@ pub fn Transactions() -> Element {
 
                 for (week , week_transactions) in weeks {
                     section { key: "{week.first_day()}",
-                        Heading { class: "mb-2.5 px-1.5", {week_label(week, today)} }
+                        Heading { class: "mb-2.5 px-1.5", {today.week_label(week)} }
                         ul { class: "rounded-card bg-s1 p-1.5 max-phone:p-1", role: "list",
                             for transaction in week_transactions {
                                 TransactionRow {
@@ -129,7 +134,7 @@ pub fn Transactions() -> Element {
 }
 
 #[component]
-fn TransactionRow(transaction: Transaction, today: NaiveDate, ondeleted: EventHandler) -> Element {
+fn TransactionRow(transaction: Transaction, today: Today, ondeleted: EventHandler) -> Element {
     let mut expanded = use_signal(|| false);
     let mut delete_error = use_signal(|| None::<String>);
 
@@ -137,10 +142,7 @@ fn TransactionRow(transaction: Transaction, today: NaiveDate, ondeleted: EventHa
     let total = transaction
         .total()
         .map_or_else(|| "Overflow".to_string(), |total| total.to_string());
-    let from_bank = transaction
-        .entries
-        .iter()
-        .any(|entry| entry.bank_transaction_id.is_some());
+    let sides = [EntryType::Debit, EntryType::Credit];
 
     let handle_delete = move |_| async move {
         delete_error.set(None);
@@ -165,7 +167,7 @@ fn TransactionRow(transaction: Transaction, today: NaiveDate, ondeleted: EventHa
                     }
                     span { class: "mt-0.5 flex items-center gap-x-2 text-sm text-t2 max-phone:flex-wrap",
                         span { class: "truncate", {transaction.accounts_label()} }
-                        if from_bank {
+                        if transaction.is_from_bank() {
                             span { class: "flex shrink-0 items-center gap-1 text-t3",
                                 Icon { kind: icon::Kind::Import, class: "size-4" }
                                 "From bank"
@@ -176,7 +178,7 @@ fn TransactionRow(transaction: Transaction, today: NaiveDate, ondeleted: EventHa
                 span { class: "shrink-0 text-right",
                     span { class: "block font-figures font-bold tabular-nums", "{total}" }
                     time { class: "block text-sm text-t3", datetime: "{transaction.date}",
-                        {day_label(transaction.date, today)}
+                        {today.day_label(transaction.date)}
                     }
                 }
                 Icon {
@@ -198,8 +200,9 @@ fn TransactionRow(transaction: Transaction, today: NaiveDate, ondeleted: EventHa
                             thead { class: "text-xs text-t3 *:*:pb-1.5 *:*:font-medium",
                                 tr {
                                     th { class: "text-left", "Account" }
-                                    th { class: "pl-2.5 text-right", "Debit" }
-                                    th { class: "pl-2.5 text-right", "Credit" }
+                                    for side in sides {
+                                        th { class: "pl-2.5 text-right", "{side}" }
+                                    }
                                 }
                             }
                             tbody { class: "align-baseline",
@@ -215,13 +218,11 @@ fn TransactionRow(transaction: Transaction, today: NaiveDate, ondeleted: EventHa
                                             if let Some(memo) = &entry.memo {
                                                 p { class: "text-sm wrap-anywhere text-t2", "{memo}" }
                                             }
-                                            if let Some(original) = &entry.original {
-                                                p { class: "font-figures text-sm wrap-anywhere tabular-nums text-t3",
-                                                    {entry.amount.format_receipt("Original:", original)}
-                                                }
+                                            if let Some(original) = entry.original_label() {
+                                                p { class: "font-figures text-sm wrap-anywhere tabular-nums text-t3", "{original}" }
                                             }
                                         }
-                                        for side in [EntryType::Debit, EntryType::Credit] {
+                                        for side in sides {
                                             td { class: "py-2 pl-2.5 text-right font-figures font-semibold tabular-nums phone:w-30 max-narrow:text-xs",
                                                 if entry.entry_type == side {
                                                     {entry.amount.format_amount()}
@@ -280,7 +281,7 @@ mod tests {
 
     #[test]
     fn week_headings_show_the_year_only_when_it_is_needed() {
-        let today = date("2026-10-26");
+        let today = Today(date("2026-10-26"));
         for (day, expected) in [
             ("2026-11-01", "This week"),
             ("2026-10-25", "19–25 Oct"),
@@ -290,10 +291,10 @@ mod tests {
             ("2025-10-26", "20–26 Oct 2025"),
             ("2025-10-01", "29 Sep – 5 Oct 2025"),
         ] {
-            assert_eq!(week_label(week_of(date(day)), today), expected);
+            assert_eq!(today.week_label(week_of(date(day))), expected);
         }
         assert_eq!(
-            week_label(week_of(date("2027-01-03")), date("2026-12-28")),
+            Today(date("2026-12-28")).week_label(week_of(date("2027-01-03"))),
             "This week"
         );
     }

@@ -45,6 +45,12 @@ impl JournalEntry {
     pub fn account_display_name(&self) -> &str {
         self.account_name.as_deref().unwrap_or("Unknown account")
     }
+
+    pub fn original_label(&self) -> Option<String> {
+        self.original
+            .as_ref()
+            .map(|original| self.amount.format_receipt("Original:", original))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -66,6 +72,12 @@ impl Transaction {
             .try_fold(Money::zero(&self.currency), |total, entry| {
                 total.checked_add(&entry.amount)
             })
+    }
+
+    pub fn is_from_bank(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.bank_transaction_id.is_some())
     }
 
     pub fn accounts_label(&self) -> String {
