@@ -3,9 +3,13 @@ use crate::Route;
 use dioxus::prelude::*;
 use std::rc::Rc;
 
+#[derive(Clone, Copy)]
+struct Expanded(Signal<bool>);
+
 #[component]
 pub fn ListPanel(title: Option<String>, total: Option<String>, children: Element) -> Element {
     let mut expanded = use_signal(|| true);
+    use_context_provider(|| Expanded(expanded));
 
     rsx! {
         section { class: "rounded-card bg-s1/50 px-2 phone:[section+&]:mt-2 max-phone:px-1",
@@ -60,10 +64,14 @@ pub fn ListRow(
         card-shown:aria-[current]:inset-ring-2 card-shown:aria-[current]:inset-ring-lilac-e max-phone:gap-2.5 max-phone:pl-3";
 
     let sheet = use_hook(try_consume_context::<Sheet>);
+    let panel = use_hook(try_consume_context::<Expanded>);
     let mut element = use_signal(|| None::<Rc<MountedData>>);
 
     use_effect(use_reactive(&selected, move |selected| {
         if let Some(mut sheet) = sheet.filter(|_| selected && element().is_some()) {
+            if let Some(Expanded(mut expanded)) = panel {
+                expanded.set(true);
+            }
             sheet.row.set(element());
         }
     }));
