@@ -1,11 +1,13 @@
-use crate::components::ui::{
-    button, table, Button, ButtonLink, Cell, Chip, Column, EmptyState, Metric, Metrics, Notice,
-    Page, PageHeader, Row, Table, Tone,
+use crate::{
+    components::ui::{
+        button, icon, page_title, ButtonLink, DetailCard, EmptyState, Fact, Facts, Icon,
+        IconButton, IconLink, ListDetail, ListPanel, ListRow, Notice, Page, PageHeader, Tone,
+    },
+    models::account::Account,
+    Route,
 };
 use dioxus::prelude::*;
 use uuid::Uuid;
-
-use crate::models::account::Account;
 
 #[get("/api/accounts")]
 async fn list_accounts() -> Result<Vec<Account>, ServerFnError> {
@@ -69,143 +71,187 @@ async fn delete_account(id: Uuid) -> Result<(), ServerFnError> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum Selection {
+    Closed(Option<Uuid>),
+    Open(Uuid),
+}
+
+impl Selection {
+    fn id(self) -> Option<Uuid> {
+        match self {
+            Self::Closed(id) => id,
+            Self::Open(id) => Some(id),
+        }
+    }
+
+    fn is_open(self) -> bool {
+        matches!(self, Self::Open(_))
+    }
+}
+
+fn neighbour(accounts: &[Account], id: Uuid) -> Option<Uuid> {
+    let next = accounts
+        .iter()
+        .skip_while(|account| account.id != id)
+        .nth(1);
+    next.or(accounts.iter().rev().nth(1))
+        .map(|account| account.id)
+}
+
 #[component]
 pub fn Accounts() -> Element {
     let mut accounts_resource = use_loader(list_accounts)?;
-    let mut action_error = use_signal(|| None::<String>);
+    let mut selection = use_signal(|| Selection::Closed(None));
+    let mut action_error = use_signal(|| None::<(Uuid, String)>);
 
     let handle_toggle = move |id: Uuid| async move {
         action_error.set(None);
         match toggle_account(id).await {
             Ok(_) => accounts_resource.restart(),
-            Err(err) => action_error.set(Some(err.to_string())),
+            Err(err) => action_error.set(Some((id, err.to_string()))),
         }
     };
 
     let handle_delete = move |id: Uuid| async move {
         action_error.set(None);
         match delete_account(id).await {
-            Ok(_) => accounts_resource.restart(),
-            Err(err) => action_error.set(Some(err.to_string())),
+            Ok(_) => {
+                if selection().id().is_none_or(|chosen| chosen == id) {
+                    selection.set(Selection::Closed(neighbour(&accounts_resource.peek(), id)));
+                }
+                accounts_resource.restart();
+            }
+            Err(err) => action_error.set(Some((id, err.to_string()))),
         }
     };
 
-    let accounts = accounts_resource.read().clone();
+    let accounts = accounts_resource.read();
+    let total = accounts.len();
+    let active = accounts.iter().filter(|account| account.is_active).count();
 
-    let total_accounts = accounts.len();
-    let active_accounts = accounts.iter().filter(|account| account.is_active).count();
-    let inactive_accounts = total_accounts.saturating_sub(active_accounts);
-
-    rsx! {
-        Page {
-            PageHeader {
-                title: "Accounts",
-                subtitle: "Manage your ledger accounts and their statuses.",
-                hide_subtitle_on_mobile: true,
-                ButtonLink {
-                    to: crate::Route::NewAccount {},
-                    "New account"
-                }
+    let header = rsx! {
+        PageHeader {
+            title: "Accounts",
+            size: page_title::Size::Small,
+            subtitle: if total > 0 {
+                format!("{total} {}, {active} active", if total == 1 { "account" } else { "accounts" })
+            },
+            ButtonLink { to: Route::NewAccount {}, size: button::Size::Small,
+                Icon { kind: icon::Kind::Add, class: "size-4.5" }
+                "New account"
             }
+        }
+    };
 
-            Metrics { class: "max-tablet:hidden",
-                Metric { label: "Total accounts", "{total_accounts}" }
-                Metric { label: "Active accounts", "{active_accounts}" }
-                Metric { label: "Inactive accounts", "{inactive_accounts}" }
-            }
-
-            if let Some(err) = action_error() {
-                Notice { tone: Tone::Error, "{err}" }
-            }
-
-            if accounts.is_empty() {
+    let Some(account) = accounts
+        .iter()
+        .find(|account| Some(account.id) == selection().id())
+        .or(accounts.first())
+        .cloned()
+    else {
+        return rsx! {
+            Page {
+                {header}
                 EmptyState {
                     title: "No accounts created yet",
                     description: "Create your first ledger account to start recording activity.",
                 }
-            } else {
-                Table {
-                    thead {
-                        tr {
-                            Column { "Code" }
-                            Column { "Name" }
-                            Column { "Type" }
-                            Column { "Normal" }
-                            Column { "Status" }
-                            Column { right: true, "Action" }
+            }
+        };
+    };
+    let id = account.id;
+    let (toggle_label, toggle_icon) = if account.is_active {
+        ("Deactivate", icon::Kind::Archive)
+    } else {
+        ("Activate", icon::Kind::Restore)
+    };
+
+    rsx! {
+        ListDetail {
+            open: selection().is_open(),
+            onclose: move |_| {
+                action_error.set(None);
+                selection.set(Selection::Closed(selection().id()));
+            },
+            card: rsx! {
+                DetailCard {
+                    name: account.name,
+                    code: account.code,
+                    label: account.account_type.as_str(),
+                    actions: rsx! {
+                        IconLink { to: Route::EditAccount { id }, label: "Edit",
+                            Icon { kind: icon::Kind::Edit }
                         }
+                        IconButton { label: toggle_label, onclick: move |_| handle_toggle(id),
+                            Icon { kind: toggle_icon }
+                        }
+                        IconButton { label: "Delete", onclick: move |_| handle_delete(id),
+                            Icon { kind: icon::Kind::Delete }
+                        }
+                    },
+                    if let Some((_, err)) = action_error().filter(|(account, _)| *account == id) {
+                        Notice { tone: Tone::Error, "{err}" }
                     }
-                    tbody {
-                        for account in accounts {
-                            Row { expansion: table::Expansion::Actions,
-                                Cell { kind: table::Kind::Code,
-                                    {account.code.as_deref().unwrap_or("-")}
-                                }
-                                Cell { kind: table::Kind::Name,
-                                    div { class: "flex flex-col gap-0.5 tablet:gap-2",
-                                        label {
-                                            class: "font-medium wrap-anywhere max-tablet:after:absolute max-tablet:after:inset-0 max-tablet:cursor-pointer",
-                                            r#for: format!("account-{}-toggle", account.id),
-                                            "{account.name}"
-                                        }
-                                        if let Some(description) = account.description.clone() {
-                                            span { class: "text-sm text-t3", "{description}" }
-                                        }
+                    if let Some(description) = account.description {
+                        p { class: "max-w-prose whitespace-pre-line wrap-anywhere text-t2", "{description}" }
+                    }
+                    Facts {
+                        Fact { label: "Normal balance", "{account.normal_balance}" }
+                        Fact { label: "Status", if account.is_active { "Active" } else { "Inactive" } }
+                    }
+                }
+            },
+            {header}
+            for group in accounts.chunk_by(|a, b| a.account_type == b.account_type) {
+                ListPanel { key: "{group[0].account_type}", title: group[0].account_type.plural(),
+                    for row in group {
+                        ListRow {
+                            key: "{row.id}",
+                            name: row.name.clone(),
+                            code: row.code.clone(),
+                            note: if !row.is_active { "Inactive" },
+                            muted: !row.is_active,
+                            selected: row.id == id,
+                            onclick: {
+                                let row_id = row.id;
+                                move |_| {
+                                    if row_id != id {
+                                        action_error.set(None);
                                     }
+                                    selection.set(Selection::Open(row_id));
                                 }
-                                Cell { kind: table::Kind::Meta, class: "tablet:text-t2 max-tablet:ml-13.5", "{account.account_type}" }
-                                Cell { class: "text-t2 max-tablet:hidden", "{account.normal_balance}" }
-                                Cell { kind: table::Kind::Value, expandable: true,
-                                    Chip {
-                                        tone: if account.is_active { Tone::Success } else { Tone::Warning },
-                                        if account.is_active {
-                                            "Active"
-                                        } else {
-                                            "Inactive"
-                                        }
-                                    }
-                                    input {
-                                        id: "account-{account.id}-toggle",
-                                        class: "sr-only tablet:hidden",
-                                        aria_label: "Show actions for {account.name}",
-                                        r#type: "checkbox",
-                                        r#autocomplete: "off",
-                                    }
-                                }
-                                Cell { kind: table::Kind::Actions, class: "max-tablet:relative max-tablet:z-1 max-tablet:hidden max-tablet:group-has-checked:block",
-                                    div { class: "flex flex-wrap items-center gap-2 tablet:justify-end",
-                                        ButtonLink {
-                                            kind: button::Kind::Secondary,
-                                            size: button::Size::Small,
-                                            to: crate::Route::EditAccount {
-                                                id: account.id,
-                                            },
-                                            "Edit"
-                                        }
-                                        Button {
-                                            kind: button::Kind::Secondary,
-                                            size: button::Size::Small,
-                                            onclick: move |_| handle_toggle(account.id),
-                                            if account.is_active {
-                                                "Deactivate"
-                                            } else {
-                                                "Activate"
-                                            }
-                                        }
-                                        Button {
-                                            kind: button::Kind::Danger,
-                                            size: button::Size::Small,
-                                            class: "max-tablet:ml-auto",
-                                            onclick: move |_| handle_delete(account.id),
-                                            "Delete"
-                                        }
-                                    }
-                                }
-                            }
+                            },
                         }
                     }
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::account::AccountType;
+
+    #[test]
+    fn deleting_an_account_picks_the_next_one_or_the_previous_at_the_end() {
+        let accounts = [1, 2, 3].map(|n| Account {
+            id: Uuid::from_u128(n),
+            user_id: Uuid::nil(),
+            name: n.to_string(),
+            code: None,
+            account_type: AccountType::Asset,
+            normal_balance: AccountType::Asset.default_normal_balance(),
+            description: None,
+            is_active: true,
+        });
+        let [first, second, third] = [1, 2, 3].map(Uuid::from_u128);
+
+        assert_eq!(neighbour(&accounts, first), Some(second));
+        assert_eq!(neighbour(&accounts, second), Some(third));
+        assert_eq!(neighbour(&accounts, third), Some(second));
+        assert_eq!(neighbour(&accounts[..1], first), None);
     }
 }
