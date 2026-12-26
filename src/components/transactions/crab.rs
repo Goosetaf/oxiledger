@@ -12,12 +12,11 @@ const FULL_STACK: f64 = 5.0;
 const LEAN: &str = "transition-transform duration-900 ease-settle";
 
 #[component]
-pub fn Crab(debit: i64, credit: i64) -> Element {
-    let level = debit == credit;
-    let mut has_tipped = use_signal(|| false);
-    use_effect(use_reactive!(|level| {
-        if !level {
-            has_tipped.set(true);
+pub fn Crab(debit: i64, credit: i64, balanced: bool) -> Element {
+    let mut was_unbalanced = use_signal(|| false);
+    use_effect(use_reactive!(|balanced| {
+        if !balanced {
+            was_unbalanced.set(true);
         }
     }));
 
@@ -39,7 +38,7 @@ pub fn Crab(debit: i64, credit: i64) -> Element {
             view_box: "26 26 308 202",
             "aria-hidden": "true",
             ellipse { class: "fill-page/55", cx: "180", cy: "219", rx: "116", ry: "8" }
-            g { class: if level && has_tipped() { "animate-shuffle" },
+            g { class: if balanced && was_unbalanced() { "animate-shuffle" },
                 g {
                     class: LEAN,
                     style: "transform-origin: 180px 214px; transform: rotate({-tilt / 4.0}deg)",

@@ -19,6 +19,7 @@ pub fn BalancePanel(
     let format_total = |total: Option<Money>| {
         total.map_or_else(|| "Overflow".to_string(), |total| total.format_amount())
     };
+    let balanced = problem.is_none();
     let (tone, icon, verdict) = match problem {
         Some(problem) => (Tone::Error, icon::Kind::Alert, problem),
         None => (Tone::Success, icon::Kind::Check, "Balanced".to_string()),
@@ -28,7 +29,7 @@ pub fn BalancePanel(
         section { class: "bg-s2 px-4 py-5 phone:p-6",
             div { class: "grid gap-4 gap-x-8 @xl:grid-cols-2 @xl:items-center @5xl:sticky @5xl:top-6 @5xl:grid-cols-1",
                 Heading { class: "col-span-full", "Balance" }
-                Crab { debit: held_debit, credit: held_credit }
+                Crab { debit: held_debit, credit: held_credit, balanced }
                 div { class: "flex min-w-0 flex-col gap-4",
                     dl { class: "flex flex-wrap justify-between gap-x-4 gap-y-2",
                         div {

@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 use uuid::Uuid;
 
 const COLUMNS: &str =
-    "@2xl:grid-cols-[minmax(0,7fr)_minmax(0,4fr)_minmax(0,4fr)_minmax(0,5fr)_2.5rem] gap-2.5 px-3";
+    "@2xl:grid-cols-[minmax(0,7fr)_minmax(9rem,4fr)_minmax(9rem,4fr)_minmax(0,5fr)_2.5rem] gap-2.5 px-3";
 const CARD: &str = "relative grid grid-cols-1 items-start rounded-lg py-3 @md:grid-cols-2";
 const LABEL: &str = "text-sm font-medium text-t2";
 const FIELD: &str = "grid min-w-0 grid-cols-[4rem_minmax(0,1fr)] items-center gap-2.5 @2xl:block";
@@ -49,9 +49,9 @@ pub fn LineCard(
             aria_label: "Line {index + 1}",
             tabindex: "-1",
             onmounted: move |event| onmounted.call(event),
-            label { class: "col-span-full row-start-1 mr-12.5 min-w-0 @2xl:col-span-1 @2xl:mr-0",
-                span { class: "sr-only", "Account" }
+            div { class: "col-span-full row-start-1 mr-12.5 min-w-0 @2xl:col-span-1 @2xl:mr-0",
                 Select {
+                    aria_label: "Account",
                     r#autocomplete: "off",
                     onchange: move |value| rows.write()[index].account_id_str = value,
                     option {
@@ -70,7 +70,10 @@ pub fn LineCard(
                 }
             }
             label { class: FIELD,
-                span { class: "{LABEL} @2xl:sr-only", "Debit" }
+                span { class: "{LABEL} @2xl:sr-only",
+                    "Debit"
+                    span { class: "sr-only", " ({currency})" }
+                }
                 Input {
                     kind: input::Kind::Amount,
                     r#autocomplete: "off",
@@ -86,7 +89,10 @@ pub fn LineCard(
                 }
             }
             label { class: FIELD,
-                span { class: "{LABEL} @2xl:sr-only", "Credit" }
+                span { class: "{LABEL} @md:text-right @2xl:sr-only",
+                    "Credit"
+                    span { class: "sr-only", " ({currency})" }
+                }
                 Input {
                     kind: input::Kind::Amount,
                     r#autocomplete: "off",
@@ -177,20 +183,16 @@ pub fn LockedLineCard(
     let (side, column, amount) = if row.debit_amount_str.is_empty() {
         (
             "Credit",
-            "@md:col-start-2 @2xl:col-start-3",
+            "@md:col-start-2 @md:text-right @2xl:col-start-3",
             &row.credit_amount_str,
         )
     } else {
         ("Debit", "@2xl:col-start-2", &row.debit_amount_str)
     };
-    let format_amount = |amount: &str, currency: &str| {
-        Money::parse(amount, currency)
-            .map_or_else(|_| amount.to_string(), |money| money.format_amount())
-    };
 
     rsx! {
         div {
-            class: "inset-ring-2 inset-ring-line {CARD} {COLUMNS}",
+            class: "mt-3 inset-ring-2 inset-ring-line {CARD} {COLUMNS}",
             role: "group",
             aria_label: "Line {index + 1}",
             tabindex: "-1",
@@ -204,9 +206,12 @@ pub fn LockedLineCard(
                 "{account}"
             }
             div { class: "{column} {FIELD}",
-                span { class: "{LABEL} @2xl:sr-only", "{side}" }
+                span { class: "{LABEL} @2xl:sr-only",
+                    "{side}"
+                    span { class: "sr-only", " ({currency})" }
+                }
                 div { class: "justify-end font-figures font-semibold tabular-nums {VALUE}",
-                    {format_amount(amount, &currency)}
+                    "{amount}"
                 }
             }
             if !row.memo.is_empty() {
@@ -225,8 +230,8 @@ pub fn LockedLineCard(
                 if row.has_original_input() {
                     p { class: LABEL,
                         "Original receipt "
-                        span { class: "font-figures font-semibold text-t1 tabular-nums", {format_amount(&row.original_amount_str, &row.original_currency)}
-                            "\u{a0}{row.original_currency}"
+                        span { class: "font-figures font-semibold text-t1 tabular-nums",
+                            "{row.original_amount_str}\u{a0}{row.original_currency}"
                         }
                     }
                 }

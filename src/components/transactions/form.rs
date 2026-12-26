@@ -16,7 +16,10 @@ use crate::models::{
     transaction::{EntryType, JournalEntry},
 };
 use crate::Route;
-use dioxus::prelude::*;
+use dioxus::{
+    html::{ScrollBehavior, ScrollLogicalPosition, ScrollToOptions},
+    prelude::*,
+};
 use uuid::Uuid;
 
 #[derive(Clone, PartialEq)]
@@ -245,6 +248,16 @@ pub fn TransactionForm(
         }
     };
 
+    let show_error = move |event: MountedEvent| async move {
+        let _ = event
+            .scroll_to_with_options(ScrollToOptions {
+                behavior: ScrollBehavior::Instant,
+                vertical: ScrollLogicalPosition::Nearest,
+                horizontal: ScrollLogicalPosition::Nearest,
+            })
+            .await;
+    };
+
     let mut link_line = move |index: usize, txn: BankTransactionPrefill| {
         let mut linked = EntryRow::from_bank_prefill(&txn);
         if linked.has_original_input() {
@@ -391,30 +404,32 @@ pub fn TransactionForm(
 
                         BalancePanel { debit, credit, currency: currency.clone(), problem }
 
-                        div { class: "col-span-full flex flex-col gap-3 border-t border-line bg-s1 px-4 py-3 phone:px-6 phone:py-5
-                                max-phone:sticky max-phone:bottom-[calc(4.75rem+env(safe-area-inset-bottom))] max-phone:z-10",
-                            if let Some(err) = form_error() {
-                                div { role: "alert",
-                                    Notice { tone: Tone::Error, "{err}" }
-                                }
+                        if let Some(err) = form_error() {
+                            div {
+                                class: "col-span-full border-t border-line px-4 py-3 phone:px-6 phone:py-5",
+                                role: "alert",
+                                onmounted: show_error,
+                                Notice { tone: Tone::Error, "{err}" }
                             }
-                            div { class: "flex justify-end gap-3",
-                                ButtonLink {
-                                    to: Route::Transactions {},
-                                    kind: button::Kind::Neutral,
-                                    class: "max-phone:flex-1 max-phone:px-3",
-                                    "Cancel"
-                                }
-                                Button {
-                                    r#type: "submit",
-                                    class: "max-phone:flex-auto max-phone:px-3",
-                                    disabled: !is_balanced || submitting(),
-                                    Icon { kind: icon::Kind::Check }
-                                    if submitting() {
-                                        "{submitting_label}"
-                                    } else {
-                                        "{submit_label}"
-                                    }
+                        }
+
+                        div { class: "col-span-full flex justify-end gap-3 border-t border-line bg-s1 px-4 pt-3 pb-6 phone:px-6 phone:py-5
+                                max-phone:sticky max-phone:bottom-[calc(4.75rem+env(safe-area-inset-bottom))] max-phone:z-10",
+                            ButtonLink {
+                                to: Route::Transactions {},
+                                kind: button::Kind::Neutral,
+                                class: "max-phone:flex-1 max-phone:px-3",
+                                "Cancel"
+                            }
+                            Button {
+                                r#type: "submit",
+                                class: "max-phone:flex-auto max-phone:px-3",
+                                disabled: !is_balanced || submitting(),
+                                Icon { kind: icon::Kind::Check }
+                                if submitting() {
+                                    "{submitting_label}"
+                                } else {
+                                    "{submit_label}"
                                 }
                             }
                         }
