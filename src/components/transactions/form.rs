@@ -5,7 +5,7 @@ use super::{
 use crate::components::{
     currency::input::CurrencyDatalist,
     ui::{
-        button, icon, input, Button, ButtonLink, Card, Field, Heading, Icon, Input, Notice, Page,
+        button, icon, input, Button, ButtonLink, Field, Heading, Icon, Input, Notice, Page,
         PageHeader, Tone,
     },
 };
@@ -278,9 +278,7 @@ pub fn TransactionForm(
             PageHeader { title: heading, subtitle }
 
             if accounts.is_empty() {
-                Card {
-                    Notice { "You need at least one account before posting a transaction." }
-                }
+                Notice { "You need at least one account before posting a transaction." }
             } else {
                 div { class: "@container",
                     form {

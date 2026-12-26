@@ -226,7 +226,7 @@ pub fn LockedLineCard(
                     p { class: LABEL,
                         "Original receipt "
                         span { class: "font-figures font-semibold text-t1 tabular-nums", {format_amount(&row.original_amount_str, &row.original_currency)}
-                            " {row.original_currency}"
+                            "\u{a0}{row.original_currency}"
                         }
                     }
                 }
