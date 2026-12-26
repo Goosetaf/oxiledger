@@ -35,7 +35,7 @@ pub fn NotFound(segments: Vec<String>) -> Element {
                         "The page you requested doesn't exist."
                     }
                 }
-                ButtonLink { to: Route::Dashboard {}, "Go back to the dashboard" }
+                ButtonLink { to: Route::Home {}, "Go back to the dashboard" }
             }
         }
     }

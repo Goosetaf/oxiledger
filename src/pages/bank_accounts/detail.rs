@@ -8,7 +8,6 @@ use crate::components::{
 };
 use crate::models::bank_sync::{
     BankAccountBalanceComparison, BankAccountSummary, BankTransaction, BankTransactionOverview,
-    SyncResult,
 };
 use crate::models::currency::Money;
 use crate::Route;
@@ -21,10 +20,7 @@ use uuid::Uuid;
 pub async fn get_bank_account_detail(id: Uuid) -> Result<BankAccountSummary, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         return storage
             .bank_accounts
@@ -43,10 +39,7 @@ pub async fn get_bank_account_balance(
 ) -> Result<BankAccountBalanceComparison, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         crate::server::bank_sync_cache::maybe_lazy_sync_for_user(&storage, user_id, id)
             .await
@@ -58,12 +51,16 @@ pub async fn get_bank_account_balance(
             .await?
             .ok_or_else(|| ServerFnError::new("Bank account not found"))?;
 
-        let internal_balance_currency = storage.currencies.for_user(user_id).await?;
-        let internal_amount = match account.internal_account_id {
-            Some(account_id) => storage.accounts.balance(user_id, account_id).await?,
+        let internal_amount = match &account.assignment {
+            Some(assignment) => {
+                storage
+                    .accounts
+                    .balance(assignment.ledger_id, assignment.internal_account_id)
+                    .await?
+            }
             None => 0,
         };
-        let internal_balance = Money::new(internal_amount, internal_balance_currency);
+        let internal_balance = Money::new(internal_amount, account.currency.clone());
 
         if account.is_manual {
             return Ok(BankAccountBalanceComparison {
@@ -74,7 +71,7 @@ pub async fn get_bank_account_balance(
             });
         }
 
-        let difference = match (&account.balance, account.internal_account_id) {
+        let difference = match (&account.balance, &account.assignment) {
             (Some(bank), Some(_)) => bank.checked_sub(&internal_balance),
             _ => None,
         };
@@ -95,10 +92,7 @@ pub async fn get_bank_account_balance(
 pub async fn list_bank_transactions(id: Uuid) -> Result<Vec<BankTransaction>, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         crate::server::bank_sync_cache::maybe_lazy_sync_for_user(&storage, user_id, id)
             .await
@@ -117,10 +111,7 @@ pub async fn list_all_bank_transactions(
 ) -> Result<Vec<BankTransactionOverview>, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         crate::server::bank_sync_cache::maybe_lazy_sync_for_user(&storage, user_id, id)
             .await
@@ -137,10 +128,7 @@ pub async fn list_all_bank_transactions(
 pub async fn restore_bank_transaction(id: Uuid) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         if !storage.bank_transactions.restore(user_id, id).await? {
             return Err(ServerFnError::new(
@@ -163,12 +151,11 @@ pub async fn create_manual_bank_transaction(
     #[cfg(feature = "server")]
     {
         use crate::{
-            server::auth::{extract_context, require_auth},
+            server::auth::auth_context,
             storage::bank_transactions::NewBankTransaction,
         };
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = auth_context().await?;
 
         let description = description.trim().to_string();
         if description.is_empty() {
@@ -224,10 +211,7 @@ pub async fn create_manual_bank_transaction(
 pub async fn dismiss_bank_transaction(id: Uuid) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         if !storage.bank_transactions.dismiss(user_id, id).await? {
             return Err(ServerFnError::new(
@@ -239,22 +223,11 @@ pub async fn dismiss_bank_transaction(id: Uuid) -> Result<(), ServerFnError> {
     Ok(())
 }
 
-#[post("/api/bank-accounts/:id/sync")]
-pub async fn sync_bank_account_detail(
-    id: Uuid,
-    force: Option<bool>,
-) -> Result<SyncResult, ServerFnError> {
-    super::list::sync_bank_account(id, force).await
-}
-
 #[post("/api/bank-accounts/:id/disconnect")]
 pub async fn disconnect_bank_account(id: Uuid) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
-
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         let account = storage
             .bank_accounts
@@ -337,6 +310,7 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
         Some(country) => format!("{bank}, {country} · {}", account.currency),
         None => format!("{bank} · {}", account.currency),
     };
+    let assigned = account.assignment.is_some();
 
     rsx! {
         DetailCard {
@@ -361,6 +335,22 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                 }
             },
 
+            if !assigned {
+                Notice {
+                    div { class: "flex flex-wrap items-center justify-between gap-3",
+                        span {
+                            "This bank account is not assigned to a ledger. Newly imported transactions cannot be posted until you assign it."
+                        }
+                        ButtonLink {
+                            kind: button::Kind::Neutral,
+                            size: button::Size::Small,
+                            to: Route::BankAccountEdit { id },
+                            "Assign to ledger"
+                        }
+                    }
+                }
+            }
+
             if let Some((tone, message)) = notices.read().get(&id) {
                 Notice { tone: *tone, "{message}" }
             }
@@ -378,6 +368,7 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                     Some(Ok((comparison, _))) => rsx! {
                         Balance {
                             bank: (!account.is_manual).then(|| bank.to_string()),
+                            assigned,
                             comparison: comparison.clone(),
                         }
                     },
@@ -398,8 +389,16 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                         Fact { label: "Status",
                             span { class: if account.is_expired() { "text-warn" }, "{account.status()}" }
                         }
-                        Fact { label: "Linked account",
-                            {account.internal_account_name.as_deref().unwrap_or("None")}
+                        Fact {
+                            label: "Linked account",
+                            caption: account.assignment.as_ref().map(|a| a.ledger_name.clone()),
+                            {
+                                account
+                                    .assignment
+                                    .as_ref()
+                                    .map(|a| a.internal_account_name.as_str())
+                                    .unwrap_or("Unassigned")
+                            }
                         }
                     }
                     div { class: "mt-5 flex flex-wrap items-center gap-3",
@@ -465,7 +464,7 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
 }
 
 #[component]
-fn Balance(bank: Option<String>, comparison: BankAccountBalanceComparison) -> Element {
+fn Balance(bank: Option<String>, assigned: bool, comparison: BankAccountBalanceComparison) -> Element {
     let BankAccountBalanceComparison {
         internal_balance,
         bank_balance,
@@ -483,14 +482,27 @@ fn Balance(bank: Option<String>, comparison: BankAccountBalanceComparison) -> El
                     "Balance in the ledger"
                 }
             }
-            AmountFigure {
-                amount: from_bank.as_ref().map_or(&internal_balance, |(_, balance)| balance).clone(),
+            if let Some((_, balance)) = &from_bank {
+                AmountFigure { amount: balance.clone() }
+            } else if assigned {
+                AmountFigure { amount: internal_balance.clone() }
+            } else {
+                p { class: "mt-1 text-2xl font-bold text-t2", "Unassigned" }
+                p { class: "mt-1 text-sm text-t3", "Assign to a ledger to track its balance." }
             }
             if let Some(bank) = &bank {
                 div { class: "mt-6",
                     Facts {
                         if from_bank.is_some() {
-                            Fact { label: "Balance in the ledger", "{internal_balance}" }
+                            if assigned {
+                                Fact { label: "Balance in the ledger", "{internal_balance}" }
+                            } else {
+                                Fact {
+                                    label: "Balance in the ledger",
+                                    caption: "Assign to a ledger to compare",
+                                    "Unassigned"
+                                }
+                            }
                         } else {
                             Fact { label: "Balance at {bank}", "Unavailable" }
                         }
@@ -546,6 +558,9 @@ impl TransactionFilter {
 #[component]
 fn BankTransactions(account: BankAccountSummary) -> Element {
     let id = account.id;
+    let active_ledger = crate::layouts::signed_in::use_active_ledger();
+    let multi_ledger = active_ledger.ledgers().len() > 1;
+    let assigned_ledger_id = account.assignment.as_ref().map(|a| a.ledger_id);
     let BankAccountsContext {
         accounts,
         mut notices,
@@ -652,6 +667,8 @@ fn BankTransactions(account: BankAccountSummary) -> Element {
                             key: "{txn.id}",
                             txn: txn.clone(),
                             filter: filter(),
+                            multi_ledger,
+                            assigned_ledger_id,
                             confirming,
                             working: working.read().contains(&txn.id),
                             ondismiss: handle_dismiss,
@@ -668,12 +685,25 @@ fn BankTransactions(account: BankAccountSummary) -> Element {
 fn TransactionRow(
     txn: BankTransactionOverview,
     filter: TransactionFilter,
+    multi_ledger: bool,
+    assigned_ledger_id: Option<Uuid>,
     confirming: Signal<Option<Uuid>>,
     working: bool,
     ondismiss: EventHandler<Uuid>,
     onrestore: EventHandler<Uuid>,
 ) -> Element {
     let id = txn.id;
+    let active_ledger = crate::layouts::signed_in::use_active_ledger();
+    let ledger_label = match txn.ledger_id {
+        None => Some("Unassigned".to_string()),
+        Some(lid) if multi_ledger || assigned_ledger_id != Some(lid) => Some(
+            active_ledger
+                .for_id(lid)
+                .map(|l| l.name)
+                .unwrap_or_else(|| "Other ledger".to_string()),
+        ),
+        Some(_) => None,
+    };
 
     rsx! {
         li { class: "grid min-h-13 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 py-3 @lg:py-2 @lg:grid-cols-[5.5rem_minmax(0,1fr)_auto_auto]",
@@ -692,6 +722,11 @@ fn TransactionRow(
                         {txn.amount.format_receipt("Orig.", original)}
                     }
                 }
+                if let Some(label) = ledger_label {
+                    span { class: "block text-xs text-t3 wrap-anywhere",
+                        "{label}"
+                    }
+                }
             }
             span {
                 class: "text-right font-figures font-medium tabular-nums whitespace-nowrap @max-lg:order-2 @max-lg:self-start",
@@ -701,14 +736,17 @@ fn TransactionRow(
             span { class: "flex items-center justify-end gap-1 @max-lg:order-4",
                 match filter {
                     TransactionFilter::Pending => rsx! {
-                        ButtonLink {
-                            kind: button::Kind::Neutral,
-                            size: button::Size::Small,
-                            aria_label: "Post {txn.description}",
-                            to: Route::NewTransactionFromBank {
-                                bank_txn_id: id,
-                            },
-                            "Post"
+                        if let Some(post_ledger_id) = txn.ledger_id.filter(|lid| active_ledger.can_write(*lid)) {
+                            ButtonLink {
+                                kind: button::Kind::Neutral,
+                                size: button::Size::Small,
+                                aria_label: "Post {txn.description}",
+                                to: Route::NewTransactionFromBank {
+                                    ledger_id: post_ledger_id,
+                                    bank_txn_id: id,
+                                },
+                                "Post"
+                            }
                         }
                         IconButton { label: "Dismiss", onclick: move |_| confirming.set(Some(id)),
                             Icon { kind: icon::Kind::Close }
@@ -716,13 +754,23 @@ fn TransactionRow(
                     },
                     TransactionFilter::Linked => rsx! {
                         if let Some(transaction_id) = txn.linked_transaction_id {
-                            ButtonLink {
-                                kind: button::Kind::Neutral,
-                                size: button::Size::Small,
-                                to: Route::EditTransaction {
-                                    id: transaction_id,
-                                },
-                                "View journal entry"
+                            if let Some(ledger_id) = txn.ledger_id.filter(|lid| active_ledger.can_write(*lid)) {
+                                ButtonLink {
+                                    kind: button::Kind::Neutral,
+                                    size: button::Size::Small,
+                                    to: Route::EditTransaction {
+                                        ledger_id,
+                                        id: transaction_id,
+                                    },
+                                    "View journal entry"
+                                }
+                            } else if let Some(ledger_id) = txn.ledger_id.filter(|lid| active_ledger.for_id(*lid).is_some()) {
+                                ButtonLink {
+                                    kind: button::Kind::Neutral,
+                                    size: button::Size::Small,
+                                    to: Route::Transactions { ledger_id },
+                                    "View ledger"
+                                }
                             }
                         }
                     },

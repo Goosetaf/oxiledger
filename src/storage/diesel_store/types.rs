@@ -17,6 +17,7 @@ use super::connection::{MultiBackend, MultiRawValue};
 use crate::models::{
     account::{AccountType, NormalBalance},
     currency::CurrencyKind,
+    ledger::{InvitationStatus, LedgerKind, LedgerRole},
     transaction::EntryType,
 };
 
@@ -64,6 +65,21 @@ pub struct DbEntryType;
 #[diesel(postgres_type(oid = 25, array_oid = 1009))]
 #[diesel(sqlite_type(name = "Text"))]
 pub struct DbCurrencyKind;
+
+#[derive(SqlType, QueryId, Debug, Clone, Copy, Default)]
+#[diesel(postgres_type(oid = 25, array_oid = 1009))]
+#[diesel(sqlite_type(name = "Text"))]
+pub struct DbLedgerKind;
+
+#[derive(SqlType, QueryId, Debug, Clone, Copy, Default)]
+#[diesel(postgres_type(oid = 25, array_oid = 1009))]
+#[diesel(sqlite_type(name = "Text"))]
+pub struct DbLedgerRole;
+
+#[derive(SqlType, QueryId, Debug, Clone, Copy, Default)]
+#[diesel(postgres_type(oid = 25, array_oid = 1009))]
+#[diesel(sqlite_type(name = "Text"))]
+pub struct DbInvitationStatus;
 
 impl sql_types::Foldable for DbMinorUnits {
     type Sum = Nullable<DbMinorSum>;
@@ -325,6 +341,9 @@ text_enum!(DbAccountType => AccountType);
 text_enum!(DbNormalBalance => NormalBalance);
 text_enum!(DbEntryType => EntryType);
 text_enum!(DbCurrencyKind => CurrencyKind);
+text_enum!(DbLedgerKind => LedgerKind);
+text_enum!(DbLedgerRole => LedgerRole);
+text_enum!(DbInvitationStatus => InvitationStatus);
 
 #[cfg(test)]
 mod tests {

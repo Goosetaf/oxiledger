@@ -4,8 +4,10 @@ use diesel::prelude::*;
 use uuid::Uuid;
 
 use super::coalesce;
-use super::connection::on_backend;
-use super::schema::{accounts, bank_accounts, bank_transactions, journal_entries};
+use super::connection::{on_backend, DbConnection};
+use super::schema::{
+    accounts, bank_account_assignments, bank_accounts, bank_transactions, journal_entries, ledgers,
+};
 use super::types::{Id, MinorUnits, Timestamp};
 use crate::models::bank_sync::{
     BankTransaction, BankTransactionOverview, BankTransactionPrefill, SyncResult,
@@ -30,6 +32,8 @@ struct BankTransactionRow {
     id: Id,
     bank_account_id: Id,
     user_id: Id,
+    assignment_id: Option<Id>,
+    ledger_id: Option<Id>,
     external_id: String,
     date: NaiveDate,
     amount: MinorUnits,
@@ -48,6 +52,8 @@ impl From<BankTransactionRow> for BankTransaction {
             id: row.id.0,
             bank_account_id: row.bank_account_id.0,
             user_id: row.user_id.0,
+            assignment_id: row.assignment_id.map(|id| id.0),
+            ledger_id: row.ledger_id.map(|id| id.0),
             external_id: row.external_id,
             date: row.date,
             amount: Money::new(row.amount.0, row.currency),
@@ -66,6 +72,8 @@ struct NewBankTransactionRow {
     id: Id,
     bank_account_id: Id,
     user_id: Id,
+    assignment_id: Option<Id>,
+    ledger_id: Option<Id>,
     external_id: String,
     date: NaiveDate,
     amount: MinorUnits,
@@ -82,9 +90,16 @@ impl NewBankTransactionRow {
     fn pending(
         user_id: Uuid,
         bank_account_id: Uuid,
+        stamp: Option<&(Id, Id, String)>,
         transaction: NewBankTransaction,
         imported_at: Timestamp,
     ) -> Self {
+        let (assignment_id, ledger_id) = match stamp {
+            Some((aid, lid, base_currency)) if transaction.amount.currency == *base_currency => {
+                (Some(*aid), Some(*lid))
+            }
+            _ => (None, None),
+        };
         let (original_amount, original_currency) = match transaction.original {
             Some(orig) => (Some(MinorUnits(orig.amount)), Some(orig.currency)),
             None => (None, None),
@@ -93,6 +108,8 @@ impl NewBankTransactionRow {
             id: Id::new(),
             bank_account_id: Id(bank_account_id),
             user_id: Id(user_id),
+            assignment_id,
+            ledger_id,
             external_id: transaction.external_id,
             date: transaction.date,
             amount: MinorUnits(transaction.amount.amount),
@@ -107,8 +124,26 @@ impl NewBankTransactionRow {
     }
 }
 
+fn active_assignment_stamp(
+    conn: &mut DbConnection,
+    bank_account_id: Uuid,
+) -> QueryResult<Option<(Id, Id, String)>> {
+    bank_account_assignments::table
+        .inner_join(ledgers::table)
+        .filter(bank_account_assignments::bank_account_id.eq(Id(bank_account_id)))
+        .filter(bank_account_assignments::effective_to.is_null())
+        .select((
+            bank_account_assignments::id,
+            bank_account_assignments::ledger_id,
+            ledgers::base_currency,
+        ))
+        .first::<(Id, Id, String)>(conn)
+        .optional()
+}
+
 type PrefillRow = (
     Id,
+    Option<Id>,
     NaiveDate,
     MinorUnits,
     Option<MinorUnits>,
@@ -122,13 +157,14 @@ type PrefillRow = (
 
 type PrefillColumns = (
     bank_transactions::id,
+    bank_transactions::ledger_id,
     bank_transactions::date,
     bank_transactions::amount,
     bank_transactions::original_amount,
     bank_transactions::original_currency,
     bank_transactions::description,
     bank_transactions::reference,
-    bank_accounts::internal_account_id,
+    diesel::dsl::Nullable<bank_account_assignments::internal_account_id>,
     diesel::dsl::Nullable<accounts::name>,
     bank_transactions::currency,
 );
@@ -136,13 +172,14 @@ type PrefillColumns = (
 fn prefill_columns() -> PrefillColumns {
     (
         bank_transactions::id,
+        bank_transactions::ledger_id,
         bank_transactions::date,
         bank_transactions::amount,
         bank_transactions::original_amount,
         bank_transactions::original_currency,
         bank_transactions::description,
         bank_transactions::reference,
-        bank_accounts::internal_account_id,
+        bank_account_assignments::internal_account_id.nullable(),
         accounts::name.nullable(),
         bank_transactions::currency,
     )
@@ -151,6 +188,7 @@ fn prefill_columns() -> PrefillColumns {
 fn prefill(row: PrefillRow) -> BankTransactionPrefill {
     let (
         id,
+        ledger_id,
         date,
         amount,
         original_amount,
@@ -164,6 +202,7 @@ fn prefill(row: PrefillRow) -> BankTransactionPrefill {
 
     BankTransactionPrefill {
         bank_transaction_id: id.0,
+        ledger_id: ledger_id.map(|id| id.0),
         date,
         amount: Money::new(amount.0, currency),
         original: original_money(original_amount, original_currency),
@@ -205,6 +244,7 @@ impl BankTransactionRepository for BankTransactionStore {
     ) -> StorageResult<Vec<BankTransactionOverview>> {
         type Row = (
             Id,
+            Option<Id>,
             NaiveDate,
             MinorUnits,
             String,
@@ -227,6 +267,7 @@ impl BankTransactionRepository for BankTransactionStore {
                     .filter(bank_transactions::user_id.eq(Id(user_id)))
                     .select((
                         bank_transactions::id,
+                        bank_transactions::ledger_id,
                         bank_transactions::date,
                         bank_transactions::amount,
                         bank_transactions::currency,
@@ -249,6 +290,7 @@ impl BankTransactionRepository for BankTransactionStore {
                     .map(
                         |(
                             id,
+                            ledger_id,
                             date,
                             amount,
                             currency,
@@ -261,6 +303,7 @@ impl BankTransactionRepository for BankTransactionStore {
                             imported_at,
                         )| BankTransactionOverview {
                             id: id.0,
+                            ledger_id: ledger_id.map(|id| id.0),
                             date,
                             amount: Money::new(amount.0, currency),
                             original: original_money(original_amount, original_currency),
@@ -284,9 +327,21 @@ impl BankTransactionRepository for BankTransactionStore {
     ) -> StorageResult<()> {
         self.db
             .run(move |conn| {
+                let owns_account: bool = diesel::select(diesel::dsl::exists(
+                    bank_accounts::table
+                        .filter(bank_accounts::id.eq(Id(bank_account_id)))
+                        .filter(bank_accounts::user_id.eq(Id(user_id)))
+                        .select(bank_accounts::id),
+                ))
+                .get_result(conn)?;
+                if !owns_account {
+                    return Err(StorageError::Other("Bank account not found".into()));
+                }
+                let stamp = active_assignment_stamp(conn, bank_account_id)?;
                 let row = NewBankTransactionRow::pending(
                     user_id,
                     bank_account_id,
+                    stamp.as_ref(),
                     transaction,
                     Timestamp::now(),
                 );
@@ -345,11 +400,17 @@ impl BankTransactionRepository for BankTransactionStore {
                     ));
                 }
 
+                let stamp = active_assignment_stamp(conn, bank_account_id)?;
                 let mut result = SyncResult::default();
 
                 for transaction in transactions {
-                    let row =
-                        NewBankTransactionRow::pending(user_id, bank_account_id, transaction, now);
+                    let row = NewBankTransactionRow::pending(
+                        user_id,
+                        bank_account_id,
+                        stamp.as_ref(),
+                        transaction,
+                        now,
+                    );
 
                     let inserted =
                         on_backend!(conn, |c| diesel::insert_into(bank_transactions::table)
@@ -383,15 +444,15 @@ impl BankTransactionRepository for BankTransactionStore {
 
     async fn find_pending_prefill(
         &self,
-        user_id: Uuid,
+        ledger_id: Uuid,
         id: Uuid,
     ) -> StorageResult<Option<BankTransactionPrefill>> {
         self.db
             .run(move |conn| {
                 let row = bank_transactions::table
-                    .inner_join(bank_accounts::table.left_join(accounts::table))
+                    .left_join(bank_account_assignments::table.left_join(accounts::table))
                     .filter(bank_transactions::id.eq(Id(id)))
-                    .filter(bank_transactions::user_id.eq(Id(user_id)))
+                    .filter(bank_transactions::ledger_id.eq(Some(Id(ledger_id))))
                     .filter(bank_transactions::status.eq("pending"))
                     .select(prefill_columns())
                     .first::<PrefillRow>(conn)
@@ -403,14 +464,14 @@ impl BankTransactionRepository for BankTransactionStore {
 
     async fn list_pending_prefills(
         &self,
-        user_id: Uuid,
+        ledger_id: Uuid,
         date: NaiveDate,
     ) -> StorageResult<Vec<BankTransactionPrefill>> {
         self.db
             .run(move |conn| {
                 let rows = bank_transactions::table
-                    .inner_join(bank_accounts::table.left_join(accounts::table))
-                    .filter(bank_transactions::user_id.eq(Id(user_id)))
+                    .left_join(bank_account_assignments::table.left_join(accounts::table))
+                    .filter(bank_transactions::ledger_id.eq(Some(Id(ledger_id))))
                     .filter(bank_transactions::status.eq("pending"))
                     .filter(bank_transactions::date.eq(date))
                     .select(prefill_columns())
@@ -428,14 +489,14 @@ impl BankTransactionRepository for BankTransactionStore {
 
     async fn list_transfer_matches(
         &self,
-        user_id: Uuid,
+        ledger_id: Uuid,
         id: Uuid,
     ) -> StorageResult<Vec<BankTransactionPrefill>> {
         self.db
             .run(move |conn| {
                 let source = bank_transactions::table
                     .filter(bank_transactions::id.eq(Id(id)))
-                    .filter(bank_transactions::user_id.eq(Id(user_id)))
+                    .filter(bank_transactions::ledger_id.eq(Some(Id(ledger_id))))
                     .filter(bank_transactions::status.eq("pending"))
                     .select((
                         bank_transactions::bank_account_id,
@@ -454,8 +515,8 @@ impl BankTransactionRepository for BankTransactionStore {
                 };
 
                 let rows = bank_transactions::table
-                    .inner_join(bank_accounts::table.left_join(accounts::table))
-                    .filter(bank_transactions::user_id.eq(Id(user_id)))
+                    .left_join(bank_account_assignments::table.left_join(accounts::table))
+                    .filter(bank_transactions::ledger_id.eq(Some(Id(ledger_id))))
                     .filter(bank_transactions::status.eq("pending"))
                     .filter(bank_transactions::id.ne(Id(id)))
                     .filter(bank_transactions::bank_account_id.ne(source_account_id))
@@ -476,7 +537,7 @@ impl BankTransactionRepository for BankTransactionStore {
 
     async fn link_info(
         &self,
-        user_id: Uuid,
+        ledger_id: Uuid,
         ids: Vec<Uuid>,
     ) -> StorageResult<Vec<BankTransactionLinkInfo>> {
         type Row = (
@@ -492,19 +553,19 @@ impl BankTransactionRepository for BankTransactionStore {
         self.db
             .run(move |conn| {
                 let rows = bank_transactions::table
-                    .inner_join(bank_accounts::table)
+                    .left_join(bank_account_assignments::table)
                     .left_join(journal_entries::table.on(
                         journal_entries::bank_transaction_id.eq(bank_transactions::id.nullable()),
                     ))
                     .filter(bank_transactions::id.eq_any(ids.into_iter().map(Id)))
-                    .filter(bank_transactions::user_id.eq(Id(user_id)))
+                    .filter(bank_transactions::ledger_id.eq(Some(Id(ledger_id))))
                     .select((
                         bank_transactions::id,
                         bank_transactions::date,
                         bank_transactions::amount,
                         bank_transactions::currency,
                         bank_transactions::status,
-                        bank_accounts::internal_account_id,
+                        bank_account_assignments::internal_account_id.nullable(),
                         journal_entries::transaction_id.nullable(),
                     ))
                     .load::<Row>(conn)?;

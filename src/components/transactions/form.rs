@@ -163,6 +163,7 @@ impl EntryRow {
 
 #[component]
 pub fn TransactionForm(
+    ledger_id: Uuid,
     heading: String,
     subtitle: String,
     submit_label: String,
@@ -367,7 +368,7 @@ pub fn TransactionForm(
                         div { class: "col-span-full flex justify-end gap-3 border-t border-line bg-s1 px-4 pt-3 pb-6 phone:px-6 phone:py-5
                                 max-phone:sticky max-phone:bottom-[calc(4.75rem+env(safe-area-inset-bottom))] max-phone:z-10",
                             ButtonLink {
-                                to: Route::Transactions {},
+                                to: Route::Transactions { ledger_id },
                                 kind: button::Kind::Neutral,
                                 class: "max-phone:flex-1 max-phone:px-3",
                                 "Cancel"

@@ -188,12 +188,6 @@ impl Currency {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct LedgerCurrencySettings {
-    pub currency: String,
-    pub locked: bool,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IsoCurrencyDef {
     pub code: &'static str,

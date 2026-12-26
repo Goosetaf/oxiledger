@@ -1,20 +1,13 @@
 use async_trait::async_trait;
-use uuid::Uuid;
 
 use super::{StorageError, StorageResult};
-use crate::models::currency::{normalize_currency_code, Currency, LedgerCurrencySettings};
+use crate::models::currency::{normalize_currency_code, Currency};
 
 #[async_trait]
 pub trait CurrencyRepository: Send + Sync {
     async fn list_active(&self) -> StorageResult<Vec<Currency>>;
 
     async fn find(&self, code: &str) -> StorageResult<Option<Currency>>;
-
-    async fn for_user(&self, user_id: Uuid) -> StorageResult<String>;
-
-    async fn user_settings(&self, user_id: Uuid) -> StorageResult<LedgerCurrencySettings>;
-
-    async fn set_for_user(&self, user_id: Uuid, code: &str) -> StorageResult<()>;
 }
 
 pub async fn validate_currency_code(

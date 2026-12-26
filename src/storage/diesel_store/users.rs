@@ -5,10 +5,10 @@ use diesel::upsert::excluded;
 use uuid::Uuid;
 
 use super::connection::{on_backend, write_transaction, DbConnection};
+use super::ledgers::{count_pending_invitations, list_user_ledgers, provision_personal_ledger};
 use super::schema::users;
 use super::types::{Id, Json, Timestamp};
-use crate::models::currency::DEFAULT_CURRENCY;
-use crate::models::user::CurrentUser;
+use crate::models::user::{CurrentUser, User};
 use crate::preferences::Preferences;
 use crate::storage::users::{NewUser, OidcIdentity, UserCredentials, UserRepository};
 use crate::storage::{StorageError, StorageResult};
@@ -24,7 +24,6 @@ struct NewUserRow {
     password_hash: Option<String>,
     oidc_provider: Option<String>,
     oidc_subject: Option<String>,
-    currency: String,
     preferences: Json,
     created_at: Timestamp,
     updated_at: Timestamp,
@@ -45,7 +44,6 @@ impl From<NewUser> for NewUserRow {
             password_hash: user.password_hash,
             oidc_provider,
             oidc_subject,
-            currency: DEFAULT_CURRENCY.to_string(),
             preferences: Json(serde_json::json!({})),
             created_at: now,
             updated_at: now,
@@ -72,9 +70,41 @@ impl UserRepository for UserStore {
                     .first::<(String, Json)>(conn)
                     .optional()?;
 
-                Ok(row.map(|(username, preferences)| CurrentUser {
+                let Some((username, preferences)) = row else {
+                    return Ok(None);
+                };
+
+                let ledgers = list_user_ledgers(conn, id, false)?;
+                let pending_invitations = count_pending_invitations(conn, id)?;
+
+                Ok(Some(CurrentUser {
+                    id,
                     username,
                     preferences: serde_json::from_value(preferences.0).unwrap_or_default(),
+                    ledgers,
+                    pending_invitations,
+                }))
+            })
+            .await
+    }
+
+    async fn find_by_identifier(&self, identifier: &str) -> StorageResult<Option<User>> {
+        let identifier = identifier.trim().to_string();
+        if identifier.is_empty() {
+            return Ok(None);
+        }
+        self.db
+            .run(move |conn| {
+                let row = users::table
+                    .filter(users::username.eq(&identifier).or(users::email.eq(&identifier)))
+                    .select((users::id, users::username, users::email))
+                    .first::<(Id, String, String)>(conn)
+                    .optional()?;
+
+                Ok(row.map(|(id, username, email)| User {
+                    id: id.0,
+                    username,
+                    email,
                 }))
             })
             .await
@@ -117,10 +147,13 @@ impl UserRepository for UserStore {
         let row = NewUserRow::from(user);
         self.db
             .run(move |conn| {
-                diesel::insert_into(users::table)
-                    .values(&row)
-                    .execute(conn)?;
-                Ok(row.id.0)
+                write_transaction(conn, |conn| {
+                    diesel::insert_into(users::table)
+                        .values(&row)
+                        .execute(conn)?;
+                    provision_personal_ledger(conn, row.id.0, row.created_at)?;
+                    Ok(row.id.0)
+                })
             })
             .await
     }
@@ -146,6 +179,7 @@ impl UserRepository for UserStore {
                     diesel::insert_into(users::table)
                         .values(&row)
                         .execute(conn)?;
+                    provision_personal_ledger(conn, row.id.0, row.created_at)?;
                     Ok(Some(row.id.0))
                 })
             })
@@ -182,17 +216,20 @@ impl UserRepository for UserStore {
 
         self.db
             .run(move |conn| {
-                let id = on_backend!(conn, |c| diesel::insert_into(users::table)
-                    .values(&row)
-                    .on_conflict((users::oidc_provider, users::oidc_subject))
-                    .do_update()
-                    .set((
-                        users::email.eq(excluded(users::email)),
-                        users::updated_at.eq(excluded(users::updated_at)),
-                    ))
-                    .returning(users::id)
-                    .get_result::<Id>(c))?;
-                Ok(id.0)
+                write_transaction(conn, |conn| {
+                    let id = on_backend!(conn, |c| diesel::insert_into(users::table)
+                        .values(&row)
+                        .on_conflict((users::oidc_provider, users::oidc_subject))
+                        .do_update()
+                        .set((
+                            users::email.eq(excluded(users::email)),
+                            users::updated_at.eq(excluded(users::updated_at)),
+                        ))
+                        .returning(users::id)
+                        .get_result::<Id>(c))?;
+                    provision_personal_ledger(conn, id.0, row.created_at)?;
+                    Ok(id.0)
+                })
             })
             .await
     }

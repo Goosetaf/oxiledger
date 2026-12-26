@@ -3,58 +3,61 @@ use crate::{
         button, icon, page_title, ButtonLink, DetailCard, EmptyState, Fact, Facts, Icon,
         IconButton, IconLink, ListDetail, ListPanel, ListRow, Notice, Page, PageHeader, Tone,
     },
+    layouts::signed_in::use_active_ledger,
     models::account::Account,
     Route,
 };
 use dioxus::prelude::*;
 use uuid::Uuid;
 
-#[get("/api/accounts")]
-async fn list_accounts() -> Result<Vec<Account>, ServerFnError> {
+#[get("/api/ledgers/:ledger_id/accounts")]
+async fn list_accounts(ledger_id: Uuid) -> Result<Vec<Account>, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::require_ledger_role;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = require_ledger_role(ledger_id, LedgerRole::Viewer).await?;
 
-        return Ok(storage.accounts.list(user_id).await?);
+        return Ok(storage.accounts.list(access.ledger_id()).await?);
     }
 
     #[allow(unreachable_code)]
     Ok(vec![])
 }
 
-#[post("/api/accounts/toggle")]
-async fn toggle_account(account_id: Uuid) -> Result<(), ServerFnError> {
+#[post("/api/ledgers/:ledger_id/accounts/toggle")]
+async fn toggle_account(ledger_id: Uuid, account_id: Uuid) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::require_writable_ledger;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = require_writable_ledger(ledger_id, LedgerRole::Editor).await?;
 
-        storage.accounts.toggle_active(user_id, account_id).await?;
+        storage
+            .accounts
+            .toggle_active(access.ledger_id(), account_id)
+            .await?;
     }
 
     Ok(())
 }
 
-#[post("/api/accounts/:id/delete")]
-async fn delete_account(id: Uuid) -> Result<(), ServerFnError> {
+#[post("/api/ledgers/:ledger_id/accounts/:id/delete")]
+async fn delete_account(ledger_id: Uuid, id: Uuid) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::{
-            server::auth::{extract_context, require_auth},
+            models::ledger::LedgerRole, server::auth::require_writable_ledger,
             storage::StorageError,
         };
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = require_writable_ledger(ledger_id, LedgerRole::Editor).await?;
 
         let deleted = storage
             .accounts
-            .delete(user_id, id)
+            .delete(access.ledger_id(), id)
             .await
             .map_err(|e| match e {
                 StorageError::ForeignKeyViolation(_) => ServerFnError::new(
@@ -100,14 +103,15 @@ fn neighbour(accounts: &[Account], id: Uuid) -> Option<Uuid> {
 }
 
 #[component]
-pub fn Accounts() -> Element {
-    let mut accounts_resource = use_loader(list_accounts)?;
+pub fn Accounts(ledger_id: Uuid) -> Element {
+    let can_write = use_active_ledger().can_write(ledger_id);
+    let mut accounts_resource = use_loader(use_reactive!(|ledger_id| list_accounts(ledger_id)))?;
     let mut selection = use_signal(|| Selection::Closed(None));
     let mut action_error = use_signal(|| None::<(Uuid, String)>);
 
     let handle_toggle = move |id: Uuid| async move {
         action_error.set(None);
-        match toggle_account(id).await {
+        match toggle_account(ledger_id, id).await {
             Ok(_) => accounts_resource.restart(),
             Err(err) => action_error.set(Some((id, err.to_string()))),
         }
@@ -115,7 +119,7 @@ pub fn Accounts() -> Element {
 
     let handle_delete = move |id: Uuid| async move {
         action_error.set(None);
-        match delete_account(id).await {
+        match delete_account(ledger_id, id).await {
             Ok(_) => {
                 if selection().id().is_none_or(|chosen| chosen == id) {
                     selection.set(Selection::Closed(neighbour(&accounts_resource.peek(), id)));
@@ -137,9 +141,11 @@ pub fn Accounts() -> Element {
             subtitle: if total > 0 {
                 format!("{total} {}, {active} active", if total == 1 { "account" } else { "accounts" })
             },
-            ButtonLink { to: Route::NewAccount {}, size: button::Size::Small,
-                Icon { kind: icon::Kind::Add, class: "size-4.5" }
-                "New account"
+            if can_write {
+                ButtonLink { to: Route::NewAccount { ledger_id }, size: button::Size::Small,
+                    Icon { kind: icon::Kind::Add, class: "size-4.5" }
+                    "New account"
+                }
             }
         }
     };
@@ -180,14 +186,16 @@ pub fn Accounts() -> Element {
                     code: account.code,
                     label: account.account_type.as_str(),
                     actions: rsx! {
-                        IconLink { to: Route::EditAccount { id }, label: "Edit",
-                            Icon { kind: icon::Kind::Edit }
-                        }
-                        IconButton { label: toggle_label, onclick: move |_| handle_toggle(id),
-                            Icon { kind: toggle_icon }
-                        }
-                        IconButton { label: "Delete", onclick: move |_| handle_delete(id),
-                            Icon { kind: icon::Kind::Delete }
+                        if can_write {
+                            IconLink { to: Route::EditAccount { ledger_id, id }, label: "Edit",
+                                Icon { kind: icon::Kind::Edit }
+                            }
+                            IconButton { label: toggle_label, onclick: move |_| handle_toggle(id),
+                                Icon { kind: toggle_icon }
+                            }
+                            IconButton { label: "Delete", onclick: move |_| handle_delete(id),
+                                Icon { kind: icon::Kind::Delete }
+                            }
                         }
                     },
                     if let Some((_, err)) = action_error().filter(|(account, _)| *account == id) {
@@ -239,7 +247,7 @@ mod tests {
     fn deleting_an_account_picks_the_next_one_or_the_previous_at_the_end() {
         let accounts = [1, 2, 3].map(|n| Account {
             id: Uuid::from_u128(n),
-            user_id: Uuid::nil(),
+            ledger_id: Uuid::nil(),
             name: n.to_string(),
             code: None,
             account_type: AccountType::Asset,

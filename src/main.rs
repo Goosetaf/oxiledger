@@ -14,7 +14,11 @@ mod server;
 #[cfg(feature = "server")]
 mod storage;
 
-use layouts::{app::AppFrame, auth::AuthLayout, signed_in::SignedInLayout};
+use layouts::{
+    app::AppFrame,
+    auth::AuthLayout,
+    signed_in::{Home, SignedInLayout},
+};
 use pages::{
     accounts::{edit::EditAccount, list::Accounts, new::NewAccount},
     auth::{
@@ -28,6 +32,7 @@ use pages::{
     customize::Customize,
     dashboard::Dashboard,
     errors::not_found::NotFound,
+    ledgers::Ledgers,
     transactions::{
         edit::EditTransaction, from_bank::NewTransactionFromBank, list::Transactions,
         new::NewTransaction,
@@ -55,21 +60,25 @@ enum Route {
         #[end_layout]
         #[layout(SignedInLayout)]
             #[route("/")]
-            Dashboard {},
-            #[route("/accounts")]
-            Accounts {},
-            #[route("/accounts/new")]
-            NewAccount {},
-            #[route("/accounts/:id/edit")]
-            EditAccount { id: Uuid },
-            #[route("/transactions")]
-            Transactions {},
-            #[route("/transactions/new")]
-            NewTransaction {},
-            #[route("/transactions/new/from-bank/:bank_txn_id")]
-            NewTransactionFromBank { bank_txn_id: Uuid },
-            #[route("/transactions/:id/edit")]
-            EditTransaction { id: Uuid },
+            Home {},
+            #[route("/ledgers?:create")]
+            Ledgers { create: Option<bool> },
+            #[route("/ledgers/:ledger_id")]
+            Dashboard { ledger_id: Uuid },
+            #[route("/ledgers/:ledger_id/accounts")]
+            Accounts { ledger_id: Uuid },
+            #[route("/ledgers/:ledger_id/accounts/new")]
+            NewAccount { ledger_id: Uuid },
+            #[route("/ledgers/:ledger_id/accounts/:id/edit")]
+            EditAccount { ledger_id: Uuid, id: Uuid },
+            #[route("/ledgers/:ledger_id/transactions")]
+            Transactions { ledger_id: Uuid },
+            #[route("/ledgers/:ledger_id/transactions/new")]
+            NewTransaction { ledger_id: Uuid },
+            #[route("/ledgers/:ledger_id/transactions/new/from-bank/:bank_txn_id")]
+            NewTransactionFromBank { ledger_id: Uuid, bank_txn_id: Uuid },
+            #[route("/ledgers/:ledger_id/transactions/:id/edit")]
+            EditTransaction { ledger_id: Uuid, id: Uuid },
             #[layout(BankAccountsLayout)]
                 #[route("/bank-accounts")]
                 BankAccounts {},
@@ -91,6 +100,62 @@ enum Route {
 }
 
 impl Route {
+    pub fn ledger_id(&self) -> Option<Uuid> {
+        match self {
+            Route::Dashboard { ledger_id }
+            | Route::Accounts { ledger_id }
+            | Route::NewAccount { ledger_id }
+            | Route::EditAccount { ledger_id, .. }
+            | Route::Transactions { ledger_id }
+            | Route::NewTransaction { ledger_id }
+            | Route::NewTransactionFromBank { ledger_id, .. }
+            | Route::EditTransaction { ledger_id, .. } => Some(*ledger_id),
+            Route::Login {}
+            | Route::Register {}
+            | Route::Setup {}
+            | Route::OidcLogin {}
+            | Route::OidcCallback {}
+            | Route::Home {}
+            | Route::Ledgers { .. }
+            | Route::BankAccounts {}
+            | Route::NewBankAccount {}
+            | Route::BankAccountDetail { .. }
+            | Route::BankAccountEdit { .. }
+            | Route::BankConnect { .. }
+            | Route::BankAccountMap { .. }
+            | Route::Customize {}
+            | Route::NotFound { .. } => None,
+        }
+    }
+
+    pub fn for_ledger(&self, ledger_id: Uuid) -> Option<Route> {
+        match self {
+            Route::Dashboard { .. } => Some(Route::Dashboard { ledger_id }),
+            Route::Accounts { .. } | Route::NewAccount { .. } | Route::EditAccount { .. } => {
+                Some(Route::Accounts { ledger_id })
+            }
+            Route::Transactions { .. }
+            | Route::NewTransaction { .. }
+            | Route::NewTransactionFromBank { .. }
+            | Route::EditTransaction { .. } => Some(Route::Transactions { ledger_id }),
+            Route::Login {}
+            | Route::Register {}
+            | Route::Setup {}
+            | Route::OidcLogin {}
+            | Route::OidcCallback {}
+            | Route::Home {}
+            | Route::Ledgers { .. }
+            | Route::BankAccounts {}
+            | Route::NewBankAccount {}
+            | Route::BankAccountDetail { .. }
+            | Route::BankAccountEdit { .. }
+            | Route::BankConnect { .. }
+            | Route::BankAccountMap { .. }
+            | Route::Customize {}
+            | Route::NotFound { .. } => None,
+        }
+    }
+
     pub fn title(&self) -> &'static str {
         match self {
             Route::Login {} => "Sign In",
@@ -98,19 +163,18 @@ impl Route {
             Route::Setup {} => "Set Up",
             Route::OidcLogin {} => "Sign In",
             Route::OidcCallback {} => "Signing In",
-            Route::Dashboard {} => "Dashboard Overview",
-            Route::Accounts {} => "Accounts",
-            Route::NewAccount {} => "Accounts",
-            Route::EditAccount { .. } => "Accounts",
-            Route::Transactions {} => "Transactions",
-            Route::NewTransaction {} => "Transactions",
-            Route::NewTransactionFromBank { .. } => "Transactions",
-            Route::EditTransaction { .. } => "Transactions",
+            Route::Home {} | Route::Dashboard { .. } => "Dashboard Overview",
+            Route::Ledgers { .. } => "Ledgers",
+            Route::Accounts { .. } | Route::NewAccount { .. } | Route::EditAccount { .. } => {
+                "Accounts"
+            }
+            Route::Transactions { .. }
+            | Route::NewTransaction { .. }
+            | Route::NewTransactionFromBank { .. }
+            | Route::EditTransaction { .. } => "Transactions",
             Route::BankAccounts {} => "Bank Accounts",
-            Route::NewBankAccount {} => "Connect a Bank",
-            Route::BankAccountDetail { .. } => "Bank Account",
-            Route::BankAccountEdit { .. } => "Bank Account",
-            Route::BankConnect { .. } => "Connect a Bank",
+            Route::NewBankAccount {} | Route::BankConnect { .. } => "Connect a Bank",
+            Route::BankAccountDetail { .. } | Route::BankAccountEdit { .. } => "Bank Account",
             Route::BankAccountMap { .. } => "Map Bank Accounts",
             Route::Customize {} => "Customize",
             Route::NotFound { .. } => "Page Not Found",
@@ -175,4 +239,33 @@ fn server_main() {
             .layer(Extension(oidc_config))
             .layer(Extension(storage)))
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Route;
+    use std::str::FromStr;
+    use uuid::Uuid;
+
+    #[test]
+    fn ledgers_routes_parse_without_colliding_with_dashboard() {
+        let ledger_id = Uuid::new_v4();
+
+        assert_eq!(
+            Route::from_str("/ledgers").ok(),
+            Some(Route::Ledgers { create: None })
+        );
+        assert_eq!(
+            Route::from_str("/ledgers?create=true").ok(),
+            Some(Route::Ledgers { create: Some(true) })
+        );
+        assert_eq!(
+            Route::from_str(&format!("/ledgers/{ledger_id}")).ok(),
+            Some(Route::Dashboard { ledger_id })
+        );
+        assert_eq!(
+            Route::Ledgers { create: None }.for_ledger(ledger_id),
+            None
+        );
+    }
 }

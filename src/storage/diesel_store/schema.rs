@@ -25,7 +25,6 @@ diesel::table! {
         password_hash -> Nullable<Text>,
         oidc_provider -> Nullable<Text>,
         oidc_subject -> Nullable<Text>,
-        currency -> Text,
         preferences -> DbJson,
         created_at -> DbTimestamp,
         updated_at -> DbTimestamp,
@@ -64,9 +63,54 @@ diesel::table! {
     use diesel::sql_types::*;
     use crate::storage::diesel_store::types::*;
 
+    ledgers (id) {
+        id -> DbUuid,
+        name -> Text,
+        kind -> DbLedgerKind,
+        base_currency -> Text,
+        archived_at -> Nullable<DbTimestamp>,
+        created_by -> Nullable<DbUuid>,
+        created_at -> DbTimestamp,
+        updated_at -> DbTimestamp,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+    use crate::storage::diesel_store::types::*;
+
+    ledger_members (ledger_id, user_id) {
+        ledger_id -> DbUuid,
+        user_id -> DbUuid,
+        role -> DbLedgerRole,
+        joined_at -> DbTimestamp,
+        left_at -> Nullable<DbTimestamp>,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+    use crate::storage::diesel_store::types::*;
+
+    ledger_invitations (id) {
+        id -> DbUuid,
+        ledger_id -> DbUuid,
+        invited_user_id -> DbUuid,
+        invited_by_user_id -> Nullable<DbUuid>,
+        role -> DbLedgerRole,
+        status -> DbInvitationStatus,
+        created_at -> DbTimestamp,
+        responded_at -> Nullable<DbTimestamp>,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+    use crate::storage::diesel_store::types::*;
+
     accounts (id) {
         id -> DbUuid,
-        user_id -> DbUuid,
+        ledger_id -> DbUuid,
         name -> Text,
         code -> Nullable<Text>,
         account_type -> DbAccountType,
@@ -84,7 +128,8 @@ diesel::table! {
 
     transactions (id) {
         id -> DbUuid,
-        user_id -> DbUuid,
+        ledger_id -> DbUuid,
+        created_by_user_id -> Nullable<DbUuid>,
         date -> Date,
         description -> Text,
         reference -> Nullable<Text>,
@@ -100,6 +145,7 @@ diesel::table! {
     journal_entries (id) {
         id -> DbUuid,
         transaction_id -> DbUuid,
+        ledger_id -> DbUuid,
         account_id -> DbUuid,
         entry_type -> DbEntryType,
         amount -> DbMinorUnits,
@@ -137,7 +183,6 @@ diesel::table! {
         id -> DbUuid,
         user_id -> DbUuid,
         bank_connection_id -> Nullable<DbUuid>,
-        internal_account_id -> Nullable<DbUuid>,
         provider_account_uid -> Nullable<Text>,
         iban -> Nullable<Text>,
         name -> Nullable<Text>,
@@ -153,10 +198,26 @@ diesel::table! {
     use diesel::sql_types::*;
     use crate::storage::diesel_store::types::*;
 
+    bank_account_assignments (id) {
+        id -> DbUuid,
+        bank_account_id -> DbUuid,
+        ledger_id -> DbUuid,
+        internal_account_id -> DbUuid,
+        effective_from -> DbTimestamp,
+        effective_to -> Nullable<DbTimestamp>,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+    use crate::storage::diesel_store::types::*;
+
     bank_transactions (id) {
         id -> DbUuid,
         bank_account_id -> DbUuid,
         user_id -> DbUuid,
+        assignment_id -> Nullable<DbUuid>,
+        ledger_id -> Nullable<DbUuid>,
         external_id -> Text,
         date -> Date,
         amount -> DbMinorUnits,
@@ -188,18 +249,24 @@ diesel::table! {
     }
 }
 
-diesel::joinable!(accounts -> users (user_id));
-diesel::joinable!(transactions -> users (user_id));
+diesel::joinable!(ledger_members -> ledgers (ledger_id));
+diesel::joinable!(ledger_members -> users (user_id));
+diesel::joinable!(ledger_invitations -> ledgers (ledger_id));
+diesel::joinable!(accounts -> ledgers (ledger_id));
+diesel::joinable!(transactions -> ledgers (ledger_id));
 diesel::joinable!(journal_entries -> transactions (transaction_id));
 diesel::joinable!(journal_entries -> accounts (account_id));
 diesel::joinable!(journal_entries -> bank_transactions (bank_transaction_id));
 diesel::joinable!(bank_accounts -> bank_connections (bank_connection_id));
-diesel::joinable!(bank_accounts -> accounts (internal_account_id));
+diesel::joinable!(bank_account_assignments -> bank_accounts (bank_account_id));
+diesel::joinable!(bank_account_assignments -> ledgers (ledger_id));
+diesel::joinable!(bank_account_assignments -> accounts (internal_account_id));
 diesel::joinable!(bank_transactions -> bank_accounts (bank_account_id));
+diesel::joinable!(bank_transactions -> bank_account_assignments (assignment_id));
 
 diesel::allow_columns_to_appear_in_same_group_by_clause!(
     journal_entries::account_id,
-    users::currency,
+    ledgers::base_currency,
 );
 
 diesel::allow_tables_to_appear_in_same_query!(
@@ -207,11 +274,15 @@ diesel::allow_tables_to_appear_in_same_query!(
     users,
     sessions,
     oidc_states,
+    ledgers,
+    ledger_members,
+    ledger_invitations,
     accounts,
     transactions,
     journal_entries,
     bank_connections,
     bank_accounts,
+    bank_account_assignments,
     bank_transactions,
     bank_auth_states,
 );

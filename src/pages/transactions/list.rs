@@ -2,6 +2,7 @@ use crate::{
     components::ui::{
         button, icon, Button, ButtonLink, EmptyState, Heading, Icon, Notice, Page, PageHeader, Tone,
     },
+    layouts::signed_in::use_active_ledger,
     models::transaction::{EntryType, Transaction},
     Route,
 };
@@ -9,32 +10,32 @@ use chrono::{Datelike, Local, NaiveDate, NaiveWeek, Weekday};
 use dioxus::prelude::*;
 use uuid::Uuid;
 
-#[get("/api/transactions")]
-async fn list_transactions() -> Result<Vec<Transaction>, ServerFnError> {
+#[get("/api/ledgers/:ledger_id/transactions")]
+async fn list_transactions(ledger_id: Uuid) -> Result<Vec<Transaction>, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::require_ledger_role;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = require_ledger_role(ledger_id, LedgerRole::Viewer).await?;
 
-        return Ok(storage.transactions.list(user_id).await?);
+        return Ok(storage.transactions.list(access.ledger_id()).await?);
     }
 
     #[allow(unreachable_code)]
     Ok(vec![])
 }
 
-#[post("/api/transactions/:id/delete")]
-async fn delete_transaction(id: Uuid) -> Result<(), ServerFnError> {
+#[post("/api/ledgers/:ledger_id/transactions/:id/delete")]
+async fn delete_transaction(ledger_id: Uuid, id: Uuid) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::server::auth::{extract_context, require_auth};
+        use crate::models::ledger::LedgerRole;
+        use crate::server::auth::require_writable_ledger;
 
-        let (storage, cookies) = extract_context().await?;
-        let user_id = require_auth(&storage, &cookies).await?;
+        let (storage, access) = require_writable_ledger(ledger_id, LedgerRole::Editor).await?;
 
-        if !storage.transactions.delete(user_id, id).await? {
+        if !storage.transactions.delete(access.ledger_id(), id).await? {
             return Err(ServerFnError::new("Transaction not found"));
         }
     }
@@ -84,8 +85,8 @@ impl Today {
 }
 
 #[component]
-pub fn Transactions() -> Element {
-    let mut transactions = use_loader(list_transactions)?;
+pub fn Transactions(ledger_id: Uuid) -> Element {
+    let mut transactions = use_loader(use_reactive!(|ledger_id| list_transactions(ledger_id)))?;
     let server_today = use_server_cached(|| Local::now().date_naive());
     let mut today = use_signal(|| server_today);
 
@@ -120,6 +121,7 @@ pub fn Transactions() -> Element {
                             for transaction in week_transactions {
                                 TransactionRow {
                                     key: "{transaction.id}",
+                                    ledger_id,
                                     transaction,
                                     today,
                                     ondeleted: move |_| transactions.restart(),
@@ -134,7 +136,13 @@ pub fn Transactions() -> Element {
 }
 
 #[component]
-fn TransactionRow(transaction: Transaction, today: Today, ondeleted: EventHandler) -> Element {
+fn TransactionRow(
+    ledger_id: Uuid,
+    transaction: Transaction,
+    today: Today,
+    ondeleted: EventHandler,
+) -> Element {
+    let can_write = use_active_ledger().can_write(ledger_id);
     let mut expanded = use_signal(|| false);
     let mut delete_error = use_signal(|| None::<String>);
 
@@ -146,7 +154,7 @@ fn TransactionRow(transaction: Transaction, today: Today, ondeleted: EventHandle
 
     let handle_delete = move |_| async move {
         delete_error.set(None);
-        match delete_transaction(id).await {
+        match delete_transaction(ledger_id, id).await {
             Ok(_) => ondeleted.call(()),
             Err(err) => delete_error.set(Some(err.to_string())),
         }
@@ -240,20 +248,22 @@ fn TransactionRow(transaction: Transaction, today: Today, ondeleted: EventHandle
                             if let Some(reference) = &transaction.reference {
                                 p { class: "text-sm wrap-anywhere text-t2", "Reference {reference}" }
                             }
-                            div { class: "ml-auto flex gap-2.5",
-                                ButtonLink {
-                                    kind: button::Kind::Secondary,
-                                    size: button::Size::Small,
-                                    to: Route::EditTransaction { id },
-                                    Icon { kind: icon::Kind::Edit, class: "size-4.5" }
-                                    "Edit"
-                                }
-                                Button {
-                                    kind: button::Kind::Danger,
-                                    size: button::Size::Small,
-                                    onclick: handle_delete,
-                                    Icon { kind: icon::Kind::Delete, class: "size-4.5" }
-                                    "Delete"
+                            if can_write {
+                                div { class: "ml-auto flex gap-2.5",
+                                    ButtonLink {
+                                        kind: button::Kind::Secondary,
+                                        size: button::Size::Small,
+                                        to: Route::EditTransaction { ledger_id, id },
+                                        Icon { kind: icon::Kind::Edit, class: "size-4.5" }
+                                        "Edit"
+                                    }
+                                    Button {
+                                        kind: button::Kind::Danger,
+                                        size: button::Size::Small,
+                                        onclick: handle_delete,
+                                        Icon { kind: icon::Kind::Delete, class: "size-4.5" }
+                                        "Delete"
+                                    }
                                 }
                             }
                         }

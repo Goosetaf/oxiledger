@@ -56,7 +56,8 @@ impl JournalEntry {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Transaction {
     pub id: Uuid,
-    pub user_id: Uuid,
+    pub ledger_id: Uuid,
+    pub created_by_user_id: Option<Uuid>,
     pub date: chrono::NaiveDate,
     pub description: String,
     pub reference: Option<String>,

@@ -65,25 +65,25 @@ pub trait BankTransactionRepository: Send + Sync {
 
     async fn find_pending_prefill(
         &self,
-        user_id: Uuid,
+        ledger_id: Uuid,
         id: Uuid,
     ) -> StorageResult<Option<BankTransactionPrefill>>;
 
     async fn list_pending_prefills(
         &self,
-        user_id: Uuid,
+        ledger_id: Uuid,
         date: NaiveDate,
     ) -> StorageResult<Vec<BankTransactionPrefill>>;
 
     async fn list_transfer_matches(
         &self,
-        user_id: Uuid,
+        ledger_id: Uuid,
         id: Uuid,
     ) -> StorageResult<Vec<BankTransactionPrefill>>;
 
     async fn link_info(
         &self,
-        user_id: Uuid,
+        ledger_id: Uuid,
         ids: Vec<Uuid>,
     ) -> StorageResult<Vec<BankTransactionLinkInfo>>;
 }

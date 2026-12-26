@@ -71,7 +71,7 @@ impl std::fmt::Display for NormalBalance {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Account {
     pub id: Uuid,
-    pub user_id: Uuid,
+    pub ledger_id: Uuid,
     pub name: String,
     pub code: Option<String>,
     pub account_type: AccountType,
