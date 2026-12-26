@@ -406,8 +406,6 @@ fn Shell(user: CurrentUser) -> Element {
                     }
                 }
 
-                LedgerSwitcher { active_ledger }
-
                 if can_write {
                     ButtonLink {
                         to: Route::NewTransaction { ledger_id: active_ledger_id },
@@ -419,6 +417,8 @@ fn Shell(user: CurrentUser) -> Element {
                         span { class: LABEL, "New transaction" }
                     }
                 }
+
+                LedgerSwitcher { active_ledger }
 
                 nav { class: "mt-3 flex flex-col gap-2", aria_label: "Main",
                     for (name, destinations) in groups(navigation.shown()) {
@@ -577,7 +577,7 @@ fn LedgerSwitcher(active_ledger: ActiveLedgerStore, #[props(default)] header: bo
     let label_class = if header {
         "relative flex h-9 max-w-44 min-w-0 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-s2 px-2.5 text-sm font-medium text-t1 transition hover:bg-s3 has-focus-visible:outline-2 has-focus-visible:outline-sun"
     } else {
-        "group relative mb-2.5 flex h-10 w-full cursor-pointer items-center gap-2 rounded-lg border border-line bg-s2 px-2.5 text-sm font-medium text-t1 transition hover:bg-s3 has-focus-visible:outline-2 has-focus-visible:outline-sun @max-rail:justify-center @max-rail:px-0"
+        "group relative mt-2 flex h-10 w-full cursor-pointer items-center gap-2 rounded-lg border border-line bg-s2 px-2.5 text-sm font-medium text-t1 transition hover:bg-s3 has-focus-visible:outline-2 has-focus-visible:outline-sun @max-rail:justify-center @max-rail:px-0"
     };
 
     rsx! {
