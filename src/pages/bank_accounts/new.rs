@@ -11,38 +11,12 @@ pub async fn create_manual_bank_account(
 ) -> Result<Uuid, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::{
-            models::ledger::LedgerRole,
-            server::auth::{auth_context, require_writable_ledger},
-            storage::{
-                bank_accounts::{BankAccountAssignmentTarget, BankAccountDetails},
-                currencies::validate_currency_code,
-            },
+        use crate::storage::{
+            bank_accounts::BankAccountDetails, currencies::validate_currency_code,
         };
 
-        let (storage, user_id, assignment) = match (ledger_id, internal_account_id) {
-            (Some(ledger_id), Some(internal_account_id)) => {
-                let (storage, access) =
-                    require_writable_ledger(ledger_id, LedgerRole::Editor).await?;
-                (
-                    storage,
-                    access.user_id(),
-                    Some(BankAccountAssignmentTarget {
-                        ledger_id: access.ledger_id(),
-                        internal_account_id,
-                    }),
-                )
-            }
-            (None, None) => {
-                let (storage, user_id) = auth_context().await?;
-                (storage, user_id, None)
-            }
-            _ => {
-                return Err(ServerFnError::new(
-                    "Both ledger and ledger account are required to assign a bank account",
-                ));
-            }
-        };
+        let (storage, user_id, assignment) =
+            super::resolve_assignment_target(ledger_id, internal_account_id, None).await?;
 
         let name_trimmed = name.trim().to_string();
         if name_trimmed.is_empty() {

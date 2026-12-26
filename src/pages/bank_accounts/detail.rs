@@ -448,6 +448,9 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
         format_minor(50 * 10i64.pow(account_minor_unit), account_minor_unit),
     );
 
+    let current_assignment = account.assignment.clone();
+    let multi_ledger = active_ledger.ledgers().len() > 1;
+
     rsx! {
         Page {
             PageHeader {
@@ -460,6 +463,11 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                 detail: rsx! {
                     if let Some(iban) = account.iban.as_deref() {
                         p { class: "mt-1.5 wrap-anywhere text-t2 font-figures font-semibold tabular-nums", "{iban}" }
+                    }
+                    if let Some(ref assignment) = current_assignment {
+                        p { class: "mt-1 text-sm text-t3 wrap-anywhere",
+                            "Assigned to {assignment.ledger_name} · {assignment.internal_account_name}"
+                        }
                     }
                 },
                 div { class: "flex flex-wrap items-center gap-3",
@@ -523,6 +531,22 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                 }
             }
 
+            if current_assignment.is_none() {
+                Notice {
+                    div { class: "flex flex-wrap items-center justify-between gap-3",
+                        span {
+                            "This bank account is not assigned to a ledger. Newly imported transactions cannot be posted until you assign it."
+                        }
+                        ButtonLink {
+                            kind: button::Kind::Secondary,
+                            size: button::Size::Small,
+                            to: crate::Route::BankAccountEdit { id },
+                            "Assign to ledger"
+                        }
+                    }
+                }
+            }
+
             if let Some(err) = action_error() {
                 Notice { tone: Tone::Error, "{err}" }
             }
@@ -542,8 +566,19 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                 },
                 Some(Ok(cmp)) => rsx! {
                     Metrics {
-                        Metric { label: "Internal balance", caption: "From ledger entries",
-                            "{cmp.internal_balance}"
+                        if let Some(ref assignment) = current_assignment {
+                            Metric {
+                                label: "Internal balance",
+                                caption: "{assignment.ledger_name} · {assignment.internal_account_name}",
+                                "{cmp.internal_balance}"
+                            }
+                        } else {
+                            Metric {
+                                label: "Internal balance",
+                                tone: metrics::Tone::Muted,
+                                caption: "Assign to a ledger to compare",
+                                "Unassigned"
+                            }
                         }
                         if let Some(ref balance) = cmp.bank_balance {
                             Metric {
@@ -704,6 +739,28 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                                                 "{r}"
                                             }
                                         }
+                                        if let Some(label) = match txn.ledger_id {
+                                            None => Some("Unassigned".to_string()),
+                                            Some(lid)
+                                                if multi_ledger
+                                                    || current_assignment
+                                                        .as_ref()
+                                                        .map(|a| a.ledger_id)
+                                                        != Some(lid) =>
+                                            {
+                                                Some(
+                                                    active_ledger
+                                                        .for_id(lid)
+                                                        .map(|l| l.name)
+                                                        .unwrap_or_else(|| "Other ledger".to_string()),
+                                                )
+                                            }
+                                            Some(_) => None,
+                                        } {
+                                            span { class: "text-xs text-t3 wrap-anywhere",
+                                                "{label}"
+                                            }
+                                        }
                                     }
                                 }
                                 Cell { kind: table::Kind::Amount,
@@ -760,16 +817,29 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                                             }
                                         } else if txn.status == "linked" {
                                             if let Some(txn_id) = txn.linked_transaction_id {
-                                                ButtonLink {
-                                                    kind: button::Kind::Secondary,
-                                                    size: button::Size::Small,
-                                                    to: crate::Route::EditTransaction {
-                                                        ledger_id: txn
-                                                            .ledger_id
-                                                            .unwrap_or_else(|| active_ledger.active_id()),
-                                                        id: txn_id,
-                                                    },
-                                                    "View journal entry"
+                                                if let Some(ledger_id) = txn
+                                                    .ledger_id
+                                                    .filter(|lid| active_ledger.can_write(*lid))
+                                                {
+                                                    ButtonLink {
+                                                        kind: button::Kind::Secondary,
+                                                        size: button::Size::Small,
+                                                        to: crate::Route::EditTransaction {
+                                                            ledger_id,
+                                                            id: txn_id,
+                                                        },
+                                                        "View journal entry"
+                                                    }
+                                                } else if let Some(ledger_id) = txn
+                                                    .ledger_id
+                                                    .filter(|lid| active_ledger.for_id(*lid).is_some())
+                                                {
+                                                    ButtonLink {
+                                                        kind: button::Kind::Secondary,
+                                                        size: button::Size::Small,
+                                                        to: crate::Route::Transactions { ledger_id },
+                                                        "View ledger"
+                                                    }
                                                 }
                                             }
                                         } else if txn.status == "dismissed" {

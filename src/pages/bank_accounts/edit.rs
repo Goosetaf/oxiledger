@@ -1,8 +1,8 @@
 use crate::components::{
     currency::input::CurrencyInput,
-    ui::{button, Button, ButtonLink, Card, Field, Input, Notice, Page, PageHeader, Select, Tone},
+    ui::{button, Button, ButtonLink, Card, Field, Input, Notice, Page, PageHeader, Tone},
 };
-use crate::{models::account::Account, models::bank_sync::BankAccountRecord};
+use crate::models::bank_sync::BankAccountRecord;
 use dioxus::prelude::*;
 use uuid::Uuid;
 
@@ -33,35 +33,20 @@ async fn update_bank_account(
 ) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::{
-            models::ledger::LedgerRole,
-            server::auth::{auth_context, require_writable_ledger},
-            storage::bank_accounts::{BankAccountAssignmentTarget, BankAccountUpdate},
-        };
+        use crate::storage::bank_accounts::BankAccountUpdate;
 
-        let (storage, user_id, assignment) = match (ledger_id, internal_account_id) {
-            (Some(ledger_id), Some(internal_account_id)) => {
-                let (storage, access) =
-                    require_writable_ledger(ledger_id, LedgerRole::Editor).await?;
-                (
-                    storage,
-                    access.user_id(),
-                    Some(BankAccountAssignmentTarget {
-                        ledger_id: access.ledger_id(),
-                        internal_account_id,
-                    }),
-                )
-            }
-            (None, None) => {
-                let (storage, user_id) = auth_context().await?;
-                (storage, user_id, None)
-            }
-            _ => {
-                return Err(ServerFnError::new(
-                    "Both ledger and ledger account are required to assign a bank account",
-                ));
-            }
-        };
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
+        let existing = storage
+            .bank_accounts
+            .find(user_id, id)
+            .await?
+            .ok_or_else(|| ServerFnError::new("Bank account not found"))?;
+        let (storage, user_id, assignment) = super::resolve_assignment_target(
+            ledger_id,
+            internal_account_id,
+            existing.assignment.as_ref(),
+        )
+        .await?;
 
         let trimmed_name = name.trim();
         if trimmed_name.is_empty() {
@@ -89,11 +74,7 @@ async fn update_bank_account(
 #[component]
 pub fn BankAccountEdit(id: Uuid) -> Element {
     let nav = use_navigator();
-    let ledger_id = crate::layouts::signed_in::use_active_ledger().active_id();
-    let account_resource = use_server_future(move || get_bank_account_for_edit(id))?;
-    let internal_accounts_resource = use_loader(use_reactive!(|ledger_id| {
-        crate::pages::transactions::list_accounts_for_txn(ledger_id)
-    }))?;
+    let account_resource = use_server_future(use_reactive!(|id| get_bank_account_for_edit(id)))?;
 
     let account = match account_resource() {
         Some(Ok(account)) => account,
@@ -113,40 +94,39 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
         }
     };
 
-    let internal_accounts: Vec<Account> = internal_accounts_resource.read().clone();
+    let current_assignment = account.assignment.clone();
+    let current_ledger_str = current_assignment
+        .as_ref()
+        .map(|a| a.ledger_id.to_string())
+        .unwrap_or_default();
+    let current_account_str = current_assignment
+        .as_ref()
+        .map(|a| a.internal_account_id.to_string())
+        .unwrap_or_default();
+
     let mut name = use_signal(|| account.name.clone().unwrap_or_default());
     let mut iban = use_signal(|| account.iban.clone().unwrap_or_default());
     let currency = use_signal(|| account.currency.clone());
-    let mut internal_account_id = use_signal(|| {
-        account
-            .assignment
-            .as_ref()
-            .filter(|a| a.ledger_id == ledger_id)
-            .map(|a| a.internal_account_id.to_string())
-            .unwrap_or_default()
-    });
+    let mut ledger_id = use_signal(|| current_ledger_str.clone());
+    let mut internal_account_id = use_signal(|| current_account_str.clone());
     let mut form_error = use_signal(|| None::<String>);
     let mut submitting = use_signal(|| false);
 
     let handle_submit = move |event: Event<FormData>| {
         event.prevent_default();
-        let nav = nav.clone();
         async move {
             submitting.set(true);
             form_error.set(None);
 
-            let selected_internal_account = if internal_account_id().trim().is_empty() {
-                None
-            } else {
-                match Uuid::parse_str(&internal_account_id()) {
-                    Ok(value) => Some(value),
-                    Err(_) => {
-                        form_error.set(Some("Invalid ledger account selection".to_string()));
+            let (selected_ledger, selected_internal_account) =
+                match super::parse_assignment_selection(&ledger_id(), &internal_account_id()) {
+                    Ok(selection) => selection,
+                    Err(err) => {
+                        form_error.set(Some(err));
                         submitting.set(false);
                         return;
                     }
-                }
-            };
+                };
 
             let iban_value = {
                 let value = iban();
@@ -157,8 +137,15 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
                 }
             };
 
-            let selected_ledger = selected_internal_account.map(|_| ledger_id);
-            match update_bank_account(id, name(), iban_value, selected_ledger, selected_internal_account).await {
+            match update_bank_account(
+                id,
+                name(),
+                iban_value,
+                selected_ledger,
+                selected_internal_account,
+            )
+            .await
+            {
                 Ok(_) => {
                     let _ = nav.push(crate::Route::BankAccountDetail { id });
                 }
@@ -175,11 +162,14 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
         "Save changes"
     };
 
+    let reassignment_changed = current_assignment.is_some()
+        && (ledger_id() != current_ledger_str || internal_account_id() != current_account_str);
+
     rsx! {
         Page {
             PageHeader {
                 title: "Edit bank account",
-                subtitle: "Update the imported bank account details and linked ledger account.",
+                subtitle: "Update bank account details and choose which ledger receives synced transactions.",
             }
 
             Card {
@@ -205,9 +195,7 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
                                 disabled: true,
                             }
                         }
-                    }
 
-                    div { class: "grid gap-4 tablet:grid-cols-2",
                         Field { label: "IBAN", r#for: "bank-account-iban",
                             Input {
                                 id: "bank-account-iban",
@@ -215,30 +203,30 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
                                 oninput: move |value| iban.set(value),
                             }
                         }
+                    }
 
-                        Field { label: "Linked ledger account", r#for: "bank-account-linked-account",
-                            Select {
-                                id: "bank-account-linked-account",
-                                value: internal_account_id,
-                                onchange: move |value| internal_account_id.set(value),
-                                option {
-                                    value: "",
-                                    selected: internal_account_id().is_empty(),
-                                    "No linked account"
+                    div { class: "grid gap-4 tablet:grid-cols-2",
+                        super::AssignmentFields {
+                            id_prefix: "bank-account".to_string(),
+                            currency: currency(),
+                            ledger_id: ledger_id(),
+                            internal_account_id: internal_account_id(),
+                            current_assignment: current_assignment.clone(),
+                            on_ledger_change: move |value: String| {
+                                if !current_ledger_str.is_empty() && value == current_ledger_str {
+                                    internal_account_id.set(current_account_str.clone());
+                                } else {
+                                    internal_account_id.set(String::new());
                                 }
-                                for account in internal_accounts.iter() {
-                                    option {
-                                        value: "{account.id}",
-                                        selected: internal_account_id() == account.id.to_string(),
-                                        {
-                                            match account.code.as_deref() {
-                                                Some(code) => format!("{} - {}", code, account.name),
-                                                None => account.name.clone(),
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                                ledger_id.set(value);
+                            },
+                            on_account_change: move |value| internal_account_id.set(value),
+                        }
+                    }
+
+                    if reassignment_changed {
+                        Notice {
+                            "Changing the assignment only affects future synced transactions. Previously imported transactions stay in their original ledger."
                         }
                     }
 

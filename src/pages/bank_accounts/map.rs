@@ -1,9 +1,20 @@
 use crate::components::ui::{
-    button, Button, ButtonLink, Card, Chip, Field, Notice, Page, PageHeader, Select, Tone,
+    button, Button, ButtonLink, Card, Chip, Notice, Page, PageHeader, Tone,
 };
 use crate::models::bank_sync::ProviderBankAccountInfo;
 use dioxus::prelude::*;
 use uuid::Uuid;
+
+#[derive(Clone, PartialEq)]
+struct MappingRow {
+    uid: String,
+    name: Option<String>,
+    iban: Option<String>,
+    currency: String,
+    ledger_id: String,
+    internal_account_id: String,
+    already_linked: bool,
+}
 
 #[get("/api/bank-sync/connection/:connection_id/source-account")]
 async fn get_connection_source_bank_account_id(
@@ -54,35 +65,10 @@ pub async fn map_bank_account(
 ) -> Result<Uuid, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::{
-            models::ledger::LedgerRole,
-            server::auth::{auth_context, require_writable_ledger},
-            storage::bank_accounts::{BankAccountAssignmentTarget, ProviderAccount},
-        };
+        use crate::storage::bank_accounts::ProviderAccount;
 
-        let (storage, user_id, assignment) = match (ledger_id, internal_account_id) {
-            (Some(ledger_id), Some(internal_account_id)) => {
-                let (storage, access) =
-                    require_writable_ledger(ledger_id, LedgerRole::Editor).await?;
-                (
-                    storage,
-                    access.user_id(),
-                    Some(BankAccountAssignmentTarget {
-                        ledger_id: access.ledger_id(),
-                        internal_account_id,
-                    }),
-                )
-            }
-            (None, None) => {
-                let (storage, user_id) = auth_context().await?;
-                (storage, user_id, None)
-            }
-            _ => {
-                return Err(ServerFnError::new(
-                    "Both ledger and ledger account are required to assign a bank account",
-                ));
-            }
-        };
+        let (storage, user_id, assignment) =
+            super::resolve_assignment_target(ledger_id, internal_account_id, None).await?;
 
         storage
             .bank_accounts
@@ -219,10 +205,6 @@ async fn get_provider_accounts_for_connection(
 #[component]
 pub fn BankAccountMap(connection_id: Uuid) -> Element {
     let nav = use_navigator();
-    let ledger_id = crate::layouts::signed_in::use_active_ledger().active_id();
-    let internal_accounts_resource = use_loader(use_reactive!(|ledger_id| {
-        crate::pages::transactions::list_accounts_for_txn(ledger_id)
-    }))?;
     let provider_accounts_resource =
         use_server_future(move || get_provider_accounts_for_connection(connection_id))?;
     let source_account_resource =
@@ -254,21 +236,17 @@ pub fn BankAccountMap(connection_id: Uuid) -> Element {
         None => None,
     };
 
-    let internal_accounts = internal_accounts_resource.read().clone();
-    let mut selections: Signal<
-        Vec<(String, Option<String>, Option<String>, String, String, bool)>,
-    > = use_signal(|| {
+    let mut selections: Signal<Vec<MappingRow>> = use_signal(|| {
         provider_accounts
             .iter()
-            .map(|a| {
-                (
-                    a.uid.clone(),
-                    a.name.clone(),
-                    a.iban.clone(),
-                    a.currency.clone(),
-                    String::new(),
-                    a.already_linked,
-                )
+            .map(|a| MappingRow {
+                uid: a.uid.clone(),
+                name: a.name.clone(),
+                iban: a.iban.clone(),
+                currency: a.currency.clone(),
+                ledger_id: String::new(),
+                internal_account_id: String::new(),
+                already_linked: a.already_linked,
             })
             .collect()
     });
@@ -299,22 +277,18 @@ pub fn BankAccountMap(connection_id: Uuid) -> Element {
                 }
             };
 
-            let entry = sels.into_iter().find(|s| s.0 == uid);
-            let (_, name, iban, currency, _, _) = match entry {
-                Some(e) => e,
-                None => {
-                    mapping_error.set(Some("Selected bank account not found.".to_string()));
-                    return;
-                }
+            let Some(row) = sels.into_iter().find(|s| s.uid == uid) else {
+                mapping_error.set(Some("Selected bank account not found.".to_string()));
+                return;
             };
 
             match link_existing_bank_account(
                 connection_id,
                 source_bank_account_id,
-                uid,
-                name,
-                iban,
-                currency,
+                row.uid,
+                row.name,
+                row.iban,
+                row.currency,
             )
             .await
             {
@@ -327,33 +301,33 @@ pub fn BankAccountMap(connection_id: Uuid) -> Element {
             return;
         }
 
-        for (uid, name, iban, currency, internal_id_str, already_linked) in &sels {
-            if *already_linked {
+        let mut parsed = Vec::new();
+        for row in &sels {
+            if row.already_linked {
                 continue;
             }
-
-            let internal_id = if internal_id_str.is_empty() {
-                None
-            } else {
-                match Uuid::parse_str(internal_id_str) {
-                    Ok(id) => Some(id),
-                    Err(_) => {
-                        mapping_error.set(Some(format!(
-                            "Invalid ledger account for: {}",
-                            name.as_deref().or(iban.as_deref()).unwrap_or(uid)
-                        )));
-                        return;
-                    }
+            match super::parse_assignment_selection(&row.ledger_id, &row.internal_account_id) {
+                Ok((ledger_id, internal_id)) => parsed.push((row, ledger_id, internal_id)),
+                Err(err) => {
+                    let label = row
+                        .name
+                        .as_deref()
+                        .or(row.iban.as_deref())
+                        .unwrap_or(&row.uid);
+                    mapping_error.set(Some(format!("{label}: {err}")));
+                    return;
                 }
-            };
+            }
+        }
 
+        for (row, ledger_id, internal_id) in parsed {
             match map_bank_account(
                 connection_id,
-                uid.clone(),
-                name.clone(),
-                iban.clone(),
-                currency.clone(),
-                internal_id.map(|_| ledger_id),
+                row.uid.clone(),
+                row.name.clone(),
+                row.iban.clone(),
+                row.currency.clone(),
+                ledger_id,
                 internal_id,
             )
             .await
@@ -377,7 +351,7 @@ pub fn BankAccountMap(connection_id: Uuid) -> Element {
                 subtitle: if source_bank_account_id.is_some() {
                     "Choose which provider account should be linked to your manual bank account."
                 } else {
-                    "Assign each bank account to a ledger account."
+                    "Optionally assign each bank account to a matching ledger and account."
                 },
             }
 
@@ -398,67 +372,49 @@ pub fn BankAccountMap(connection_id: Uuid) -> Element {
             } else {
                 Card {
                     for (i , account) in provider_accounts.iter().enumerate() {
-                        div { class: "min-w-0 rounded-card bg-s1",
-                            div {
-                                class: "grid gap-4 p-4",
-                                class: if source_bank_account_id.is_none() { "tablet:grid-cols-2" },
-                                div { class: "min-w-0",
-                                    div { class: "flex items-center gap-2",
-                                        div { class: "flex flex-col gap-2",
-                                            span { class: "font-medium text-t1 wrap-anywhere",
-                                                if source_bank_account_id.is_some() {
-                                                    input {
-                                                        r#type: "radio",
-                                                        name: "provider-account",
-                                                        value: "{account.uid}",
-                                                        checked: selected_uid() == Some(account.uid.clone()),
-                                                        oninput: move |event| selected_uid.set(Some(event.value())),
-                                                    }
-                                                }
-                                                {account.name.as_deref().unwrap_or("Unnamed")}
-                                                if account.already_linked {
-                                                    Chip { tone: Tone::Warning,
-                                                        "Already linked"
-                                                    }
-                                                }
-                                            }
-                                            if let Some(iban) = account.iban.as_deref() {
-                                                span { class: "text-sm text-t3 font-figures font-semibold tabular-nums wrap-anywhere",
-                                                    "{iban}"
-                                                }
-                                            }
-                                            span { class: "text-sm text-t3",
-                                                "{account.currency}"
-                                            }
+                        div { class: "min-w-0 rounded-card bg-s1 p-4 flex flex-col gap-4",
+                            div { class: "min-w-0 flex flex-col gap-1",
+                                span { class: "flex flex-wrap items-center gap-2 font-medium text-t1 wrap-anywhere",
+                                    if source_bank_account_id.is_some() {
+                                        input {
+                                            r#type: "radio",
+                                            name: "provider-account",
+                                            value: "{account.uid}",
+                                            checked: selected_uid() == Some(account.uid.clone()),
+                                            oninput: move |event| selected_uid.set(Some(event.value())),
+                                        }
+                                    }
+                                    {account.name.as_deref().unwrap_or("Unnamed")}
+                                    if account.already_linked {
+                                        Chip { tone: Tone::Warning,
+                                            "Already linked"
                                         }
                                     }
                                 }
-                                if source_bank_account_id.is_none() {
-                                    Field { label: "Ledger account", r#for: "ledger-account-{i}",
-                                        Select {
-                                            id: "ledger-account-{i}",
-                                            onchange: move |value| {
-                                                selections.write()[i].4 = value;
-                                            },
-                                            option {
-                                                value: "",
-                                                disabled: true,
-                                                selected: selections()[i].4.is_empty(),
-                                                "Select a ledger account"
-                                            }
-                                            for acc in internal_accounts.iter() {
-                                                option {
-                                                    value: "{acc.id}",
-                                                    selected: selections()[i].4 == acc.id.to_string(),
-                                                    {
-                                                        match acc.code.as_deref() {
-                                                            Some(code) => format!("{} - {}", code, acc.name),
-                                                            None => acc.name.clone(),
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
+                                if let Some(iban) = account.iban.as_deref() {
+                                    span { class: "text-sm text-t3 font-figures font-semibold tabular-nums wrap-anywhere",
+                                        "{iban}"
+                                    }
+                                }
+                                span { class: "text-sm text-t3",
+                                    "{account.currency}"
+                                }
+                            }
+                            if source_bank_account_id.is_none() && !account.already_linked {
+                                div { class: "grid gap-4 tablet:grid-cols-2",
+                                    super::AssignmentFields {
+                                        id_prefix: format!("map-account-{i}"),
+                                        currency: account.currency.clone(),
+                                        ledger_id: selections()[i].ledger_id.clone(),
+                                        internal_account_id: selections()[i].internal_account_id.clone(),
+                                        on_ledger_change: move |value| {
+                                            let mut rows = selections.write();
+                                            rows[i].ledger_id = value;
+                                            rows[i].internal_account_id.clear();
+                                        },
+                                        on_account_change: move |value| {
+                                            selections.write()[i].internal_account_id = value;
+                                        },
                                     }
                                 }
                             }

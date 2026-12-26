@@ -356,34 +356,48 @@ pub fn BankConnect(source_id: Option<Uuid>) -> Element {
 fn ManualBankAccountForm() -> Element {
     let nav = use_navigator();
     let active_ledger = crate::layouts::signed_in::use_active_ledger();
-    let accounts = use_resource(move || {
-        crate::pages::transactions::list_accounts_for_txn(active_ledger.active_id())
-    });
-    let internal_accounts = accounts().and_then(Result::ok).unwrap_or_default();
     let mut submitting = use_signal(|| false);
     let mut name = use_signal(String::new);
     let mut iban = use_signal(String::new);
     let currency = use_signal(|| DEFAULT_CURRENCY.to_string());
+    let mut ledger_id_str = use_signal(String::new);
     let mut internal_account_id_str = use_signal(String::new);
     let mut local_error = use_signal(|| None::<String>);
+
+    use_effect(move || {
+        let current_currency = currency();
+        let selected_ledger = ledger_id_str.peek().clone();
+        if selected_ledger.is_empty() {
+            return;
+        }
+        let still_valid = Uuid::parse_str(&selected_ledger)
+            .ok()
+            .and_then(|id| active_ledger.for_id(id))
+            .is_some_and(|l| {
+                !l.archived
+                    && l.role.can_edit()
+                    && l.base_currency
+                        .eq_ignore_ascii_case(current_currency.trim())
+            });
+        if !still_valid {
+            ledger_id_str.set(String::new());
+            internal_account_id_str.set(String::new());
+        }
+    });
 
     let handle_submit = move |e: Event<FormData>| {
         e.prevent_default();
         local_error.set(None);
 
-        let internal_account_id = if internal_account_id_str().is_empty() {
-            None
-        } else {
-            match Uuid::parse_str(&internal_account_id_str()) {
-                Ok(id) => Some(id),
-                Err(_) => {
-                    local_error.set(Some("Invalid ledger account selection.".to_string()));
+        let (ledger_id, internal_account_id) =
+            match super::parse_assignment_selection(&ledger_id_str(), &internal_account_id_str()) {
+                Ok(selection) => selection,
+                Err(err) => {
+                    local_error.set(Some(err));
                     return;
                 }
-            }
-        };
+            };
 
-        let ledger_id = internal_account_id.map(|_| active_ledger.active_id());
         submitting.set(true);
         let iban = iban();
         let iban = (!iban.trim().is_empty()).then_some(iban);
@@ -438,28 +452,19 @@ fn ManualBankAccountForm() -> Element {
                         oninput: move |value| iban.set(value),
                     }
                 }
-                Field { label: "Ledger account (optional)", r#for: "ba-account",
-                    Select {
-                        id: "ba-account",
-                        onchange: move |value| internal_account_id_str.set(value),
-                        option {
-                            value: "",
-                            selected: internal_account_id_str().is_empty(),
-                            "No linked account"
-                        }
-                        for acc in internal_accounts.iter() {
-                            option {
-                                value: "{acc.id}",
-                                selected: internal_account_id_str() == acc.id.to_string(),
-                                {
-                                    match acc.code.as_deref() {
-                                        Some(code) => format!("{} - {}", code, acc.name),
-                                        None => acc.name.clone(),
-                                    }
-                                }
-                            }
-                        }
-                    }
+            }
+
+            div { class: "grid gap-4 tablet:grid-cols-2",
+                super::AssignmentFields {
+                    id_prefix: "ba".to_string(),
+                    currency: currency(),
+                    ledger_id: ledger_id_str(),
+                    internal_account_id: internal_account_id_str(),
+                    on_ledger_change: move |value| {
+                        ledger_id_str.set(value);
+                        internal_account_id_str.set(String::new());
+                    },
+                    on_account_change: move |value| internal_account_id_str.set(value),
                 }
             }
 

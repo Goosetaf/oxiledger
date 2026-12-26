@@ -170,12 +170,17 @@ pub fn BankAccounts() -> Element {
                                 Cell {
                                     kind: table::Kind::Meta,
                                     label: "Linked to",
-                                    {
-                                        account
-                                            .assignment
-                                            .as_ref()
-                                            .map(|a| a.internal_account_name.as_str())
-                                            .unwrap_or("—")
+                                    if let Some(ref assignment) = account.assignment {
+                                        div { class: "flex flex-col gap-0.5",
+                                            span { class: "font-medium text-t1 wrap-anywhere",
+                                                "{assignment.internal_account_name}"
+                                            }
+                                            span { class: "text-sm text-t3 wrap-anywhere",
+                                                "{assignment.ledger_name}"
+                                            }
+                                        }
+                                    } else {
+                                        Chip { "Unassigned" }
                                     }
                                 }
                                 Cell {
