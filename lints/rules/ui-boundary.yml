@@ -1,0 +1,80 @@
+id: ui-boundary
+language: Rust
+severity: error
+files: ['src/components/ui/**/*.rs']
+message: Core UI cannot depend on domain components, pages or layouts. Pass data or children from the caller instead.
+utils:
+  parent:
+    regex: '^super(?:\s*::\s*super)*$'
+  external-prefix:
+    not:
+      any:
+        - kind: crate
+        - matches: parent
+  path-root:
+    not:
+      any:
+        - follows:
+            regex: '^::$'
+            follows: { matches: external-prefix }
+        - inside:
+            kind: use_list
+            inside:
+              kind: scoped_use_list
+              has: { field: path, matches: external-prefix }
+            stopBy: end
+  components:
+    regex: '^(?:(?:crate|super)\s*::\s*)*(?:r#)?components$'
+    matches: path-root
+  from-components:
+    any:
+      - follows:
+          regex: '^::$'
+          follows: { matches: components }
+      - inside:
+          kind: use_list
+          inside:
+            kind: scoped_use_list
+            has: { field: path, matches: components }
+  from-parent:
+    any:
+      - follows:
+          regex: '^::$'
+          follows: { matches: parent }
+      - inside:
+          kind: use_list
+          inside:
+            kind: scoped_use_list
+            has: { field: path, matches: parent }
+  from-crate:
+    any:
+      - follows:
+          regex: '^::$'
+          follows: { kind: crate }
+      - inside:
+          kind: use_list
+          inside:
+            kind: scoped_use_list
+            has: { field: path, kind: crate }
+rule:
+  all:
+    - any:
+        - kind: identifier
+        - kind: type_identifier
+        - kind: scoped_identifier
+        - kind: scoped_use_list
+        - kind: use_as_clause
+        - kind: use_wildcard
+    - any:
+        - matches: from-components
+          not: { regex: '^(?:r#)?(ui|self)\b' }
+        - matches: from-parent
+          regex: '^(?:r#)?(accounts|auth|currency|transactions)\b'
+        - regex: '^(?:r#)?(pages|layouts)\b'
+          any:
+            - matches: from-crate
+            - matches: from-parent
+            - matches: path-root
+              precedes: { regex: '^::$' }
+        - kind: use_wildcard
+          has: { matches: components }

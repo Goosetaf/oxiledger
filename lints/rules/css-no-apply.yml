@@ -1,0 +1,7 @@
+id: css-no-apply
+language: Css
+severity: error
+message: Put Tailwind utility classes on the element instead of using @apply.
+rule:
+  kind: at_keyword
+  regex: '^@apply$'

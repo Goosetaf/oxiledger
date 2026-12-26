@@ -1,0 +1,16 @@
+id: css-no-apply
+valid:
+  - '@import "tailwindcss" source(none);'
+  - '@theme { --color-primary: red; }'
+  - '/* @apply flex; */'
+  - 'a::after { content: "@apply flex;"; }'
+  - '@apply-other example;'
+invalid:
+  - '@apply flex;'
+  - '.card { @apply p-2 text-sm; }'
+  - '@layer components { .card { @apply hover:bg-blue-600; } }'
+  - |
+    .card {
+      @apply
+        flex items-center
+    }
