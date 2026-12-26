@@ -6,7 +6,7 @@ Oxiledger is a Rust-based personal economy app. The goal is to have a view of yo
 
 If you are unsure of how to write this version of Dioxus, look up the docs to see what it looks like for the version currently used.
 
-Default to writing no comments. Only write comments if you they contain a link to an upstream issue or resource that describes the issue. Never write comments as justification for not doing things properly.
+Default to writing no comments. Only write comments if they contain a link to an upstream issue or resource that describes the issue. Never write comments as justification for not doing things properly.
 
 Aim for both type-driven and data-driven designs. Try to make invalid states unrepresentable, and use Rust's type system to full effect as you write the code. If you want to enforce a behaviour/state, ask yourself if it could instead be encoded in the type system, and pick that instead.
 
