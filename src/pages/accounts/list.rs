@@ -3,7 +3,7 @@ use crate::{
         button, icon, page_title, ButtonLink, DetailCard, EmptyState, Fact, Facts, Icon,
         IconButton, IconLink, ListDetail, ListPanel, ListRow, Notice, Page, PageHeader, Tone,
     },
-    models::account::{Account, AccountType},
+    models::account::Account,
     Route,
 };
 use dioxus::prelude::*;
@@ -69,16 +69,6 @@ async fn delete_account(id: Uuid) -> Result<(), ServerFnError> {
     }
 
     Ok(())
-}
-
-fn plural(account_type: AccountType) -> &'static str {
-    match account_type {
-        AccountType::Asset => "Assets",
-        AccountType::Liability => "Liabilities",
-        AccountType::Equity => "Equity",
-        AccountType::Revenue => "Revenue",
-        AccountType::Expense => "Expenses",
-    }
 }
 
 fn neighbour(accounts: &[Account], id: Uuid) -> Option<Uuid> {
@@ -194,7 +184,7 @@ pub fn Accounts() -> Element {
             },
             {header}
             for group in accounts.chunk_by(|a, b| a.account_type == b.account_type) {
-                ListPanel { key: "{group[0].account_type}", title: plural(group[0].account_type),
+                ListPanel { key: "{group[0].account_type}", title: group[0].account_type.plural(),
                     for row in group {
                         ListRow {
                             key: "{row.id}",
@@ -224,6 +214,7 @@ pub fn Accounts() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::account::AccountType;
 
     #[test]
     fn deleting_an_account_picks_the_next_one_or_the_previous_at_the_end() {
