@@ -207,7 +207,9 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
                             }
                         }
 
-                        Field { label: "Linked ledger account", r#for: "bank-account-linked-account",
+                        Field {
+                            label: "Linked ledger account",
+                            r#for: "bank-account-linked-account",
                             Select {
                                 id: "bank-account-linked-account",
                                 value: internal_account_id,
@@ -230,17 +232,13 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
 
                     div { class: "flex flex-wrap items-center justify-end gap-3",
                         ButtonLink {
-                            kind: button::Kind::Secondary,
+                            kind: button::Kind::Neutral,
                             to: crate::Route::BankAccountDetail {
                                 id,
                             },
                             "Cancel"
                         }
-                        Button {
-                            r#type: "submit",
-                            disabled: submitting(),
-                            "{button_label}"
-                        }
+                        Button { r#type: "submit", disabled: submitting(), "{button_label}" }
                     }
                 }
             }
