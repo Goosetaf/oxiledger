@@ -50,18 +50,39 @@ impl Money {
 
     pub fn parse(input: &str, currency: impl Into<String>) -> Result<Self, String> {
         let currency = currency.into();
-        let amount = parse_minor(input, minor_unit_for(&currency))?;
-        Ok(Self { amount, currency })
+        let minor_unit = minor_unit_for(&currency);
+        let amount = Decimal::from_str_exact(input.trim())
+            .map_err(|_| "Invalid amount".to_string())?
+            .normalize();
+        if amount.scale() > minor_unit {
+            return Err(format!(
+                "Amount has more than {minor_unit} decimal place(s)"
+            ));
+        }
+        Self::rounded(amount, minor_unit, currency)
     }
 
     pub fn from_decimal(amount: Decimal, currency: impl Into<String>) -> Result<Self, String> {
         let currency = currency.into();
-        let minor = decimal_to_minor(amount, minor_unit_for(&currency))?;
-        Ok(Self::new(minor, currency))
+        Self::rounded(amount, minor_unit_for(&currency), currency)
+    }
+
+    fn rounded(amount: Decimal, minor_unit: u32, currency: String) -> Result<Self, String> {
+        let mut scaled =
+            amount.round_dp_with_strategy(minor_unit, RoundingStrategy::MidpointAwayFromZero);
+        scaled.rescale(minor_unit);
+        match i64::try_from(scaled.mantissa()) {
+            Ok(amount) if amount != i64::MIN => Ok(Self { amount, currency }),
+            _ => Err("Amount out of range".to_string()),
+        }
+    }
+
+    fn decimal(&self) -> Decimal {
+        Decimal::new(self.amount, self.minor_unit())
     }
 
     pub fn input_amount(&self) -> String {
-        format_minor(self.amount, self.minor_unit())
+        self.decimal().to_string()
     }
 
     pub fn format_amount(&self) -> String {
@@ -87,7 +108,28 @@ impl Money {
     }
 
     pub fn implied_rate_to(&self, original: &Money) -> Option<String> {
-        format_implied_rate(self, original)
+        if self.amount == 0 || original.amount == 0 {
+            return None;
+        }
+        let raw_rate = self.decimal().abs().checked_div(original.decimal().abs())?;
+        let precision = if raw_rate >= Decimal::new(1, 2) {
+            4
+        } else if raw_rate >= Decimal::new(1, 4) {
+            6
+        } else {
+            8
+        };
+        let rate = raw_rate
+            .round_dp_with_strategy(precision, RoundingStrategy::MidpointAwayFromZero)
+            .normalize();
+        if rate.is_zero() {
+            return None;
+        }
+        let rate = rate.to_string().replace('.', ",");
+        Some(format!(
+            "{rate}\u{a0}{}/{}",
+            self.currency, original.currency
+        ))
     }
 
     pub fn format_receipt(&self, prefix: &str, original: &Money) -> String {
@@ -136,6 +178,14 @@ pub struct Currency {
     pub kind: CurrencyKind,
     pub withdrawn_on: Option<NaiveDate>,
     pub is_active: bool,
+}
+
+impl Currency {
+    pub fn money(&self, amount: Decimal) -> Result<Money, String> {
+        let minor_unit = u32::try_from(self.minor_unit)
+            .map_err(|_| format!("Invalid minor unit {}", self.minor_unit))?;
+        Money::rounded(amount, minor_unit, self.code.clone())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -351,75 +401,10 @@ pub fn normalize_currency_code(code: &str) -> Option<String> {
     Some(trimmed.to_ascii_uppercase())
 }
 
-pub fn minor_unit_for(code: &str) -> u32 {
+fn minor_unit_for(code: &str) -> u32 {
     find_iso_currency(code)
         .map(|c| c.minor_unit as u32)
         .unwrap_or(2)
-}
-
-fn checked_mantissa_i64(mantissa: i128) -> Result<i64, String> {
-    let minor = i64::try_from(mantissa).map_err(|_| "Amount out of range".to_string())?;
-    if minor == i64::MIN {
-        return Err("Amount out of range".to_string());
-    }
-    Ok(minor)
-}
-
-pub fn decimal_to_minor(amount: Decimal, minor_unit: u32) -> Result<i64, String> {
-    let mut scaled =
-        amount.round_dp_with_strategy(minor_unit, RoundingStrategy::MidpointAwayFromZero);
-    scaled.rescale(minor_unit);
-    checked_mantissa_i64(scaled.mantissa())
-}
-
-pub fn decimal_to_minor_exact(amount: Decimal, minor_unit: u32) -> Result<i64, String> {
-    let normalized = amount.normalize();
-    if normalized.scale() > minor_unit {
-        return Err(format!(
-            "Amount has more than {minor_unit} decimal place(s)"
-        ));
-    }
-    let mut scaled = normalized;
-    scaled.rescale(minor_unit);
-    checked_mantissa_i64(scaled.mantissa())
-}
-
-pub fn parse_minor(input: &str, minor_unit: u32) -> Result<i64, String> {
-    let trimmed = input.trim();
-    let decimal = Decimal::from_str_exact(trimmed).map_err(|_| "Invalid amount".to_string())?;
-    decimal_to_minor_exact(decimal, minor_unit)
-}
-
-pub fn format_minor(minor: i64, minor_unit: u32) -> String {
-    let decimal = Decimal::new(minor, minor_unit);
-    format!("{decimal:.prec$}", prec = minor_unit as usize)
-}
-
-pub fn format_implied_rate(booked: &Money, original: &Money) -> Option<String> {
-    if booked.amount == 0 || original.amount == 0 {
-        return None;
-    }
-    let booked_dec = Decimal::new(booked.amount, booked.minor_unit()).abs();
-    let original_dec = Decimal::new(original.amount, original.minor_unit()).abs();
-    let raw_rate = booked_dec.checked_div(original_dec)?;
-    let precision = if raw_rate >= Decimal::new(1, 2) {
-        4
-    } else if raw_rate >= Decimal::new(1, 4) {
-        6
-    } else {
-        8
-    };
-    let rate = raw_rate
-        .round_dp_with_strategy(precision, RoundingStrategy::MidpointAwayFromZero)
-        .normalize();
-    if rate.is_zero() {
-        return None;
-    }
-    let rate = rate.to_string().replace('.', ",");
-    Some(format!(
-        "{rate}\u{a0}{}/{}",
-        booked.currency, original.currency
-    ))
 }
 
 #[cfg(test)]
@@ -451,19 +436,30 @@ mod tests {
 
     #[test]
     fn minor_unit_conversions_and_formatting_are_exact() {
-        assert_eq!(parse_minor("12.34", 2).unwrap(), 1234);
-        assert_eq!(parse_minor("-0.5", 2).unwrap(), -50);
-        assert_eq!(parse_minor("1000", 0).unwrap(), 1000);
-        assert_eq!(parse_minor("0.01", 2).unwrap(), 1);
-        assert!(parse_minor("0.009999999999999999999999999999", 2).is_err());
-        assert!(parse_minor("10.5", 0).is_err());
-        assert!(parse_minor("12.345", 2).is_err());
-        assert_eq!(parse_minor("1.234", 3).unwrap(), 1234);
-        assert!(decimal_to_minor(Decimal::from(i64::MIN), 0).is_err());
+        for (input, currency, expected) in [
+            ("12.34", "EUR", 1234),
+            ("-0.5", "EUR", -50),
+            ("0.01", "EUR", 1),
+            (" 5.00 ", "EUR", 500),
+            ("1000", "JPY", 1000),
+            ("1.234", "KWD", 1234),
+        ] {
+            assert_eq!(
+                Money::parse(input, currency),
+                Ok(Money::new(expected, currency))
+            );
+        }
+        for (input, currency) in [
+            ("0.009999999999999999999999999999", "EUR"),
+            ("12.345", "EUR"),
+            ("10.5", "JPY"),
+            ("-9223372036854775808", "JPY"),
+            ("ten", "EUR"),
+        ] {
+            assert!(Money::parse(input, currency).is_err(), "{input} {currency}");
+        }
+        assert!(Money::from_decimal(Decimal::from(i64::MIN), "JPY").is_err());
 
-        assert_eq!(format_minor(1234, 2), "12.34");
-        assert_eq!(format_minor(-50, 2), "-0.50");
-        assert_eq!(format_minor(1000, 0), "1000");
         assert_eq!(Money::new(57500, "SEK").to_string(), "575,00\u{a0}SEK");
         assert_eq!(Money::new(1500, "JPY").to_string(), "1\u{a0}500\u{a0}JPY");
         assert_eq!(
@@ -478,6 +474,29 @@ mod tests {
             Money::new(i64::MAX, "EUR").checked_add(&Money::new(1, "EUR")),
             None
         );
+    }
+
+    #[test]
+    fn a_currency_rounds_to_its_own_minor_unit() {
+        let currency = Currency {
+            code: "PTS".to_string(),
+            numeric_code: None,
+            name: "Points".to_string(),
+            minor_unit: 3,
+            symbol: None,
+            kind: CurrencyKind::Custom,
+            withdrawn_on: None,
+            is_active: true,
+        };
+        assert_eq!(
+            currency.money(Decimal::new(-12_345, 4)),
+            Ok(Money::new(-1_235, "PTS"))
+        );
+        let invalid = Currency {
+            minor_unit: -1,
+            ..currency
+        };
+        assert!(invalid.money(Decimal::ONE).is_err());
     }
 
     #[test]
@@ -500,6 +519,7 @@ mod tests {
     #[test]
     fn input_amounts_are_read_back_unchanged() {
         for (amount, currency, expected) in [
+            (0, "SEK", "0.00"),
             (385_000_000, "SEK", "3850000.00"),
             (-50, "SEK", "-0.50"),
             (1_500, "JPY", "1500"),

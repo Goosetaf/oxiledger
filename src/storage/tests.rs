@@ -13,7 +13,7 @@ use super::users::{NewUser, OidcIdentity};
 use super::{Storage, StorageError};
 use crate::bank_sync::provider::ProviderBankAccount;
 use crate::models::account::{AccountType, NormalBalance};
-use crate::models::currency::{parse_minor, Money, DEFAULT_CURRENCY};
+use crate::models::currency::{Money, DEFAULT_CURRENCY};
 use crate::models::transaction::{EntryType, JournalEntryInput};
 use crate::navigation::Destination;
 use crate::preferences::Preferences;
@@ -31,12 +31,8 @@ where
     }
 }
 
-fn cents(value: &str) -> i64 {
-    parse_minor(value, 2).unwrap()
-}
-
 fn eur(value: &str) -> Money {
-    Money::new(cents(value), "EUR")
+    Money::parse(value, "EUR").unwrap()
 }
 
 fn day(day: u32) -> NaiveDate {
@@ -596,7 +592,7 @@ async fn balances_are_exact_sums_of_debits_minus_credits() {
 
         assert_eq!(
             storage.accounts.balance(id, food).await.unwrap(),
-            cents("9000001234.86")
+            eur("9000001234.86").amount
         );
         assert_eq!(storage.accounts.balance(id, unused).await.unwrap(), 0);
         let stranger = user(&storage, "bob").await;
@@ -1017,7 +1013,7 @@ async fn mapping_a_provider_account_twice_updates_the_same_bank_account() {
                 first,
                 "SEK",
                 vec![],
-                Some(Money::new(cents("10"), "SEK")),
+                Some(Money::parse("10", "SEK").unwrap()),
                 true,
             )
             .await

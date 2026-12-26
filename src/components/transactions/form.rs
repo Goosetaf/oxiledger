@@ -7,7 +7,7 @@ use crate::components::{
 use crate::models::{
     account::Account,
     bank_sync::BankTransactionPrefill,
-    currency::{format_minor, minor_unit_for, normalize_currency_code, parse_minor, Money},
+    currency::{normalize_currency_code, Money},
     transaction::{EntryType, JournalEntry},
 };
 use dioxus::prelude::*;
@@ -93,44 +93,40 @@ impl EntryRow {
         !self.original_amount_str.trim().is_empty() || !self.original_currency.trim().is_empty()
     }
 
-    pub fn parse_amount(amount_str: &str, minor_unit: u32) -> Option<i64> {
-        parse_minor(amount_str, minor_unit)
+    pub fn parse_amount(amount_str: &str, currency: &str) -> Option<Money> {
+        Money::parse(amount_str, currency)
             .ok()
-            .filter(|&amount| amount > 0)
+            .filter(|money| money.amount > 0)
     }
 
-    pub fn debit_amount(&self, minor_unit: u32) -> Option<i64> {
-        Self::parse_amount(&self.debit_amount_str, minor_unit)
+    pub fn debit_amount(&self, currency: &str) -> Option<Money> {
+        Self::parse_amount(&self.debit_amount_str, currency)
     }
 
-    pub fn credit_amount(&self, minor_unit: u32) -> Option<i64> {
-        Self::parse_amount(&self.credit_amount_str, minor_unit)
+    pub fn credit_amount(&self, currency: &str) -> Option<Money> {
+        Self::parse_amount(&self.credit_amount_str, currency)
     }
 
-    pub fn has_invalid_amount(&self, minor_unit: u32) -> bool {
-        (!self.debit_amount_str.trim().is_empty() && self.debit_amount(minor_unit).is_none())
-            || (!self.credit_amount_str.trim().is_empty()
-                && self.credit_amount(minor_unit).is_none())
+    pub fn has_invalid_amount(&self, currency: &str) -> bool {
+        (!self.debit_amount_str.trim().is_empty() && self.debit_amount(currency).is_none())
+            || (!self.credit_amount_str.trim().is_empty() && self.credit_amount(currency).is_none())
     }
 
-    pub fn journal_entry(&self, minor_unit: u32) -> Option<(EntryType, i64)> {
-        match (
-            self.debit_amount(minor_unit),
-            self.credit_amount(minor_unit),
-        ) {
+    pub fn journal_entry(&self, currency: &str) -> Option<(EntryType, Money)> {
+        match (self.debit_amount(currency), self.credit_amount(currency)) {
             (Some(amount), None) => Some((EntryType::Debit, amount)),
             (None, Some(amount)) => Some((EntryType::Credit, amount)),
             _ => None,
         }
     }
 
-    pub fn has_conflicting_amounts(&self, minor_unit: u32) -> bool {
-        self.debit_amount(minor_unit).is_some() && self.credit_amount(minor_unit).is_some()
+    pub fn has_conflicting_amounts(&self, currency: &str) -> bool {
+        self.debit_amount(currency).is_some() && self.credit_amount(currency).is_some()
     }
 
-    pub fn is_incomplete(&self, minor_unit: u32) -> bool {
+    pub fn is_incomplete(&self, currency: &str) -> bool {
         let has_account = Uuid::parse_str(&self.account_id_str).is_ok();
-        let has_entry = self.journal_entry(minor_unit).is_some();
+        let has_entry = self.journal_entry(currency).is_some();
         (self.has_original_input() && !has_entry) || (has_entry && !has_account)
     }
 
@@ -148,18 +144,11 @@ impl EntryRow {
         if currency.eq_ignore_ascii_case(booked_currency) {
             return Err("Original currency must differ from the ledger currency".to_string());
         }
-        let minor = parse_minor(amt_str, minor_unit_for(&currency))?;
-        if minor <= 0 {
+        let original = Money::parse(amt_str, currency)?;
+        if original.amount <= 0 {
             return Err("Original amount must be greater than zero".to_string());
         }
-        Ok(Some(Money::new(minor, currency)))
-    }
-}
-
-fn account_option_label(account: &Account) -> String {
-    match account.code.as_deref() {
-        Some(code) => format!("{} - {}", code, account.name),
-        None => account.name.clone(),
+        Ok(Some(original))
     }
 }
 
@@ -169,7 +158,7 @@ pub fn TransactionForm(
     subtitle: String,
     submit_label: String,
     submitting_label: String,
-    currency: String,
+    currency: ReadSignal<String>,
     accounts: Vec<Account>,
     pending_bank_txns: Resource<Result<Vec<BankTransactionPrefill>, ServerFnError>>,
     mut txn_date: Signal<String>,
@@ -180,8 +169,7 @@ pub fn TransactionForm(
     submitting: ReadSignal<bool>,
     onsubmit: Callback<Event<FormData>>,
 ) -> Element {
-    let minor_unit = minor_unit_for(&currency);
-    let amount_placeholder = format_minor(0, minor_unit);
+    let amount_placeholder = Money::zero(currency()).input_amount();
     let mut show_original_currency =
         use_signal(|| entry_rows.read().iter().any(EntryRow::has_original_input));
 
@@ -207,7 +195,7 @@ pub fn TransactionForm(
             pending_bank_txn_list
                 .iter()
                 .filter(|txn| {
-                    txn.amount.currency == currency
+                    txn.amount.currency == *currency.read()
                         && txn
                             .internal_account_id
                             .map(|id| id.to_string() == row.account_id_str)
@@ -231,45 +219,53 @@ pub fn TransactionForm(
     let debit_total = use_memo(move || {
         entry_rows()
             .iter()
-            .filter_map(|row| row.debit_amount(minor_unit))
-            .try_fold(0i64, i64::checked_add)
+            .filter_map(|row| row.debit_amount(&currency.read()))
+            .try_fold(Money::zero(currency()), |total, amount| {
+                total.checked_add(&amount)
+            })
     });
 
     let credit_total = use_memo(move || {
         entry_rows()
             .iter()
-            .filter_map(|row| row.credit_amount(minor_unit))
-            .try_fold(0i64, i64::checked_add)
+            .filter_map(|row| row.credit_amount(&currency.read()))
+            .try_fold(Money::zero(currency()), |total, amount| {
+                total.checked_add(&amount)
+            })
     });
 
     let valid_entry_count = use_memo(move || {
         entry_rows()
             .iter()
-            .filter(|row| row.journal_entry(minor_unit).is_some() && !row.account_id_str.is_empty())
+            .filter(|row| {
+                row.journal_entry(&currency.read()).is_some() && !row.account_id_str.is_empty()
+            })
             .count()
     });
 
     let has_conflicting_rows = use_memo(move || {
         entry_rows()
             .iter()
-            .any(|row| row.has_conflicting_amounts(minor_unit))
+            .any(|row| row.has_conflicting_amounts(&currency.read()))
     });
 
     let has_invalid_amounts = use_memo(move || {
         entry_rows()
             .iter()
-            .any(|row| row.has_invalid_amount(minor_unit))
+            .any(|row| row.has_invalid_amount(&currency.read()))
     });
 
-    let currency_for_original = currency.clone();
     let has_invalid_original = use_memo(move || {
         entry_rows()
             .iter()
-            .any(|row| row.original_purchase(&currency_for_original).is_err())
+            .any(|row| row.original_purchase(&currency.read()).is_err())
     });
 
-    let has_incomplete_rows =
-        use_memo(move || entry_rows().iter().any(|row| row.is_incomplete(minor_unit)));
+    let has_incomplete_rows = use_memo(move || {
+        entry_rows()
+            .iter()
+            .any(|row| row.is_incomplete(&currency.read()))
+    });
 
     let is_balanced = use_memo(move || {
         !has_conflicting_rows()
@@ -277,7 +273,7 @@ pub fn TransactionForm(
             && !has_invalid_original()
             && !has_incomplete_rows()
             && valid_entry_count() >= 2
-            && matches!((debit_total(), credit_total()), (Some(d), Some(c)) if d == c && d > 0)
+            && matches!((debit_total(), credit_total()), (Some(d), Some(c)) if d == c && d.amount > 0)
     });
 
     let handle_add_row = move |_| {
@@ -321,9 +317,9 @@ pub fn TransactionForm(
         submit_label
     };
 
-    let format_total = |amount: Option<i64>| {
-        amount
-            .map(|total| Money::new(total, &currency).to_string())
+    let format_total = |total: Option<Money>| {
+        total
+            .map(|total| total.to_string())
             .unwrap_or_else(|| "Overflow".to_string())
     };
     let show_original = show_original_currency() || has_locked_original;
@@ -456,7 +452,7 @@ pub fn TransactionForm(
                                                 option {
                                                     value: "{account.id}",
                                                     selected: row.account_id_str == account.id.to_string(),
-                                                    "{account_option_label(account)}"
+                                                    "{account.label()}"
                                                 }
                                             }
                                         }
