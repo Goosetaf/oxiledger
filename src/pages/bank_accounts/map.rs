@@ -433,12 +433,7 @@ pub fn BankAccountMap(connection_id: Uuid) -> Element {
                                                 option {
                                                     value: "{acc.id}",
                                                     selected: selections()[i].4 == acc.id.to_string(),
-                                                    {
-                                                        match acc.code.as_deref() {
-                                                            Some(code) => format!("{} - {}", code, acc.name),
-                                                            None => acc.name.clone(),
-                                                        }
-                                                    }
+                                                    "{acc.label()}"
                                                 }
                                             }
                                         }

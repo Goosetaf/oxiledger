@@ -221,12 +221,7 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
                                     option {
                                         value: "{account.id}",
                                         selected: internal_account_id() == account.id.to_string(),
-                                        {
-                                            match account.code.as_deref() {
-                                                Some(code) => format!("{} - {}", code, account.name),
-                                                None => account.name.clone(),
-                                            }
-                                        }
+                                        "{account.label()}"
                                     }
                                 }
                             }
