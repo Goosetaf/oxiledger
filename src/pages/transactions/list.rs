@@ -2,7 +2,7 @@ use crate::{
     components::ui::{
         button, icon, Button, ButtonLink, EmptyState, Heading, Icon, Notice, Page, PageHeader, Tone,
     },
-    models::transaction::{EntryType, JournalEntry, Transaction},
+    models::transaction::{EntryType, Transaction},
     Route,
 };
 use chrono::{Datelike, Local, NaiveDate, NaiveWeek, Weekday};
@@ -76,20 +76,6 @@ fn day_label(date: NaiveDate, today: NaiveDate) -> String {
         1 => "Yesterday".to_string(),
         _ => date.format("%-d %b").to_string(),
     }
-}
-
-fn account_name(entry: &JournalEntry) -> &str {
-    entry.account_name.as_deref().unwrap_or("Unknown account")
-}
-
-fn accounts_label(entries: &[JournalEntry]) -> String {
-    let mut names = Vec::new();
-    for name in entries.iter().map(account_name) {
-        if !names.contains(&name) {
-            names.push(name);
-        }
-    }
-    names.join(", ")
 }
 
 #[component]
@@ -178,7 +164,7 @@ fn TransactionRow(transaction: Transaction, today: NaiveDate, ondeleted: EventHa
                         "{transaction.description}"
                     }
                     span { class: "mt-0.5 flex items-center gap-x-2 text-sm text-t2 max-phone:flex-wrap",
-                        span { class: "truncate", {accounts_label(&transaction.entries)} }
+                        span { class: "truncate", {transaction.accounts_label()} }
                         if from_bank {
                             span { class: "flex shrink-0 items-center gap-1 text-t3",
                                 Icon { kind: icon::Kind::Import, class: "size-4" }
@@ -224,7 +210,7 @@ fn TransactionRow(transaction: Transaction, today: NaiveDate, ondeleted: EventHa
                                                 if let Some(code) = &entry.account_code {
                                                     span { class: "shrink-0 font-figures text-xs font-semibold tabular-nums text-t3 max-phone:block", "{code}" }
                                                 }
-                                                {account_name(entry)}
+                                                {entry.account_display_name()}
                                             }
                                             if let Some(memo) = &entry.memo {
                                                 p { class: "text-sm wrap-anywhere text-t2", "{memo}" }
