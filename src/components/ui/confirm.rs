@@ -19,7 +19,7 @@ pub fn Confirm(
 
     rsx! {
         div {
-            class: "flex w-full flex-wrap items-center gap-3 rounded-lg bg-s2 p-4",
+            class: "flex w-full flex-wrap items-center gap-3 rounded-lg bg-page p-4",
             role: "group",
             aria_label: question.clone(),
             p { class: "basis-full font-medium wrap-anywhere", "{question}" }
