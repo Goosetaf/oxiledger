@@ -1,6 +1,8 @@
-use crate::components::ui::{
-    metrics, table, ButtonLink, Cell, Column, EmptyState, Heading, Metric, Metrics, Page,
-    PageHeader, Row, Table,
+use crate::components::{
+    currency::figure::AmountFigure,
+    ui::{
+        ButtonLink, Card, EmptyState, Fact, Facts, Heading, ListPanel, ListRow, Page, PageHeader,
+    },
 };
 use crate::models::transaction::{net_position, AccountBalance};
 use dioxus::prelude::*;
@@ -31,16 +33,6 @@ pub fn Dashboard() -> Element {
         .filter(|balance| balance.balance.amount >= 0)
         .count();
     let total_balance = net_position(&balances);
-    let formatted_total = total_balance
-        .as_ref()
-        .map(ToString::to_string)
-        .unwrap_or_else(|| "Overflow".to_string());
-
-    let balance_tone = if total_balance.is_some_and(|total| total.amount >= 0) {
-        metrics::Tone::Positive
-    } else {
-        metrics::Tone::Negative
-    };
 
     rsx! {
         Page {
@@ -50,13 +42,24 @@ pub fn Dashboard() -> Element {
                 hide_subtitle_on_mobile: true,
             }
 
-            Metrics {
-                Metric { label: "Active Accounts", "{active_accounts}" }
-                Metric { label: "Positive Balances", "{positive_accounts}" }
-                Metric { label: "Net Position", tone: balance_tone, "{formatted_total}" }
+            Card { class: "max-w-6xl gap-y-5 phone:flex-row phone:flex-wrap phone:items-end phone:justify-between phone:gap-x-12 phone:px-6",
+                div {
+                    h2 { class: "mb-1 text-sm font-medium text-t2", "Net position" }
+                    if let Some(total) = total_balance {
+                        AmountFigure { amount: total }
+                    } else {
+                        p { class: "text-3xl font-bold text-neg", "Overflow" }
+                    }
+                }
+                div { class: "phone:w-80",
+                    Facts {
+                        Fact { label: "Active accounts", "{active_accounts}" }
+                        Fact { label: "Positive balances", "{positive_accounts}" }
+                    }
+                }
             }
 
-            section {
+            section { class: "max-w-6xl",
                 Heading { class: "mb-4", "Account balances" }
 
                 if balances.is_empty() {
@@ -69,31 +72,13 @@ pub fn Dashboard() -> Element {
                         }
                     }
                 } else {
-                    Table {
-                        thead {
-                            tr {
-                                Column { "Code" }
-                                Column { "Account" }
-                                Column { right: true, "Balance" }
-                            }
-                        }
-                        tbody {
-                            for balance in balances {
-                                Row {
-                                    Cell { kind: table::Kind::Code,
-                                        {balance.account_code.as_deref().unwrap_or("-")}
-                                    }
-                                    Cell { kind: table::Kind::Name,
-                                        div { class: "flex flex-col gap-0.5 tablet:gap-2",
-                                            span { class: "font-medium text-t1 wrap-anywhere", "{balance.account_name}" }
-                                        }
-                                    }
-                                    Cell { kind: table::Kind::Amount,
-                                        span { class: if balance.balance.amount >= 0 { "text-pos" } else { "text-neg" },
-                                            "{balance.balance}"
-                                        }
-                                    }
-                                }
+                    ListPanel {
+                        for account in balances {
+                            ListRow {
+                                key: "{account.account_id}",
+                                name: account.account_name,
+                                code: account.account_code,
+                                "{account.balance}"
                             }
                         }
                     }
