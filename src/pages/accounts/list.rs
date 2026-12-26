@@ -71,6 +71,25 @@ async fn delete_account(id: Uuid) -> Result<(), ServerFnError> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum Selection {
+    Closed(Option<Uuid>),
+    Open(Uuid),
+}
+
+impl Selection {
+    fn id(self) -> Option<Uuid> {
+        match self {
+            Self::Closed(id) => id,
+            Self::Open(id) => Some(id),
+        }
+    }
+
+    fn is_open(self) -> bool {
+        matches!(self, Self::Open(_))
+    }
+}
+
 fn neighbour(accounts: &[Account], id: Uuid) -> Option<Uuid> {
     let next = accounts
         .iter()
@@ -83,8 +102,7 @@ fn neighbour(accounts: &[Account], id: Uuid) -> Option<Uuid> {
 #[component]
 pub fn Accounts() -> Element {
     let mut accounts_resource = use_loader(list_accounts)?;
-    let mut selected = use_signal(|| None::<Uuid>);
-    let mut open = use_signal(|| false);
+    let mut selection = use_signal(|| Selection::Closed(None));
     let mut action_error = use_signal(|| None::<(Uuid, String)>);
 
     let handle_toggle = move |id: Uuid| async move {
@@ -99,9 +117,8 @@ pub fn Accounts() -> Element {
         action_error.set(None);
         match delete_account(id).await {
             Ok(_) => {
-                if selected().is_none_or(|chosen| chosen == id) {
-                    selected.set(neighbour(&accounts_resource.peek(), id));
-                    open.set(false);
+                if selection().id().is_none_or(|chosen| chosen == id) {
+                    selection.set(Selection::Closed(neighbour(&accounts_resource.peek(), id)));
                 }
                 accounts_resource.restart();
             }
@@ -129,7 +146,7 @@ pub fn Accounts() -> Element {
 
     let Some(account) = accounts
         .iter()
-        .find(|account| Some(account.id) == selected())
+        .find(|account| Some(account.id) == selection().id())
         .or(accounts.first())
         .cloned()
     else {
@@ -144,13 +161,18 @@ pub fn Accounts() -> Element {
         };
     };
     let id = account.id;
+    let (toggle_label, toggle_icon) = if account.is_active {
+        ("Deactivate", icon::Kind::Archive)
+    } else {
+        ("Activate", icon::Kind::Restore)
+    };
 
     rsx! {
         ListDetail {
-            open,
+            open: selection().is_open(),
             onclose: move |_| {
                 action_error.set(None);
-                open.set(false);
+                selection.set(Selection::Closed(selection().id()));
             },
             card: rsx! {
                 DetailCard {
@@ -161,10 +183,8 @@ pub fn Accounts() -> Element {
                         IconLink { to: Route::EditAccount { id }, label: "Edit",
                             Icon { kind: icon::Kind::Edit }
                         }
-                        IconButton {
-                            label: if account.is_active { "Deactivate" } else { "Activate" },
-                            onclick: move |_| handle_toggle(id),
-                            Icon { kind: if account.is_active { icon::Kind::Archive } else { icon::Kind::Restore } }
+                        IconButton { label: toggle_label, onclick: move |_| handle_toggle(id),
+                            Icon { kind: toggle_icon }
                         }
                         IconButton { label: "Delete", onclick: move |_| handle_delete(id),
                             Icon { kind: icon::Kind::Delete }
@@ -199,8 +219,7 @@ pub fn Accounts() -> Element {
                                     if row_id != id {
                                         action_error.set(None);
                                     }
-                                    selected.set(Some(row_id));
-                                    open.set(true);
+                                    selection.set(Selection::Open(row_id));
                                 }
                             },
                         }
