@@ -29,6 +29,16 @@ impl AccountType {
             AccountType::Expense => "Expense",
         }
     }
+
+    pub fn plural(self) -> &'static str {
+        match self {
+            AccountType::Asset => "Assets",
+            AccountType::Liability => "Liabilities",
+            AccountType::Equity => "Equity",
+            AccountType::Revenue => "Revenue",
+            AccountType::Expense => "Expenses",
+        }
+    }
 }
 
 impl std::fmt::Display for AccountType {
