@@ -153,7 +153,7 @@ fn RoleOptions(selected: LedgerRole) -> Element {
     rsx! {
         for role in [LedgerRole::Viewer, LedgerRole::Editor, LedgerRole::Owner] {
             option {
-                value: Into::<&'static str>::into(role),
+                value: role.as_str(),
                 selected: selected == role,
                 "{role.label()}"
             }

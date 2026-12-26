@@ -448,6 +448,7 @@ fn NewTransactionForm(ledger_id: Uuid, ledger_currency: String) -> Element {
 
     rsx! {
         TransactionForm {
+            ledger_id,
             heading: "New transaction".to_string(),
             subtitle: "Build a balanced entry with two or more lines before saving. Only same-date bank transactions can be linked together."
                 .to_string(),

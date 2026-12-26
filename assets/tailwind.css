@@ -38,12 +38,12 @@
   --text-tab: 0.625rem;
   --text-figure: 3.25rem;
   --container-editor: 55rem;
-  --container-compact: 22.5rem;
   --container-rail: 8rem;
   --breakpoint-phone: 40.0625rem;
   --color-avatar: #CDB2FF;
   --spacing-gutter-left: max(1rem, env(safe-area-inset-left));
   --spacing-gutter-right: max(1rem, env(safe-area-inset-right));
+  --animate-shuffle: shuffle 720ms ease-in-out 350ms both;
   --spacing-safe-top: env(safe-area-inset-top);
   --spacing-safe-start: calc(1rem + env(safe-area-inset-top));
   --spacing-safe-end: calc(1rem + env(safe-area-inset-bottom));
@@ -66,6 +66,18 @@
   --shadow-raised: 0 36px 72px -36px rgba(5, 2, 9, .95), 0 14px 28px -14px rgba(5, 2, 9, .7);
   --ease-spring: var(--spring);
   --ease-settle: var(--settle);
+
+  @keyframes shuffle {
+    22% {
+      translate: -8px;
+    }
+    48% {
+      translate: 0;
+    }
+    74% {
+      translate: 8px;
+    }
+  }
 }
 
 :root {

@@ -31,15 +31,15 @@ pub fn AccountForm(
                 subtitle: "{subtitle}",
             }
 
-            Card {
+            Card { class: "max-w-editor",
                 if let Some(err) = form_error() {
                     Notice { tone: Tone::Error, "{err}" }
                 }
 
                 form {
-                    class: "flex flex-col gap-4",
+                    class: "flex flex-col gap-5",
                     onsubmit: move |event| onsubmit.call(event),
-                    div { class: "grid gap-4 tablet:grid-cols-2",
+                    div { class: "grid gap-x-4 gap-y-5 phone:grid-cols-[1fr_2fr]",
                         Field { label: "Code", r#for: "account-code",
                             Input {
                                 id: "account-code",
@@ -61,9 +61,7 @@ pub fn AccountForm(
                                 required: true,
                             }
                         }
-                    }
 
-                    div { class: "grid gap-4 tablet:grid-cols-2",
                         Field { label: "Type", r#for: "account-type",
                             Select {
                                 id: "account-type",
@@ -110,10 +108,7 @@ pub fn AccountForm(
                         }
 
                         Field { label: "Default normal balance",
-                            div {
-                                class: "flex min-h-12 items-center rounded-md border-2 border-line px-3 text-t3",
-                                "{account_type().default_normal_balance()}"
-                            }
+                            p { class: "flex items-center font-medium phone:min-h-12", "{account_type().default_normal_balance()}" }
                         }
                     }
 
@@ -127,8 +122,9 @@ pub fn AccountForm(
                         }
                     }
 
-                    div { class: "flex flex-wrap items-center justify-end gap-3",
+                    div { class: "flex justify-end border-t border-line pt-5",
                         Button {
+                            class: "max-phone:flex-1",
                             r#type: "submit",
                             disabled: submitting(),
                             "{button_label}"

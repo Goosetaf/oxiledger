@@ -192,6 +192,7 @@ fn EditTransactionForm(
 
     rsx! {
         TransactionForm {
+            ledger_id,
             heading: "Edit transaction".to_string(),
             subtitle: "Adjust the transaction header and entry lines while keeping the journal balanced. Only same-date bank transactions can be linked together."
                 .to_string(),

@@ -9,8 +9,8 @@ use crate::{
     components::{
         currency::input::CurrencyInput,
         ui::{
-            button, icon, Button, Card, Chip, DetailCard, EmptyState, Field, Icon, Input,
-            ListDetail, ListPanel, ListRow, Notice, PageHeader, Select, Tone,
+            button, icon, page_title, Button, Card, Chip, DetailCard, EmptyState, Field, Icon,
+            Input, ListDetail, ListPanel, ListRow, Notice, PageHeader, Select, Tone,
         },
     },
     layouts::signed_in::use_active_ledger,
@@ -175,15 +175,17 @@ pub fn Ledgers(create: Option<bool>) -> Element {
 
             PageHeader {
                 title: "Ledgers",
+                size: page_title::Size::Small,
                 subtitle: "Personal and shared ledgers, base currencies, and member access.",
                 hide_subtitle_on_mobile: true,
                 Button {
+                    size: button::Size::Small,
                     onclick: move |_| {
                         selection.set(Some(Selection::Create));
                         sheet_open.set(true);
                         page_status.set(None);
                     },
-                    Icon { kind: icon::Kind::Add, class: "size-4" }
+                    Icon { kind: icon::Kind::Add, class: "size-4.5" }
                     "New ledger"
                 }
             }
@@ -416,7 +418,7 @@ fn CreateLedgerCard(
                         },
                         for option_kind in [LedgerKind::Personal, LedgerKind::Shared] {
                             option {
-                                value: Into::<&'static str>::into(option_kind),
+                                value: option_kind.as_str(),
                                 selected: kind() == option_kind,
                                 "{option_kind.label()}"
                             }

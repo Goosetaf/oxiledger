@@ -2,9 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[derive(
-    Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, strum::EnumString, strum::IntoStaticStr,
-)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, strum::EnumString)]
 #[strum(serialize_all = "lowercase")]
 #[serde(rename_all = "lowercase")]
 pub enum LedgerKind {
@@ -13,6 +11,13 @@ pub enum LedgerKind {
 }
 
 impl LedgerKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LedgerKind::Personal => "personal",
+            LedgerKind::Shared => "shared",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             LedgerKind::Personal => "Personal",
@@ -33,7 +38,6 @@ impl LedgerKind {
     Ord,
     Hash,
     strum::EnumString,
-    strum::IntoStaticStr,
 )]
 #[strum(serialize_all = "lowercase")]
 #[serde(rename_all = "lowercase")]
@@ -44,6 +48,14 @@ pub enum LedgerRole {
 }
 
 impl LedgerRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LedgerRole::Viewer => "viewer",
+            LedgerRole::Editor => "editor",
+            LedgerRole::Owner => "owner",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             LedgerRole::Viewer => "Viewer",
@@ -61,9 +73,7 @@ impl LedgerRole {
     }
 }
 
-#[derive(
-    Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, strum::EnumString, strum::IntoStaticStr,
-)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, strum::EnumString)]
 #[strum(serialize_all = "lowercase")]
 #[serde(rename_all = "lowercase")]
 pub enum InvitationStatus {
@@ -71,6 +81,18 @@ pub enum InvitationStatus {
     Accepted,
     Declined,
     Revoked,
+}
+
+impl InvitationStatus {
+    #[cfg(feature = "server")]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            InvitationStatus::Pending => "pending",
+            InvitationStatus::Accepted => "accepted",
+            InvitationStatus::Declined => "declined",
+            InvitationStatus::Revoked => "revoked",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

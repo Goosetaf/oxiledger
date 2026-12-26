@@ -7,7 +7,6 @@ pub enum Kind {
     Secondary,
     Neutral,
     Danger,
-    Warning,
 }
 
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -23,7 +22,6 @@ pub(super) fn button_classes(kind: Kind, size: Size, class: &str) -> String {
         Kind::Secondary => "bg-lilac text-dk shadow-lilac-e",
         Kind::Neutral => "bg-s3 text-t1",
         Kind::Danger => "bg-danger text-dk shadow-danger-edge",
-        Kind::Warning => "bg-warn text-dk shadow-sun-e",
     };
     let dimensions = match size {
         Size::Regular => "min-h-12 px-5 rounded-lg",

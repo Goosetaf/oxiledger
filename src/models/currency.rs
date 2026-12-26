@@ -146,13 +146,26 @@ impl std::fmt::Display for Money {
     }
 }
 
-#[derive(
-    Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, strum::Display, strum::EnumString, strum::IntoStaticStr,
-)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, strum::EnumString)]
 #[strum(serialize_all = "lowercase")]
 pub enum CurrencyKind {
     Iso,
     Custom,
+}
+
+impl CurrencyKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CurrencyKind::Iso => "iso",
+            CurrencyKind::Custom => "custom",
+        }
+    }
+}
+
+impl std::fmt::Display for CurrencyKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

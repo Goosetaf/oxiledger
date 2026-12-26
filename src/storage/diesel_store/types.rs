@@ -290,7 +290,7 @@ macro_rules! text_enum {
 
         impl ToSql<$sql_type, Pg> for $rust_type {
             fn to_sql<'b>(&'b self, out: &mut Output<'b, '_, Pg>) -> serialize::Result {
-                out.write_all(<&'static str>::from(*self).as_bytes())?;
+                out.write_all(self.as_str().as_bytes())?;
                 Ok(IsNull::No)
             }
         }
@@ -303,7 +303,7 @@ macro_rules! text_enum {
 
         impl ToSql<$sql_type, Sqlite> for $rust_type {
             fn to_sql<'b>(&'b self, out: &mut Output<'b, '_, Sqlite>) -> serialize::Result {
-                out.set_value(<&'static str>::from(*self));
+                out.set_value(self.as_str());
                 Ok(IsNull::No)
             }
         }

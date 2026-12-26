@@ -498,7 +498,7 @@ fn Shell(user: CurrentUser) -> Element {
 
             div { class: "min-w-0 flex-1 phone:pt-8 phone:pl-7 phone:pr-7 phone:pb-20 xl:pr-9 2xl:pr-11", "inert": if open { "true" },
                 header {
-                    class: "sticky top-0 flex items-center justify-between gap-2 bg-page min-h-16 border-b border-line px-3 pt-safe-top phone:hidden {BEHIND_SHEET}",
+                    class: "sticky top-0 flex items-center justify-between gap-3 bg-page min-h-16 border-b border-line px-3.5 pt-safe-top phone:hidden {BEHIND_SHEET}",
                     class: if header_switcher_open { "z-50" } else { "z-30" },
                     onresize: move |event| {
                         if event.get_content_box_size().is_ok_and(|size| size.width == 0.0) {
@@ -506,7 +506,7 @@ fn Shell(user: CurrentUser) -> Element {
                             close_menu(menu_open);
                         }
                     },
-                    Brand { menu_open, ledger_id: active_ledger_id }
+                    Brand { menu_open, ledger_id: active_ledger_id, compact_mobile: true }
                     div { class: "flex min-w-0 items-center gap-1.5",
                         LedgerSwitcher {
                             active_ledger,
@@ -637,7 +637,7 @@ fn LedgerSwitcher(
     };
     let trigger_class = if is_header {
         format!(
-            "relative z-50 flex h-9 max-w-44 min-w-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-sm font-medium text-t1 transition {trigger_state}"
+            "relative z-50 flex h-10 max-w-60 min-w-0 cursor-pointer items-center gap-2 rounded-full border px-3 text-sm font-medium text-t1 transition {trigger_state}"
         )
     } else {
         format!(
@@ -716,7 +716,7 @@ fn LedgerSwitcher(
                 }
                 span {
                     class: if is_header {
-                        "shrink-0 font-figures text-xs text-t3"
+                        "shrink-0 rounded bg-s3 px-1.5 py-0.5 font-figures text-xs font-semibold text-t3"
                     } else {
                         "shrink-0 rounded bg-s3 px-1.5 py-0.5 font-figures text-xs font-semibold text-t3 @max-rail:hidden"
                     },
@@ -724,7 +724,7 @@ fn LedgerSwitcher(
                 }
                 Icon {
                     class: if is_header {
-                        "size-3.5 shrink-0 text-t3"
+                        "size-4 shrink-0 text-t3"
                     } else {
                         "size-4 shrink-0 text-t3 @max-rail:hidden"
                     },
@@ -831,15 +831,22 @@ fn LedgerSwitcher(
 }
 
 #[component]
-fn Brand(menu_open: Signal<bool>, ledger_id: Uuid) -> Element {
+fn Brand(
+    menu_open: Signal<bool>,
+    ledger_id: Uuid,
+    #[props(default = false)] compact_mobile: bool,
+) -> Element {
     rsx! {
         Link {
             to: Route::Dashboard { ledger_id },
-            class: "flex items-center gap-2.5 px-1 min-h-11 rounded-sm text-xl font-bold tracking-tight",
+            class: "flex shrink-0 items-center gap-2.5 px-1 min-h-11 rounded-sm text-xl font-bold tracking-tight",
             aria_label: "OxiLedger, dashboard",
             onclick: move |_| close_menu(menu_open),
-            img { src: asset!("/assets/header.svg"), alt: "", width: "36", height: "36" }
-            span { class: "@max-rail:hidden", "OxiLedger" }
+            img { src: asset!("/assets/header.svg"), class: "size-9 shrink-0", alt: "", width: "36", height: "36" }
+            span {
+                class: if compact_mobile { "hidden min-[30rem]:inline" } else { "@max-rail:hidden" },
+                "OxiLedger"
+            }
         }
     }
 }
