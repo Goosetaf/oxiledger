@@ -141,7 +141,7 @@ pub fn LineCard(
                             Input {
                                 kind: input::Kind::Amount,
                                 r#autocomplete: "off",
-                                placeholder: "{amount_placeholder}",
+                                placeholder: "Amount",
                                 aria_label: "Original amount",
                                 value: row.original_amount_str,
                                 oninput: move |value| rows.write()[index].original_amount_str = value,

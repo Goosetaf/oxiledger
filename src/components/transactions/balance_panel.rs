@@ -28,7 +28,10 @@ pub fn BalancePanel(
     rsx! {
         section { class: "bg-s2 px-4 py-5 phone:p-6",
             div { class: "grid gap-4 gap-x-8 @xl:grid-cols-2 @xl:items-center @5xl:sticky @5xl:top-6 @5xl:grid-cols-1",
-                Heading { class: "col-span-full", "Balance" }
+                div { class: "col-span-full flex items-baseline justify-between gap-4",
+                    Heading { "Balance" }
+                    span { class: "text-sm text-t3", "{currency}" }
+                }
                 Crab { debit: held_debit, credit: held_credit, balanced }
                 div { class: "flex min-w-0 flex-col gap-4",
                     dl { class: "flex flex-wrap justify-between gap-x-4 gap-y-2",
