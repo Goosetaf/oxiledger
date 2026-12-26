@@ -404,6 +404,107 @@ fn minor_unit_for(code: &str) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::strategies;
+    use proptest::prelude::*;
+
+    fn in_minor_units(amount: Decimal, minor_unit: i16) -> (i128, i128) {
+        (
+            amount.mantissa() * 10_i128.pow(minor_unit as u32),
+            10_i128.pow(amount.scale()),
+        )
+    }
+
+    fn storable(amount: i128) -> Option<i64> {
+        i64::try_from(amount)
+            .ok()
+            .filter(|amount| *amount != i64::MIN)
+    }
+
+    proptest! {
+        #[test]
+        fn any_amount_is_read_back_unchanged(money in strategies::money()) {
+            prop_assert_eq!(
+                Money::parse(&money.input_amount(), money.currency.clone()),
+                Ok(money)
+            );
+        }
+
+        #[test]
+        fn parsing_is_exact_or_refused(
+            amount in strategies::decimal(),
+            currency in strategies::iso_currency(),
+        ) {
+            let (numerator, denominator) = in_minor_units(amount, currency.minor_unit);
+            let expected = (numerator % denominator == 0)
+                .then_some(numerator / denominator)
+                .and_then(storable)
+                .map(|amount| Money::new(amount, currency.code));
+
+            prop_assert_eq!(
+                Money::parse(&amount.to_string(), currency.code).ok(),
+                expected
+            );
+        }
+
+        #[test]
+        fn a_fraction_of_a_minor_unit_is_refused_however_small(
+            money in strategies::money(),
+            zeros in 0..=40_usize,
+            digit in 1..=9_u8,
+        ) {
+            let amount = money.input_amount();
+            let point = if amount.contains('.') { "" } else { "." };
+            let input = format!("{amount}{point}{}{digit}", "0".repeat(zeros));
+
+            prop_assert!(Money::parse(&input, money.currency).is_err(), "{}", input);
+        }
+
+        #[test]
+        fn rounding_goes_to_the_nearest_minor_unit_and_halves_away_from_zero(
+            amount in strategies::decimal(),
+            minor_unit in 0..=8_i16,
+        ) {
+            let currency = Currency {
+                code: "PTS".to_string(),
+                numeric_code: None,
+                name: "Points".to_string(),
+                minor_unit,
+                symbol: None,
+                kind: CurrencyKind::Custom,
+                withdrawn_on: None,
+                is_active: true,
+            };
+            let (numerator, denominator) = in_minor_units(amount, minor_unit);
+            let nearest =
+                (numerator.abs() + denominator / 2) / denominator * numerator.signum();
+
+            prop_assert_eq!(
+                currency.money(amount).ok(),
+                storable(nearest).map(|amount| Money::new(amount, "PTS"))
+            );
+        }
+
+        #[test]
+        fn formatting_only_changes_the_separators(money in strategies::money()) {
+            let formatted = money.format_amount();
+            let whole = formatted
+                .trim_start_matches('\u{2212}')
+                .split(',')
+                .next()
+                .unwrap();
+            let mut groups = whole.split('\u{a0}');
+
+            prop_assert!((1..=3).contains(&groups.next().unwrap().len()));
+            prop_assert!(groups.all(|group| group.len() == 3));
+            prop_assert_eq!(
+                formatted
+                    .replace('\u{a0}', "")
+                    .replace('\u{2212}', "-")
+                    .replace(',', "."),
+                money.input_amount()
+            );
+        }
+    }
 
     #[test]
     fn iso_catalog_is_sorted_unique_and_valid() {

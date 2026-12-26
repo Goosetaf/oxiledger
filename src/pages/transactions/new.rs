@@ -471,6 +471,75 @@ fn NewTransactionForm(ledger_id: Uuid, ledger_currency: String) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        models::{
+            currency::Money,
+            transaction::{EntryType, JournalEntry},
+        },
+        testing::strategies::iso_currency,
+    };
+    use proptest::{collection::vec, option, prelude::*};
+
+    fn stored_entry() -> impl Strategy<Value = JournalEntry> {
+        let amount = || 1..=i64::MAX;
+        (
+            any::<[u128; 2]>(),
+            prop_oneof![Just(EntryType::Debit), Just(EntryType::Credit)],
+            amount(),
+            option::of((amount(), iso_currency())),
+            option::of("\\PC*[a-z]\\PC*"),
+            option::of(any::<u128>()),
+        )
+            .prop_map(
+                |([id, account_id], entry_type, amount, original, memo, bank)| JournalEntry {
+                    id: Uuid::from_u128(id),
+                    transaction_id: Uuid::nil(),
+                    account_id: Uuid::from_u128(account_id),
+                    account_name: None,
+                    account_code: None,
+                    entry_type,
+                    amount: Money::new(amount, ""),
+                    original: original.map(|(amount, currency)| Money::new(amount, currency.code)),
+                    memo,
+                    bank_transaction_id: bank.map(Uuid::from_u128),
+                },
+            )
+    }
+
+    fn stored_entries() -> impl Strategy<Value = (&'static str, Vec<JournalEntry>)> {
+        (iso_currency(), vec(stored_entry(), 1..=6)).prop_map(|(ledger, mut entries)| {
+            for entry in &mut entries {
+                entry.amount.currency = ledger.code.to_string();
+                entry
+                    .original
+                    .take_if(|original| original.currency == ledger.code);
+            }
+            (ledger.code, entries)
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn saving_an_unedited_transaction_changes_nothing(
+            (currency, entries) in stored_entries(),
+        ) {
+            let rows: Vec<_> = entries.iter().map(EntryRow::from_journal_entry).collect();
+            let unchanged: Vec<_> = entries
+                .into_iter()
+                .map(|entry| JournalEntryInput {
+                    account_id: entry.account_id,
+                    entry_type: entry.entry_type,
+                    amount: entry.amount,
+                    original: entry.original,
+                    memo: entry.memo,
+                    bank_transaction_id: entry.bank_transaction_id,
+                })
+                .collect();
+
+            prop_assert!(!rows.iter().any(|row| row.is_incomplete(currency)));
+            prop_assert_eq!(entry_rows_to_inputs(&rows, currency), Ok(unchanged));
+        }
+    }
 
     fn complete_row(account_id: Uuid, debit: &str, credit: &str) -> EntryRow {
         let mut row = EntryRow::new();
