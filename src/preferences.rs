@@ -16,8 +16,12 @@ where
     D: Deserializer<'de>,
     T: DeserializeOwned + Default,
 {
-    let stored = serde_json::Value::deserialize(deserializer)?;
-    Ok(serde_json::from_value(stored).unwrap_or_default())
+    if deserializer.is_human_readable() {
+        let stored = serde_json::Value::deserialize(deserializer)?;
+        Ok(serde_json::from_value(stored).unwrap_or_default())
+    } else {
+        T::deserialize(deserializer)
+    }
 }
 
 #[post("/api/preferences")]
@@ -141,6 +145,23 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<Preferences>(saved).unwrap(),
             preferences
+        );
+    }
+
+    #[test]
+    fn binary_hydration_round_trips_preferences_with_active_ledger() {
+        use dioxus::fullstack::Transportable;
+
+        let mut preferences = Preferences::default();
+        preferences
+            .navigation
+            .move_later(crate::navigation::Destination::Dashboard);
+        preferences.last_active_ledger_id = Some(Uuid::new_v4());
+
+        let bytes = preferences.transport_to_bytes();
+        assert_eq!(
+            Preferences::transport_from_bytes(&bytes).ok(),
+            Some(preferences)
         );
     }
 }

@@ -90,15 +90,7 @@ pub fn Customize() -> Element {
 
 #[component]
 fn LedgersSettingsEntry() -> Element {
-    let active_ledger = use_active_ledger();
-    let ledgers = active_ledger.ledgers();
-    let active = active_ledger.for_id(active_ledger.active_id());
-    let invite_count = active_ledger.pending_invitations();
-    let summary = match (&active, ledgers.len()) {
-        (Some(current), 1) => format!("{} ({})", current.name, current.base_currency),
-        (Some(current), n) => format!("{} ({}) · {n} active", current.name, current.base_currency),
-        (None, n) => format!("{n} active"),
-    };
+    let invite_count = use_active_ledger().pending_invitations();
 
     rsx! {
         Link {
@@ -108,10 +100,7 @@ fn LedgersSettingsEntry() -> Element {
                 span { class: "grid size-10 shrink-0 place-items-center rounded-lg bg-s2 text-lilac group-hover:bg-s3",
                     Icon { class: "size-5", icon: LdBookOpen }
                 }
-                div { class: "min-w-0",
-                    div { class: "font-semibold text-t1", "Ledgers" }
-                    div { class: "truncate text-sm text-t2", "{summary}" }
-                }
+                span { class: "font-semibold text-t1", "Ledgers" }
             }
             div { class: "flex shrink-0 items-center gap-2",
                 if invite_count > 0 {
