@@ -1,6 +1,7 @@
 use crate::{
     components::ui::{
-        button, icon, Button, ButtonLink, EmptyState, Heading, Icon, Notice, Page, PageHeader, Tone,
+        button, icon, Button, ButtonLink, Confirm, EmptyState, Heading, Icon, Notice, Page,
+        PageHeader, Tone,
     },
     models::transaction::{EntryType, Transaction},
     Route,
@@ -132,6 +133,8 @@ pub fn Transactions() -> Element {
 fn TransactionRow(transaction: Transaction, today: NaiveDate, ondeleted: EventHandler) -> Element {
     let mut expanded = use_signal(|| false);
     let mut delete_error = use_signal(|| None::<String>);
+    let mut confirming = use_signal(|| false);
+    let mut delete_button = use_signal(|| None);
 
     let id = transaction.id;
     let total = transaction
@@ -158,7 +161,10 @@ fn TransactionRow(transaction: Transaction, today: NaiveDate, ondeleted: EventHa
                 r#type: "button",
                 aria_expanded: "{expanded}",
                 aria_controls: "transaction-{id}",
-                onclick: move |_| expanded.toggle(),
+                onclick: move |_| {
+                    confirming.set(false);
+                    expanded.toggle();
+                },
                 span { class: "min-w-0 flex-1",
                     span { class: "line-clamp-2 leading-snug font-medium wrap-anywhere group-aria-expanded/row:line-clamp-none",
                         "{transaction.description}"
@@ -250,9 +256,22 @@ fn TransactionRow(transaction: Transaction, today: NaiveDate, ondeleted: EventHa
                                 Button {
                                     kind: button::Kind::Danger,
                                     size: button::Size::Small,
-                                    onclick: handle_delete,
+                                    onclick: move |_| {
+                                        delete_error.set(None);
+                                        confirming.set(true);
+                                    },
+                                    onmounted: move |event: MountedEvent| delete_button.set(Some(event.data())),
                                     Icon { kind: icon::Kind::Delete, class: "size-4.5" }
                                     "Delete"
+                                }
+                            }
+                            if confirming() {
+                                Confirm {
+                                    question: "Delete {transaction.description}?",
+                                    action: "Confirm delete",
+                                    trigger: delete_button,
+                                    onconfirm: handle_delete,
+                                    onclose: move |_| confirming.set(false),
                                 }
                             }
                         }
