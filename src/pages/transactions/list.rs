@@ -113,11 +113,6 @@ pub fn Transactions() -> Element {
                 PageHeader {
                     title: "Transactions",
                     subtitle: (count > 0).then(|| format!("{count} in total")),
-                    ButtonLink {
-                        class: "max-tablet:hidden",
-                        to: Route::NewTransaction {},
-                        "New transaction"
-                    }
                 }
 
                 if count == 0 {
