@@ -41,7 +41,7 @@ pub fn NotFound(segments: Vec<String>) -> Element {
                         }
                     }
                     Link {
-                        to: Route::Dashboard {},
+                        to: Route::Home {},
                         class: "text-sm underline",
                         "Go back to the dashboard"
                     }

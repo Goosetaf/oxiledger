@@ -1,11 +1,14 @@
 use crate::navigation::NavPreferences;
 use dioxus::prelude::*;
 use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
+use uuid::Uuid;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Preferences {
     #[serde(default, deserialize_with = "or_default")]
     pub navigation: NavPreferences,
+    #[serde(default, deserialize_with = "or_default")]
+    pub last_active_ledger_id: Option<Uuid>,
 }
 
 fn or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
@@ -42,6 +45,10 @@ pub struct PreferencesStore {
 impl PreferencesStore {
     pub fn get(&self) -> Preferences {
         (self.current)()
+    }
+
+    pub fn peek(&self) -> Preferences {
+        self.current.peek().clone()
     }
 
     pub fn save_error(&self) -> Option<String> {
@@ -115,7 +122,10 @@ mod tests {
         let read = |stored| serde_json::from_value::<Preferences>(stored).unwrap();
 
         assert_eq!(read(json!({})), Preferences::default());
-        assert_eq!(read(json!({ "navigation": 5 })), Preferences::default());
+        assert_eq!(
+            read(json!({ "navigation": 5, "last_active_ledger_id": "bad" })),
+            Preferences::default()
+        );
     }
 
     #[test]
@@ -124,6 +134,7 @@ mod tests {
         preferences
             .navigation
             .move_later(crate::navigation::Destination::Dashboard);
+        preferences.last_active_ledger_id = Some(Uuid::new_v4());
 
         let saved = serde_json::to_value(&preferences).unwrap();
 

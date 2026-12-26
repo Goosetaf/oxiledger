@@ -1,6 +1,7 @@
-use crate::components::ui::{Notice, Page, Tone};
+use crate::components::ui::{ButtonLink, Notice, Page, Tone};
 use crate::{
     components::transactions::form::{EntryRow, TransactionForm},
+    layouts::signed_in::use_active_ledger,
     models::{
         account::Account,
         transaction::{CreateTransactionRequest, Transaction},
@@ -10,14 +11,14 @@ use crate::{
 use dioxus::prelude::*;
 use uuid::Uuid;
 
-#[get("/api/transactions/accounts/all")]
-async fn list_accounts_for_edit() -> Result<Vec<Account>, ServerFnError> {
+#[get("/api/ledgers/:ledger_id/transactions/accounts/all")]
+async fn list_accounts_for_edit(ledger_id: Uuid) -> Result<Vec<Account>, ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::models::ledger::LedgerRole;
-        use crate::server::auth::default_ledger_access;
+        use crate::server::auth::require_ledger_role;
 
-        let (storage, access) = default_ledger_access(LedgerRole::Viewer).await?;
+        let (storage, access) = require_ledger_role(ledger_id, LedgerRole::Viewer).await?;
 
         let mut accounts = storage.accounts.list(access.ledger_id()).await?;
         accounts.sort_by_key(|account| !account.is_active);
@@ -29,14 +30,14 @@ async fn list_accounts_for_edit() -> Result<Vec<Account>, ServerFnError> {
     Ok(vec![])
 }
 
-#[get("/api/transactions/:id")]
-async fn get_transaction(id: Uuid) -> Result<Transaction, ServerFnError> {
+#[get("/api/ledgers/:ledger_id/transactions/:id")]
+async fn get_transaction(ledger_id: Uuid, id: Uuid) -> Result<Transaction, ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::models::ledger::LedgerRole;
-        use crate::server::auth::default_ledger_access;
+        use crate::server::auth::require_ledger_role;
 
-        let (storage, access) = default_ledger_access(LedgerRole::Viewer).await?;
+        let (storage, access) = require_ledger_role(ledger_id, LedgerRole::Viewer).await?;
 
         return storage
             .transactions
@@ -49,17 +50,21 @@ async fn get_transaction(id: Uuid) -> Result<Transaction, ServerFnError> {
     Err(ServerFnError::new("Server only"))
 }
 
-#[post("/api/transactions/:id")]
-async fn update_transaction(id: Uuid, req: CreateTransactionRequest) -> Result<(), ServerFnError> {
+#[post("/api/ledgers/:ledger_id/transactions/:id")]
+async fn update_transaction(
+    ledger_id: Uuid,
+    id: Uuid,
+    req: CreateTransactionRequest,
+) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::{
             models::ledger::LedgerRole,
             pages::transactions::new::{transaction_draft, transaction_save_error},
-            server::auth::default_ledger_access,
+            server::auth::require_writable_ledger,
         };
 
-        let (storage, access) = default_ledger_access(LedgerRole::Editor).await?;
+        let (storage, access) = require_writable_ledger(ledger_id, LedgerRole::Editor).await?;
 
         let draft = transaction_draft(&storage, req, access, Some(id)).await?;
 
@@ -78,10 +83,23 @@ async fn update_transaction(id: Uuid, req: CreateTransactionRequest) -> Result<(
 }
 
 #[component]
-pub fn EditTransaction(id: Uuid) -> Element {
+pub fn EditTransaction(ledger_id: Uuid, id: Uuid) -> Element {
     let nav = use_navigator();
-    let transaction_resource = use_server_future(move || get_transaction(id))?;
-    let accounts = use_loader(list_accounts_for_edit)?.read().clone();
+    let can_write = use_active_ledger().can_write(ledger_id);
+    let transaction_resource =
+        use_server_future(use_reactive!(|(ledger_id, id)| get_transaction(ledger_id, id)))?;
+    let accounts = use_loader(use_reactive!(|ledger_id| list_accounts_for_edit(ledger_id)))?
+        .read()
+        .clone();
+
+    if !can_write {
+        return rsx! {
+            Page {
+                Notice { "You have read-only access to this ledger." }
+                ButtonLink { to: crate::Route::Transactions { ledger_id }, "Back to transactions" }
+            }
+        };
+    }
 
     let transaction = match transaction_resource() {
         Some(Ok(transaction)) => transaction,
@@ -114,11 +132,11 @@ pub fn EditTransaction(id: Uuid) -> Element {
     });
     let mut form_error = use_signal(|| None::<String>);
     let mut submitting = use_signal(|| false);
-    let pending_bank_txns_resource = use_resource(move || async move {
+    let pending_bank_txns_resource = use_resource(use_reactive!(|ledger_id| async move {
         let date =
             chrono::NaiveDate::parse_from_str(&txn_date(), "%Y-%m-%d").unwrap_or(transaction.date);
-        list_pending_bank_transaction_prefills(date.to_string()).await
-    });
+        list_pending_bank_transaction_prefills(ledger_id, date.to_string()).await
+    }));
 
     let currency_for_submit = form_currency.clone();
     let handle_submit = move |e: Event<FormData>| {
@@ -152,9 +170,9 @@ pub fn EditTransaction(id: Uuid) -> Element {
                 entries,
             };
 
-            match update_transaction(id, req).await {
+            match update_transaction(ledger_id, id, req).await {
                 Ok(_) => {
-                    let _ = nav.push(crate::Route::Transactions {});
+                    let _ = nav.push(crate::Route::Transactions { ledger_id });
                 }
                 Err(err) => form_error.set(Some(err.to_string())),
             }

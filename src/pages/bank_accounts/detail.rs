@@ -272,6 +272,7 @@ pub async fn disconnect_bank_account(id: Uuid) -> Result<(), ServerFnError> {
 #[component]
 pub fn BankAccountDetail(id: Uuid) -> Element {
     let nav = use_navigator();
+    let active_ledger = crate::layouts::signed_in::use_active_ledger();
     let account_resource = use_server_future(move || get_bank_account_detail(id))?;
     let mut balance_resource = use_resource(move || get_bank_account_balance(id));
     let mut txns_resource = use_resource(move || list_all_bank_transactions(id));
@@ -718,12 +719,18 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                                 Cell { kind: table::Kind::Actions,
                                     div { class: "flex flex-wrap items-center gap-2 tablet:justify-end",
                                         if txn.status == "pending" {
-                                            ButtonLink {
-                                                size: button::Size::Small,
-                                                to: crate::Route::NewTransactionFromBank {
-                                                    bank_txn_id: txn.id,
-                                                },
-                                                "Post"
+                                            if let Some(post_ledger_id) = txn
+                                                .ledger_id
+                                                .filter(|id| active_ledger.can_write(*id))
+                                            {
+                                                ButtonLink {
+                                                    size: button::Size::Small,
+                                                    to: crate::Route::NewTransactionFromBank {
+                                                        ledger_id: post_ledger_id,
+                                                        bank_txn_id: txn.id,
+                                                    },
+                                                    "Post"
+                                                }
                                             }
                                             if confirm_dismiss() == Some(txn.id) {
                                                 span { class: "text-sm text-t3",
@@ -757,6 +764,9 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                                                     kind: button::Kind::Secondary,
                                                     size: button::Size::Small,
                                                     to: crate::Route::EditTransaction {
+                                                        ledger_id: txn
+                                                            .ledger_id
+                                                            .unwrap_or_else(|| active_ledger.active_id()),
                                                         id: txn_id,
                                                     },
                                                     "View journal entry"

@@ -2,6 +2,7 @@ use crate::Route;
 use dioxus::prelude::*;
 use serde::{Deserialize, Deserializer, Serialize};
 use strum::VariantArray;
+use uuid::Uuid;
 
 pub const SHORTCUT_SLOTS: usize = 3;
 
@@ -34,11 +35,19 @@ pub struct DestinationInfo {
     pub label: &'static str,
     pub short_label: &'static str,
     pub icon: fn() -> Element,
-    pub route: Route,
 }
 
 impl Destination {
     pub const ALL: &'static [Destination] = Self::VARIANTS;
+
+    pub fn route(self, ledger_id: Uuid) -> Route {
+        match self {
+            Destination::Dashboard => Route::Dashboard { ledger_id },
+            Destination::Transactions => Route::Transactions { ledger_id },
+            Destination::Accounts => Route::Accounts { ledger_id },
+            Destination::BankAccounts => Route::BankAccounts {},
+        }
+    }
 
     pub fn info(self) -> DestinationInfo {
         match self {
@@ -51,7 +60,6 @@ impl Destination {
                         rect { x: "7", y: "4", width: "14", height: "11", rx: "2.5" }
                     })
                 },
-                route: Route::Dashboard {},
             },
             Destination::Transactions => DestinationInfo {
                 label: "Transactions",
@@ -62,7 +70,6 @@ impl Destination {
                         path { d: "M8 9h8M8 12.5h8M8 16h5" }
                     })
                 },
-                route: Route::Transactions {},
             },
             Destination::Accounts => DestinationInfo {
                 label: "Accounts",
@@ -73,7 +80,6 @@ impl Destination {
                         path { d: "M3.5 12l8.5 4.5 8.5-4.5M3.5 16l8.5 4.5 8.5-4.5" }
                     })
                 },
-                route: Route::Accounts {},
             },
             Destination::BankAccounts => DestinationInfo {
                 label: "Bank Accounts",
@@ -84,7 +90,6 @@ impl Destination {
                         path { d: "M6 12v5M10 12v5M14 12v5M18 12v5M4 20h16" }
                     })
                 },
-                route: Route::BankAccounts {},
             },
         }
     }
@@ -93,12 +98,12 @@ impl Destination {
 impl Route {
     pub fn destination(&self) -> Option<Destination> {
         match self {
-            Route::Dashboard {} => Some(Destination::Dashboard),
-            Route::Transactions {}
-            | Route::NewTransaction {}
+            Route::Home {} | Route::Dashboard { .. } => Some(Destination::Dashboard),
+            Route::Transactions { .. }
+            | Route::NewTransaction { .. }
             | Route::NewTransactionFromBank { .. }
             | Route::EditTransaction { .. } => Some(Destination::Transactions),
-            Route::Accounts {} | Route::NewAccount {} | Route::EditAccount { .. } => {
+            Route::Accounts { .. } | Route::NewAccount { .. } | Route::EditAccount { .. } => {
                 Some(Destination::Accounts)
             }
             Route::BankAccounts {}
@@ -476,8 +481,9 @@ mod tests {
 
     #[test]
     fn each_destination_owns_the_page_it_links_to() {
+        let ledger_id = Uuid::new_v4();
         for &destination in Destination::ALL {
-            assert_eq!(destination.info().route.destination(), Some(destination));
+            assert_eq!(destination.route(ledger_id).destination(), Some(destination));
         }
     }
 }

@@ -28,29 +28,45 @@ async fn update_bank_account(
     id: Uuid,
     name: String,
     iban: Option<String>,
+    ledger_id: Option<Uuid>,
     internal_account_id: Option<Uuid>,
 ) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::{
             models::ledger::LedgerRole,
-            server::auth::default_ledger_access,
+            server::auth::{auth_context, require_writable_ledger},
             storage::bank_accounts::{BankAccountAssignmentTarget, BankAccountUpdate},
         };
 
-        let (storage, access) = default_ledger_access(LedgerRole::Editor).await?;
+        let (storage, user_id, assignment) = match (ledger_id, internal_account_id) {
+            (Some(ledger_id), Some(internal_account_id)) => {
+                let (storage, access) =
+                    require_writable_ledger(ledger_id, LedgerRole::Editor).await?;
+                (
+                    storage,
+                    access.user_id(),
+                    Some(BankAccountAssignmentTarget {
+                        ledger_id: access.ledger_id(),
+                        internal_account_id,
+                    }),
+                )
+            }
+            (None, None) => {
+                let (storage, user_id) = auth_context().await?;
+                (storage, user_id, None)
+            }
+            _ => {
+                return Err(ServerFnError::new(
+                    "Both ledger and ledger account are required to assign a bank account",
+                ));
+            }
+        };
 
         let trimmed_name = name.trim();
         if trimmed_name.is_empty() {
             return Err(ServerFnError::new("Bank account name cannot be empty"));
         }
-
-        let assignment = internal_account_id.map(|internal_account_id| {
-            BankAccountAssignmentTarget {
-                ledger_id: access.ledger_id(),
-                internal_account_id,
-            }
-        });
 
         let details = BankAccountUpdate {
             name: trimmed_name.to_string(),
@@ -62,11 +78,7 @@ async fn update_bank_account(
             assignment,
         };
 
-        if !storage
-            .bank_accounts
-            .update(access.user_id(), id, details)
-            .await?
-        {
+        if !storage.bank_accounts.update(user_id, id, details).await? {
             return Err(ServerFnError::new("Bank account not found"));
         }
     }
@@ -77,8 +89,11 @@ async fn update_bank_account(
 #[component]
 pub fn BankAccountEdit(id: Uuid) -> Element {
     let nav = use_navigator();
+    let ledger_id = crate::layouts::signed_in::use_active_ledger().active_id();
     let account_resource = use_server_future(move || get_bank_account_for_edit(id))?;
-    let internal_accounts_resource = use_loader(crate::pages::transactions::list_accounts_for_txn)?;
+    let internal_accounts_resource = use_loader(use_reactive!(|ledger_id| {
+        crate::pages::transactions::list_accounts_for_txn(ledger_id)
+    }))?;
 
     let account = match account_resource() {
         Some(Ok(account)) => account,
@@ -106,6 +121,7 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
         account
             .assignment
             .as_ref()
+            .filter(|a| a.ledger_id == ledger_id)
             .map(|a| a.internal_account_id.to_string())
             .unwrap_or_default()
     });
@@ -141,7 +157,8 @@ pub fn BankAccountEdit(id: Uuid) -> Element {
                 }
             };
 
-            match update_bank_account(id, name(), iban_value, selected_internal_account).await {
+            let selected_ledger = selected_internal_account.map(|_| ledger_id);
+            match update_bank_account(id, name(), iban_value, selected_ledger, selected_internal_account).await {
                 Ok(_) => {
                     let _ = nav.push(crate::Route::BankAccountDetail { id });
                 }

@@ -49,35 +49,51 @@ pub async fn map_bank_account(
     provider_account_name: Option<String>,
     provider_account_iban: Option<String>,
     provider_account_currency: String,
+    ledger_id: Option<Uuid>,
     internal_account_id: Option<Uuid>,
 ) -> Result<Uuid, ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::{
             models::ledger::LedgerRole,
-            server::auth::default_ledger_access,
+            server::auth::{auth_context, require_writable_ledger},
             storage::bank_accounts::{BankAccountAssignmentTarget, ProviderAccount},
         };
 
-        let (storage, access) = default_ledger_access(LedgerRole::Editor).await?;
+        let (storage, user_id, assignment) = match (ledger_id, internal_account_id) {
+            (Some(ledger_id), Some(internal_account_id)) => {
+                let (storage, access) =
+                    require_writable_ledger(ledger_id, LedgerRole::Editor).await?;
+                (
+                    storage,
+                    access.user_id(),
+                    Some(BankAccountAssignmentTarget {
+                        ledger_id: access.ledger_id(),
+                        internal_account_id,
+                    }),
+                )
+            }
+            (None, None) => {
+                let (storage, user_id) = auth_context().await?;
+                (storage, user_id, None)
+            }
+            _ => {
+                return Err(ServerFnError::new(
+                    "Both ledger and ledger account are required to assign a bank account",
+                ));
+            }
+        };
 
         storage
             .bank_accounts
-            .find_connection(access.user_id(), connection_id)
+            .find_connection(user_id, connection_id)
             .await?
             .ok_or_else(|| ServerFnError::new("Connection not found"))?;
-
-        let assignment = internal_account_id.map(|internal_account_id| {
-            BankAccountAssignmentTarget {
-                ledger_id: access.ledger_id(),
-                internal_account_id,
-            }
-        });
 
         return Ok(storage
             .bank_accounts
             .map_provider_account(
-                access.user_id(),
+                user_id,
                 connection_id,
                 ProviderAccount {
                     uid: provider_account_uid,
@@ -203,7 +219,10 @@ async fn get_provider_accounts_for_connection(
 #[component]
 pub fn BankAccountMap(connection_id: Uuid) -> Element {
     let nav = use_navigator();
-    let internal_accounts_resource = use_loader(crate::pages::transactions::list_accounts_for_txn)?;
+    let ledger_id = crate::layouts::signed_in::use_active_ledger().active_id();
+    let internal_accounts_resource = use_loader(use_reactive!(|ledger_id| {
+        crate::pages::transactions::list_accounts_for_txn(ledger_id)
+    }))?;
     let provider_accounts_resource =
         use_server_future(move || get_provider_accounts_for_connection(connection_id))?;
     let source_account_resource =
@@ -334,6 +353,7 @@ pub fn BankAccountMap(connection_id: Uuid) -> Element {
                 name.clone(),
                 iban.clone(),
                 currency.clone(),
+                internal_id.map(|_| ledger_id),
                 internal_id,
             )
             .await

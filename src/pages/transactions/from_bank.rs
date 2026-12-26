@@ -1,6 +1,7 @@
-use crate::components::ui::{button, Button, Notice, Page, Tone};
+use crate::components::ui::{button, Button, ButtonLink, Notice, Page, Tone};
 use crate::{
     components::transactions::form::{EntryRow, TransactionForm},
+    layouts::signed_in::use_active_ledger,
     models::transaction::CreateTransactionRequest,
     pages::transactions::{
         list_accounts_for_txn,
@@ -18,12 +19,28 @@ fn transfer_description(from_account: &str, to_account: &str) -> String {
 }
 
 #[component]
-pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
+pub fn NewTransactionFromBank(ledger_id: Uuid, bank_txn_id: Uuid) -> Element {
     let nav = use_navigator();
-    let accounts = use_loader(list_accounts_for_txn)?.read().clone();
-    let ledger_currency = use_loader(get_ledger_currency)?.read().clone();
+    let can_write = use_active_ledger().can_write(ledger_id);
+    let accounts = use_loader(use_reactive!(|ledger_id| list_accounts_for_txn(ledger_id)))?
+        .read()
+        .clone();
+    let ledger_currency = use_loader(use_reactive!(|ledger_id| get_ledger_currency(ledger_id)))?
+        .read()
+        .clone();
 
-    let prefill_resource = use_server_future(move || get_bank_transaction_prefill(bank_txn_id))?;
+    let prefill_resource = use_server_future(use_reactive!(|(ledger_id, bank_txn_id)| {
+        get_bank_transaction_prefill(ledger_id, bank_txn_id)
+    }))?;
+
+    if !can_write {
+        return rsx! {
+            Page {
+                Notice { "You have read-only access to this ledger." }
+                ButtonLink { to: crate::Route::Transactions { ledger_id }, "Back to transactions" }
+            }
+        };
+    }
 
     let prefill = match prefill_resource() {
         Some(Ok(p)) => p,
@@ -62,9 +79,12 @@ pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
     let mut entry_rows: Signal<Vec<EntryRow>> = use_signal(|| vec![locked_row, EntryRow::new()]);
     let mut form_error = use_signal(|| None::<String>);
     let mut submitting = use_signal(|| false);
-    let pending_bank_txns_resource =
-        use_resource(move || pending_bank_transactions_for_date(&txn_date()));
-    let transfer_suggestions_resource = use_resource(move || suggest_transfer_matches(bank_txn_id));
+    let pending_bank_txns_resource = use_resource(use_reactive!(|ledger_id| {
+        pending_bank_transactions_for_date(ledger_id, &txn_date())
+    }));
+    let transfer_suggestions_resource = use_resource(use_reactive!(|(ledger_id, bank_txn_id)| {
+        suggest_transfer_matches(ledger_id, bank_txn_id)
+    }));
     let source_account_name = prefill.internal_account_name.clone().unwrap_or_default();
     let selected_bank_txn_ids: Vec<Uuid> = entry_rows()
         .iter()
@@ -109,9 +129,9 @@ pub fn NewTransactionFromBank(bank_txn_id: Uuid) -> Element {
                 entries,
             };
 
-            match create_transaction(req).await {
+            match create_transaction(ledger_id, req).await {
                 Ok(_) => {
-                    let _ = nav.push(crate::Route::Transactions {});
+                    let _ = nav.push(crate::Route::Transactions { ledger_id });
                 }
                 Err(e) => form_error.set(Some(e.to_string())),
             }

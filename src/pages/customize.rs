@@ -3,7 +3,8 @@ use crate::{
         currency::input::CurrencyInput,
         ui::{button, Button, Card, Field, Heading, Notice, Page, PageHeader, Tone},
     },
-    models::ledger::LedgerSummary,
+    layouts::signed_in::use_active_ledger,
+    models::ledger::{LedgerRole, LedgerSummary},
     navigation::{Destination, NavPreferences, SHORTCUT_SLOTS},
     preferences::use_preferences,
 };
@@ -12,15 +13,15 @@ use dioxus_free_icons::{
     icons::ld_icons::{LdChevronDown, LdChevronUp, LdEye, LdEyeOff, LdPlus},
     Icon,
 };
+use uuid::Uuid;
 
-#[get("/api/settings/currency")]
-pub async fn get_ledger_currency_settings() -> Result<LedgerSummary, ServerFnError> {
+#[get("/api/ledgers/:ledger_id/currency")]
+pub async fn get_ledger_currency_settings(ledger_id: Uuid) -> Result<LedgerSummary, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::models::ledger::LedgerRole;
-        use crate::server::auth::default_ledger_access;
+        use crate::server::auth::require_ledger_role;
 
-        let (storage, access) = default_ledger_access(LedgerRole::Viewer).await?;
+        let (storage, access) = require_ledger_role(ledger_id, LedgerRole::Viewer).await?;
         return storage
             .ledgers
             .find_summary(access.user_id(), access.ledger_id())
@@ -32,15 +33,17 @@ pub async fn get_ledger_currency_settings() -> Result<LedgerSummary, ServerFnErr
     Err(ServerFnError::new("Server only"))
 }
 
-#[post("/api/settings/currency")]
-pub async fn update_ledger_currency(currency: String) -> Result<String, ServerFnError> {
+#[post("/api/ledgers/:ledger_id/currency")]
+pub async fn update_ledger_currency(
+    ledger_id: Uuid,
+    currency: String,
+) -> Result<String, ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::models::currency::normalize_currency_code;
-        use crate::models::ledger::LedgerRole;
-        use crate::server::auth::default_ledger_access;
+        use crate::server::auth::require_writable_ledger;
 
-        let (storage, access) = default_ledger_access(LedgerRole::Owner).await?;
+        let (storage, access) = require_writable_ledger(ledger_id, LedgerRole::Owner).await?;
         let normalized = normalize_currency_code(&currency)
             .ok_or_else(|| ServerFnError::new("Currency must be a 3-letter ISO code"))?;
         storage
@@ -132,21 +135,29 @@ pub fn Customize() -> Element {
 
 #[component]
 fn LedgerCurrencyCard() -> Element {
-    let settings_resource = use_server_future(get_ledger_currency_settings)?;
+    let active_ledger = use_active_ledger();
+    let ledger_id = active_ledger.active_id();
+    let settings_resource = use_server_future(use_reactive!(|ledger_id| {
+        get_ledger_currency_settings(ledger_id)
+    }))?;
     let mut currency = use_signal(String::new);
     let mut saved_currency = use_signal(String::new);
     let mut locked = use_signal(|| false);
-    let mut initialized = use_signal(|| false);
+    let mut can_edit = use_signal(|| false);
+    let mut loaded_for = use_signal(|| None::<Uuid>);
     let mut saving = use_signal(|| false);
     let mut error_msg = use_signal(|| None::<String>);
     let mut saved_msg = use_signal(|| false);
 
     if let Some(Ok(settings)) = settings_resource.read().as_ref() {
-        if !initialized() {
+        if loaded_for() != Some(settings.id) {
             currency.set(settings.base_currency.clone());
             saved_currency.set(settings.base_currency.clone());
             locked.set(settings.currency_locked);
-            initialized.set(true);
+            can_edit.set(!settings.archived && settings.role == LedgerRole::Owner);
+            loaded_for.set(Some(settings.id));
+            error_msg.set(None);
+            saved_msg.set(false);
         }
     }
 
@@ -156,10 +167,11 @@ fn LedgerCurrencyCard() -> Element {
     };
 
     let unchanged = currency().trim().eq_ignore_ascii_case(&saved_currency());
+    let editable = can_edit() && !locked();
 
     let on_submit = move |event: Event<FormData>| {
         event.prevent_default();
-        if locked() || saving() {
+        if !editable || saving() {
             return;
         }
         let next_currency = currency();
@@ -168,11 +180,12 @@ fn LedgerCurrencyCard() -> Element {
         saving.set(true);
 
         spawn(async move {
-            match update_ledger_currency(next_currency).await {
+            match update_ledger_currency(ledger_id, next_currency).await {
                 Ok(updated) => {
                     currency.set(updated.clone());
                     saved_currency.set(updated);
                     saved_msg.set(true);
+                    active_ledger.refresh();
                 }
                 Err(err) => {
                     error_msg.set(Some(err.to_string()));
@@ -186,7 +199,7 @@ fn LedgerCurrencyCard() -> Element {
         Card { title: "Ledger currency",
             if let Some(err) = load_error {
                 Notice { tone: Tone::Error, "Failed to load ledger currency: {err}" }
-            } else if !initialized() {
+            } else if loaded_for() != Some(ledger_id) {
                 Notice { tone: Tone::Info, "Loading ledger currency..." }
             } else {
                 if let Some(err) = error_msg() {
@@ -201,11 +214,15 @@ fn LedgerCurrencyCard() -> Element {
                         CurrencyInput {
                             id: "ledger-currency",
                             value: currency,
-                            disabled: locked() || saving(),
+                            disabled: !editable || saving(),
                         }
                         if locked() {
                             span { class: "text-sm text-t3",
                                 "Locked because this ledger already has transactions."
+                            }
+                        } else if !can_edit() {
+                            span { class: "text-sm text-t3",
+                                "Only ledger owners can change the ledger currency."
                             }
                         } else {
                             span { class: "text-sm text-t3",
@@ -214,7 +231,7 @@ fn LedgerCurrencyCard() -> Element {
                         }
                     }
 
-                    if !locked() {
+                    if editable {
                         Button {
                             size: button::Size::Small,
                             r#type: "submit",

@@ -126,7 +126,7 @@ pub fn AppErrorPage(errors: ErrorContext) -> Element {
                             "An unexpected error occurred. Please try again or return to the dashboard."
                         }
                         Link {
-                            to: Route::Dashboard {},
+                            to: Route::Home {},
                             class: "text-sm underline",
                             "Go back to the dashboard"
                         }
@@ -146,7 +146,7 @@ pub fn AppErrorPage(errors: ErrorContext) -> Element {
                 pre { class: "rounded-md bg-s2 p-4 text-left font-mono text-sm text-t3 whitespace-pre-wrap wrap-anywhere", "{detail}" }
             }
             div { class: "flex flex-wrap justify-center gap-3",
-                ButtonLink { to: Route::Dashboard {}, "Back to dashboard" }
+                ButtonLink { to: Route::Home {}, "Back to dashboard" }
                 ButtonLink { to: Route::Login {}, kind: button::Kind::Secondary, "Sign in" }
             }
         }

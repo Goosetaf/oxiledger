@@ -2,20 +2,22 @@ use crate::components::ui::{
     metrics, table, ButtonLink, Cell, Column, EmptyState, Heading, Metric, Metrics, Page,
     PageHeader, Row, Table,
 };
+use crate::layouts::signed_in::use_active_ledger;
 use crate::models::{
     currency::{Money, DEFAULT_CURRENCY},
     transaction::AccountBalance,
 };
 use dioxus::prelude::*;
+use uuid::Uuid;
 
-#[get("/api/dashboard/balances")]
-async fn get_account_balances() -> Result<Vec<AccountBalance>, ServerFnError> {
+#[get("/api/ledgers/:ledger_id/balances")]
+async fn get_account_balances(ledger_id: Uuid) -> Result<Vec<AccountBalance>, ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::models::ledger::LedgerRole;
-        use crate::server::auth::default_ledger_access;
+        use crate::server::auth::require_ledger_role;
 
-        let (storage, access) = default_ledger_access(LedgerRole::Viewer).await?;
+        let (storage, access) = require_ledger_role(ledger_id, LedgerRole::Viewer).await?;
 
         return Ok(storage.accounts.balances(access.ledger_id()).await?);
     }
@@ -25,18 +27,26 @@ async fn get_account_balances() -> Result<Vec<AccountBalance>, ServerFnError> {
 }
 
 #[component]
-pub fn Dashboard() -> Element {
-    let balances = use_loader(get_account_balances)?.read().clone();
+pub fn Dashboard(ledger_id: Uuid) -> Element {
+    let active_ledger = use_active_ledger();
+    let balances = use_loader(use_reactive!(|ledger_id| get_account_balances(ledger_id)))?
+        .read()
+        .clone();
+    let can_write = active_ledger.can_write(ledger_id);
 
     let active_accounts = balances.len();
     let positive_accounts = balances
         .iter()
         .filter(|balance| balance.balance.amount >= 0)
         .count();
+    let fallback_currency = active_ledger
+        .for_id(ledger_id)
+        .map(|l| l.base_currency)
+        .unwrap_or_else(|| DEFAULT_CURRENCY.to_string());
     let display_currency = balances
         .first()
         .map(|balance| balance.balance.currency.as_str())
-        .unwrap_or(DEFAULT_CURRENCY);
+        .unwrap_or(fallback_currency.as_str());
     let total_balance = balances
         .iter()
         .try_fold(Money::zero(display_currency), |acc, balance| {
@@ -74,9 +84,11 @@ pub fn Dashboard() -> Element {
                     EmptyState {
                         title: "No accounts yet",
                         description: "Create your first account to start seeing balances here.",
-                        ButtonLink {
-                            to: crate::Route::Accounts {},
-                            "Create an account"
+                        if can_write {
+                            ButtonLink {
+                                to: crate::Route::Accounts { ledger_id },
+                                "Create an account"
+                            }
                         }
                     }
                 } else {

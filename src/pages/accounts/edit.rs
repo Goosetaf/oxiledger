@@ -1,19 +1,20 @@
-use crate::components::ui::{Notice, Page, Tone};
+use crate::components::ui::{ButtonLink, Notice, Page, Tone};
 use crate::{
     components::accounts::form::AccountForm,
+    layouts::signed_in::use_active_ledger,
     models::account::{Account, CreateAccountRequest},
 };
 use dioxus::prelude::*;
 use uuid::Uuid;
 
-#[get("/api/accounts/:id")]
-async fn get_account(id: Uuid) -> Result<Account, ServerFnError> {
+#[get("/api/ledgers/:ledger_id/accounts/:id")]
+async fn get_account(ledger_id: Uuid, id: Uuid) -> Result<Account, ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::models::ledger::LedgerRole;
-        use crate::server::auth::default_ledger_access;
+        use crate::server::auth::require_ledger_role;
 
-        let (storage, access) = default_ledger_access(LedgerRole::Viewer).await?;
+        let (storage, access) = require_ledger_role(ledger_id, LedgerRole::Viewer).await?;
 
         return storage
             .accounts
@@ -26,17 +27,21 @@ async fn get_account(id: Uuid) -> Result<Account, ServerFnError> {
     Err(ServerFnError::new("Server only"))
 }
 
-#[post("/api/accounts/:id")]
-async fn update_account(id: Uuid, req: CreateAccountRequest) -> Result<(), ServerFnError> {
+#[post("/api/ledgers/:ledger_id/accounts/:id")]
+async fn update_account(
+    ledger_id: Uuid,
+    id: Uuid,
+    req: CreateAccountRequest,
+) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::{
             models::ledger::LedgerRole,
             pages::accounts::new::{account_draft, account_save_error},
-            server::auth::default_ledger_access,
+            server::auth::require_writable_ledger,
         };
 
-        let (storage, access) = default_ledger_access(LedgerRole::Editor).await?;
+        let (storage, access) = require_writable_ledger(ledger_id, LedgerRole::Editor).await?;
 
         let draft = account_draft(req)?;
 
@@ -55,9 +60,20 @@ async fn update_account(id: Uuid, req: CreateAccountRequest) -> Result<(), Serve
 }
 
 #[component]
-pub fn EditAccount(id: Uuid) -> Element {
+pub fn EditAccount(ledger_id: Uuid, id: Uuid) -> Element {
     let nav = use_navigator();
-    let account_resource = use_server_future(move || get_account(id))?;
+    let can_write = use_active_ledger().can_write(ledger_id);
+    let account_resource =
+        use_server_future(use_reactive!(|(ledger_id, id)| get_account(ledger_id, id)))?;
+
+    if !can_write {
+        return rsx! {
+            Page {
+                Notice { "You have read-only access to this ledger." }
+                ButtonLink { to: crate::Route::Accounts { ledger_id }, "Back to accounts" }
+            }
+        };
+    }
 
     let account = match account_resource() {
         Some(Ok(account)) => account,
@@ -86,7 +102,6 @@ pub fn EditAccount(id: Uuid) -> Element {
 
     let handle_submit = move |e: Event<FormData>| {
         e.prevent_default();
-        let nav = nav.clone();
         async move {
             submitting.set(true);
             form_error.set(None);
@@ -112,9 +127,9 @@ pub fn EditAccount(id: Uuid) -> Element {
                 },
             };
 
-            match update_account(id, req).await {
+            match update_account(ledger_id, id, req).await {
                 Ok(_) => {
-                    let _ = nav.push(crate::Route::Accounts {});
+                    let _ = nav.push(crate::Route::Accounts { ledger_id });
                 }
                 Err(err) => form_error.set(Some(err.to_string())),
             }

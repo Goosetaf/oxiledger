@@ -1,8 +1,13 @@
 use crate::{
-    components::accounts::form::AccountForm,
+    components::{
+        accounts::form::AccountForm,
+        ui::{ButtonLink, Notice, Page},
+    },
+    layouts::signed_in::use_active_ledger,
     models::account::{Account, CreateAccountRequest},
 };
 use dioxus::prelude::*;
+use uuid::Uuid;
 
 #[cfg(feature = "server")]
 use crate::storage::{accounts::AccountDraft, StorageError};
@@ -41,14 +46,17 @@ pub(crate) fn account_save_error(err: StorageError) -> ServerFnError {
     }
 }
 
-#[post("/api/accounts")]
-pub async fn create_account(req: CreateAccountRequest) -> Result<Account, ServerFnError> {
+#[post("/api/ledgers/:ledger_id/accounts")]
+pub async fn create_account(
+    ledger_id: Uuid,
+    req: CreateAccountRequest,
+) -> Result<Account, ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::models::ledger::LedgerRole;
-        use crate::server::auth::default_ledger_access;
+        use crate::server::auth::require_writable_ledger;
 
-        let (storage, access) = default_ledger_access(LedgerRole::Editor).await?;
+        let (storage, access) = require_writable_ledger(ledger_id, LedgerRole::Editor).await?;
 
         let draft = account_draft(req)?;
 
@@ -64,8 +72,9 @@ pub async fn create_account(req: CreateAccountRequest) -> Result<Account, Server
 }
 
 #[component]
-pub fn NewAccount() -> Element {
+pub fn NewAccount(ledger_id: Uuid) -> Element {
     let nav = use_navigator();
+    let can_write = use_active_ledger().can_write(ledger_id);
     let new_name = use_signal(String::new);
     let new_code = use_signal(String::new);
     let new_type = use_signal(|| crate::models::account::AccountType::Asset);
@@ -73,9 +82,17 @@ pub fn NewAccount() -> Element {
     let mut form_error = use_signal(|| None::<String>);
     let mut submitting = use_signal(|| false);
 
+    if !can_write {
+        return rsx! {
+            Page {
+                Notice { "You have read-only access to this ledger." }
+                ButtonLink { to: crate::Route::Accounts { ledger_id }, "Back to accounts" }
+            }
+        };
+    }
+
     let handle_create = move |e: Event<FormData>| {
         e.prevent_default();
-        let nav = nav.clone();
         async move {
             submitting.set(true);
             form_error.set(None);
@@ -101,9 +118,9 @@ pub fn NewAccount() -> Element {
                 },
             };
 
-            match create_account(req).await {
+            match create_account(ledger_id, req).await {
                 Ok(_) => {
-                    let _ = nav.push(crate::Route::Accounts {});
+                    let _ = nav.push(crate::Route::Accounts { ledger_id });
                 }
                 Err(e) => form_error.set(Some(e.to_string())),
             }

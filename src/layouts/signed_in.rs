@@ -1,6 +1,12 @@
 use crate::{
-    components::ui::{ButtonLink, Notice, Page},
-    models::user::CurrentUser,
+    components::{
+        auth::redirect::Redirect,
+        ui::{ButtonLink, Notice, Page},
+    },
+    models::{
+        ledger::{LedgerKind, LedgerSummary},
+        user::CurrentUser,
+    },
     navigation::Destination,
     pages::auth::login_redirect::LoginRedirect,
     preferences::use_preferences_provider,
@@ -9,28 +15,42 @@ use crate::{
 use dioxus::prelude::*;
 use dioxus_free_icons::{
     icons::ld_icons::{
-        LdChevronDown, LdLogOut, LdMenu, LdPanelLeftClose, LdPanelLeftOpen, LdPlus,
-        LdSlidersHorizontal, LdX,
+        LdBookOpen, LdChevronDown, LdChevronsUpDown, LdLogOut, LdMenu, LdPanelLeftClose,
+        LdPanelLeftOpen, LdPlus, LdSlidersHorizontal, LdUsers, LdX,
     },
     Icon,
 };
+use serde::{Deserialize, Serialize};
 use std::rc::Rc;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct SessionContext {
+    user: CurrentUser,
+    ledgers: Vec<LedgerSummary>,
+}
 
 #[get("/api/auth/me")]
-async fn get_current_user() -> Result<Option<CurrentUser>, ServerFnError> {
+async fn get_current_user() -> Result<Option<SessionContext>, ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::server::auth::{extract_context, require_auth};
 
         let (storage, cookies) = extract_context().await?;
         match require_auth(&storage, &cookies).await {
-            Ok(user_id) => return Ok(storage.users.find_current(user_id).await?),
+            Ok(user_id) => {
+                let Some(user) = storage.users.find_current(user_id).await? else {
+                    return Ok(None);
+                };
+                let ledgers = storage.ledgers.list_for_user(user_id, false).await?;
+                Ok(Some(SessionContext { user, ledgers }))
+            }
             Err(ServerFnError::ServerError { code, .. })
                 if code == StatusCode::UNAUTHORIZED.as_u16() =>
             {
-                return Ok(None);
+                Ok(None)
             }
-            Err(err) => return Err(err),
+            Err(err) => Err(err),
         }
     }
 
@@ -60,6 +80,73 @@ async fn logout_action() -> Result<(), ServerFnError> {
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub struct ActiveLedgerStore {
+    ledgers: Signal<Vec<LedgerSummary>>,
+    active_id: Signal<Uuid>,
+    pending_invitations: Signal<usize>,
+    switch: Callback<Uuid>,
+    refresh: Callback<()>,
+}
+
+impl ActiveLedgerStore {
+    pub fn ledgers(&self) -> Vec<LedgerSummary> {
+        (self.ledgers)()
+    }
+
+    pub fn active_id(&self) -> Uuid {
+        (self.active_id)()
+    }
+
+    pub fn for_id(&self, ledger_id: Uuid) -> Option<LedgerSummary> {
+        self.ledgers
+            .read()
+            .iter()
+            .find(|l| l.id == ledger_id)
+            .cloned()
+    }
+
+    pub fn can_write(&self, ledger_id: Uuid) -> bool {
+        self.for_id(ledger_id)
+            .is_some_and(|l| l.role.can_edit() && !l.archived)
+    }
+
+    pub fn pending_invitations(&self) -> usize {
+        (self.pending_invitations)()
+    }
+
+    pub fn switch(&self, ledger_id: Uuid) {
+        self.switch.call(ledger_id);
+    }
+
+    pub fn refresh(&self) {
+        self.refresh.call(());
+    }
+}
+
+pub fn use_active_ledger() -> ActiveLedgerStore {
+    use_context()
+}
+
+fn resolve_ledger_id(
+    ledgers: &[LedgerSummary],
+    url_id: Option<Uuid>,
+    pref_id: Option<Uuid>,
+) -> Option<Uuid> {
+    url_id
+        .filter(|id| ledgers.iter().any(|l| l.id == *id))
+        .or_else(|| pref_id.filter(|id| ledgers.iter().any(|l| l.id == *id)))
+        .or_else(|| ledgers.first().map(|l| l.id))
+}
+
+#[component]
+pub fn Home() -> Element {
+    let ledger_id = use_active_ledger().active_id();
+    rsx! {
+        Redirect { to: Route::Dashboard { ledger_id } }
+    }
+}
+
 fn close_menu(mut menu_open: Signal<bool>) {
     if *menu_open.peek() {
         menu_open.set(false);
@@ -68,11 +155,11 @@ fn close_menu(mut menu_open: Signal<bool>) {
 
 #[component]
 pub fn SignedInLayout() -> Element {
-    let user_future = use_server_future(get_current_user)?;
+    let session_future = use_server_future(get_current_user)?;
 
-    match user_future() {
-        Some(Ok(Some(user))) => rsx! {
-            Shell { user }
+    match session_future() {
+        Some(Ok(Some(session))) => rsx! {
+            Shell { user: session.user, initial_ledgers: session.ledgers }
         },
         Some(Ok(None)) => rsx! {
             LoginRedirect {
@@ -126,10 +213,21 @@ fn tab(active: bool) -> String {
 const TAB_ICON: &str = "grid h-8 w-13 max-w-full place-items-center rounded-sm transition-transform ease-spring active:translate-y-0.5";
 
 #[component]
-fn Shell(user: CurrentUser) -> Element {
+fn Shell(user: CurrentUser, initial_ledgers: Vec<LedgerSummary>) -> Element {
     let nav = use_navigator();
     let route = use_route::<Route>();
     let preferences = use_preferences_provider(user.preferences.clone());
+    let mut ledgers = use_signal(|| initial_ledgers.clone());
+    let mut active_id = use_signal(|| {
+        resolve_ledger_id(
+            &initial_ledgers,
+            route.ledger_id(),
+            user.preferences.last_active_ledger_id,
+        )
+        .unwrap_or_else(Uuid::nil)
+    });
+    let mut pending_invitations = use_signal(|| user.pending_invitations);
+    let mut current_route = use_signal(|| route.clone());
     let mut menu_open = use_signal(|| false);
     let mut main_element = use_signal(|| None::<Rc<MountedData>>);
     let mut close_button = use_signal(|| None::<Rc<MountedData>>);
@@ -139,9 +237,73 @@ fn Shell(user: CurrentUser) -> Element {
     let mut folded = use_signal(|| false);
     let mut menu_was_open = use_signal(|| false);
 
-    use_effect(use_reactive!(|route| {
-        let _ = route;
+    let persist_active = move |id: Uuid| {
+        let mut prefs = preferences.peek();
+        if prefs.last_active_ledger_id != Some(id) {
+            prefs.last_active_ledger_id = Some(id);
+            preferences.set(prefs);
+        }
+    };
+
+    let switch = use_callback(move |next_id: Uuid| {
+        if !ledgers.peek().iter().any(|l| l.id == next_id) {
+            return;
+        }
+        active_id.set(next_id);
+        persist_active(next_id);
         close_menu(menu_open);
+        let cur = current_route.peek().clone();
+        if let Some(next_route) = cur.for_ledger(next_id) {
+            if next_route != cur {
+                nav.push(next_route);
+            }
+        }
+    });
+
+    let refresh = use_callback(move |()| {
+        spawn(async move {
+            if let Ok(Some(session)) = get_current_user().await {
+                pending_invitations.set(session.user.pending_invitations);
+                let current_id = *active_id.peek();
+                let next_active = resolve_ledger_id(
+                    &session.ledgers,
+                    Some(current_id),
+                    session.user.preferences.last_active_ledger_id,
+                );
+                ledgers.set(session.ledgers);
+                if let Some(next_id) = next_active {
+                    if next_id != current_id {
+                        active_id.set(next_id);
+                        persist_active(next_id);
+                        let cur = current_route.peek().clone();
+                        if let Some(next_route) = cur.for_ledger(next_id) {
+                            nav.push(next_route);
+                        }
+                    }
+                }
+            }
+        });
+    });
+
+    let active_ledger = use_context_provider(|| ActiveLedgerStore {
+        ledgers,
+        active_id,
+        pending_invitations,
+        switch,
+        refresh,
+    });
+
+    use_effect(use_reactive!(|route| {
+        current_route.set(route.clone());
+        close_menu(menu_open);
+        if let Some(url_id) = route.ledger_id() {
+            if ledgers.peek().iter().any(|l| l.id == url_id) {
+                if *active_id.peek() != url_id {
+                    active_id.set(url_id);
+                }
+                persist_active(url_id);
+            }
+        }
     }));
 
     use_effect(move || {
@@ -171,9 +333,12 @@ fn Shell(user: CurrentUser) -> Element {
     };
 
     let navigation = preferences.get().navigation;
+    let active_ledger_id = active_ledger.active_id();
+    let can_write = active_ledger.can_write(active_ledger_id);
+    let invite_count = active_ledger.pending_invitations();
     let adding = matches!(
         route,
-        Route::NewTransaction {} | Route::NewTransactionFromBank { .. }
+        Route::NewTransaction { .. } | Route::NewTransactionFromBank { .. }
     );
     let current = route.destination().filter(|_| !adding);
     let shortcuts = navigation.shortcuts();
@@ -219,8 +384,8 @@ fn Shell(user: CurrentUser) -> Element {
                 class: if folded() { "lg:w-22" } else { "lg:w-58 xl:w-64" },
                 class: if !open { "max-phone:invisible max-phone:-translate-x-full" },
                 aria_label: "Sidebar",
-                div { class: "flex items-center justify-between gap-2 pb-3.5 @max-rail:flex-col",
-                    Brand { menu_open }
+                div { class: "flex items-center justify-between gap-2 pb-3 @max-rail:flex-col",
+                    Brand { menu_open, ledger_id: active_ledger_id }
                     button {
                         class: "{ICON_BUTTON} max-lg:hidden",
                         aria_expanded: if folded() { "false" } else { "true" },
@@ -243,14 +408,18 @@ fn Shell(user: CurrentUser) -> Element {
                     }
                 }
 
-                ButtonLink {
-                    to: Route::NewTransaction {},
-                    class: format!("group w-full @max-rail:px-0 @rail:px-2 focus-visible:outline-t1 focus-visible:outline-offset-8 {}",
-                        if adding { "ring-2 ring-sun ring-offset-2 ring-offset-s1" } else { "" }),
-                    aria_label: "New transaction",
-                    onclick: move |_| close_menu(menu_open),
-                    Icon { class: ICON, icon: LdPlus }
-                    span { class: LABEL, "New transaction" }
+                LedgerSwitcher { active_ledger }
+
+                if can_write {
+                    ButtonLink {
+                        to: Route::NewTransaction { ledger_id: active_ledger_id },
+                        class: format!("group w-full @max-rail:px-0 @rail:px-2 focus-visible:outline-t1 focus-visible:outline-offset-8 {}",
+                            if adding { "ring-2 ring-sun ring-offset-2 ring-offset-s1" } else { "" }),
+                        aria_label: "New transaction",
+                        onclick: move |_| close_menu(menu_open),
+                        Icon { class: ICON, icon: LdPlus }
+                        span { class: LABEL, "New transaction" }
+                    }
                 }
 
                 nav { class: "mt-3 flex flex-col gap-2", aria_label: "Main",
@@ -259,6 +428,7 @@ fn Shell(user: CurrentUser) -> Element {
                             key: "{name}",
                             name,
                             destinations: destinations.to_vec(),
+                            ledger_id: active_ledger_id,
                             current,
                             menu_open,
                         }
@@ -273,9 +443,14 @@ fn Shell(user: CurrentUser) -> Element {
                     Link {
                         to: Route::Customize {},
                         class: sidebar_link(matches!(route, Route::Customize {})),
-                        aria_label: "Customize",
+                        aria_label: if invite_count > 0 { format!("Customize ({invite_count} pending invitations)") } else { "Customize".to_string() },
                         onclick: move |_| close_menu(menu_open),
-                        Icon { class: ICON, icon: LdSlidersHorizontal }
+                        span { class: "relative shrink-0",
+                            Icon { class: ICON, icon: LdSlidersHorizontal }
+                            if invite_count > 0 {
+                                span { class: "absolute -top-0.5 -right-0.5 size-2 rounded-full bg-sun ring-2 ring-s1" }
+                            }
+                        }
                         span { class: LABEL, "Customize" }
                     }
                     button { class: sidebar_link(false), r#type: "button", aria_label: "Sign out", onclick: handle_logout,
@@ -291,25 +466,28 @@ fn Shell(user: CurrentUser) -> Element {
 
             div { class: "min-w-0 flex-1 phone:pt-8 phone:pl-7 phone:pr-7 phone:pb-20 xl:pr-9 2xl:pr-11", "inert": if open { "true" },
                 header {
-                    class: "sticky top-0 z-30 flex items-center justify-between bg-page min-h-16 border-b border-line px-3 pt-safe-top phone:hidden",
+                    class: "sticky top-0 z-30 flex items-center justify-between gap-2 bg-page min-h-16 border-b border-line px-3 pt-safe-top phone:hidden",
                     onresize: move |event| {
                         if event.get_content_box_size().is_ok_and(|size| size.width == 0.0) {
                             close_menu(menu_open);
                         }
                     },
-                    Brand { menu_open }
-                    button {
-                        class: "grid size-12 place-items-center rounded-full cursor-pointer",
-                        r#type: "button",
-                        aria_label: "Menu for {user.username}",
-                        aria_expanded: "{open}",
-                        aria_controls: "primary-navigation",
-                        onmounted: move |e| avatar_button.set(Some(e.data())),
-                        onclick: move |_| {
-                            opened_from_avatar.set(true);
-                            menu_open.set(true);
-                        },
-                        span { class: AVATAR, aria_hidden: "true", "{initial}" }
+                    Brand { menu_open, ledger_id: active_ledger_id }
+                    div { class: "flex min-w-0 items-center gap-1.5",
+                        LedgerSwitcher { active_ledger, header: true }
+                        button {
+                            class: "grid size-12 shrink-0 place-items-center rounded-full cursor-pointer",
+                            r#type: "button",
+                            aria_label: "Menu for {user.username}",
+                            aria_expanded: "{open}",
+                            aria_controls: "primary-navigation",
+                            onmounted: move |e| avatar_button.set(Some(e.data())),
+                            onclick: move |_| {
+                                opened_from_avatar.set(true);
+                                menu_open.set(true);
+                            },
+                            span { class: AVATAR, aria_hidden: "true", "{initial}" }
+                        }
                     }
                 }
 
@@ -334,24 +512,36 @@ fn Shell(user: CurrentUser) -> Element {
                             TabLink {
                                 key: "{destination:?}",
                                 destination,
+                                ledger_id: active_ledger_id,
                                 active: current == Some(destination),
                             }
                         }
                     }
-                    Link {
-                        to: Route::NewTransaction {},
-                        class: format!("grid size-16 shrink-0 place-items-center -mt-7 mx-1 mb-1.5 rounded-full bg-sun text-dk
-                            shadow-button shadow-sun-e ring-offset-6 ring-offset-page transition duration-300 ease-spring
-                            active:translate-y-0.75 active:shadow-pressed focus-visible:outline-t1 focus-visible:outline-offset-10 {}",
-                            if adding { "ring-3 ring-sun" } else { "ring-1 ring-page" }),
-                        aria_label: "New transaction",
-                        Icon { class: "size-7", icon: LdPlus }
+                    if can_write {
+                        Link {
+                            to: Route::NewTransaction { ledger_id: active_ledger_id },
+                            class: format!("grid size-16 shrink-0 place-items-center -mt-7 mx-1 mb-1.5 rounded-full bg-sun text-dk
+                                shadow-button shadow-sun-e ring-offset-6 ring-offset-page transition duration-300 ease-spring
+                                active:translate-y-0.75 active:shadow-pressed focus-visible:outline-t1 focus-visible:outline-offset-10 {}",
+                                if adding { "ring-3 ring-sun" } else { "ring-1 ring-page" }),
+                            aria_label: "New transaction",
+                            Icon { class: "size-7", icon: LdPlus }
+                        }
+                    } else {
+                        button {
+                            r#type: "button",
+                            disabled: true,
+                            class: "grid size-16 shrink-0 place-items-center -mt-7 mx-1 mb-1.5 rounded-full bg-s3 text-t3 ring-1 ring-page opacity-55 cursor-not-allowed",
+                            aria_label: "Read-only ledger",
+                            Icon { class: "size-7", icon: LdPlus }
+                        }
                     }
                     div { class: "flex flex-1 min-w-0",
                         for destination in after_add.iter().copied() {
                             TabLink {
                                 key: "{destination:?}",
                                 destination,
+                                ledger_id: active_ledger_id,
                                 active: current == Some(destination),
                             }
                         }
@@ -376,10 +566,65 @@ fn Shell(user: CurrentUser) -> Element {
 }
 
 #[component]
-fn Brand(menu_open: Signal<bool>) -> Element {
+fn LedgerSwitcher(active_ledger: ActiveLedgerStore, #[props(default)] header: bool) -> Element {
+    let ledgers = active_ledger.ledgers();
+    let active_id = active_ledger.active_id();
+    let Some(current) = ledgers.iter().find(|l| l.id == active_id).or_else(|| ledgers.first()) else {
+        return rsx! {};
+    };
+    let is_shared = current.kind == LedgerKind::Shared;
+    let label_class = if header {
+        "relative flex h-9 max-w-44 min-w-0 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-s2 px-2.5 text-sm font-medium text-t1 transition hover:bg-s3 has-focus-visible:outline-2 has-focus-visible:outline-sun"
+    } else {
+        "group relative mb-2.5 flex h-10 w-full cursor-pointer items-center gap-2 rounded-lg border border-line bg-s2 px-2.5 text-sm font-medium text-t1 transition hover:bg-s3 has-focus-visible:outline-2 has-focus-visible:outline-sun @max-rail:justify-center @max-rail:px-0"
+    };
+
+    rsx! {
+        label { class: label_class,
+            if is_shared {
+                Icon { class: "size-4 shrink-0 text-lilac", icon: LdUsers }
+            } else {
+                Icon { class: "size-4 shrink-0 text-t2", icon: LdBookOpen }
+            }
+            span { class: if header { "min-w-0 truncate" } else { "min-w-0 flex-1 truncate @max-rail:hidden" },
+                "{current.name}"
+            }
+            span { class: if header { "shrink-0 font-figures text-xs text-t3" } else { "shrink-0 rounded bg-s3 px-1.5 py-0.5 font-figures text-xs font-semibold text-t3 @max-rail:hidden" },
+                "{current.base_currency}"
+            }
+            Icon {
+                class: if header { "size-3.5 shrink-0 text-t3" } else { "size-4 shrink-0 text-t3 @max-rail:hidden" },
+                icon: LdChevronsUpDown
+            }
+            if !header {
+                span { class: "{LABEL} @rail:hidden", "{current.name} ({current.base_currency})" }
+            }
+            select {
+                class: "absolute inset-0 size-full cursor-pointer text-base opacity-0",
+                "aria-label": "Active ledger",
+                onchange: move |event| {
+                    if let Ok(next_id) = Uuid::parse_str(&event.value()) {
+                        active_ledger.switch(next_id);
+                    }
+                },
+                for ledger in &ledgers {
+                    option {
+                        key: "{ledger.id}",
+                        value: "{ledger.id}",
+                        selected: ledger.id == active_id,
+                        "{ledger.name} ({ledger.base_currency})"
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Brand(menu_open: Signal<bool>, ledger_id: Uuid) -> Element {
     rsx! {
         Link {
-            to: Route::Dashboard {},
+            to: Route::Dashboard { ledger_id },
             class: "flex items-center gap-2.5 px-1 min-h-11 rounded-sm text-xl font-bold tracking-tight",
             aria_label: "OxiLedger, dashboard",
             onclick: move |_| close_menu(menu_open),
@@ -405,6 +650,7 @@ fn groups(shown: &[Destination]) -> Vec<(&'static str, &[Destination])> {
 fn NavGroup(
     name: &'static str,
     destinations: Vec<Destination>,
+    ledger_id: Uuid,
     current: Option<Destination>,
     menu_open: Signal<bool>,
 ) -> Element {
@@ -430,7 +676,7 @@ fn NavGroup(
                     for destination in destinations {
                         Link {
                             key: "{destination:?}",
-                            to: destination.info().route,
+                            to: destination.route(ledger_id),
                             class: sidebar_link(current == Some(destination)),
                             aria_label: destination.info().label,
                             onclick: move |_| close_menu(menu_open),
@@ -445,12 +691,12 @@ fn NavGroup(
 }
 
 #[component]
-fn TabLink(destination: Destination, active: bool) -> Element {
+fn TabLink(destination: Destination, ledger_id: Uuid, active: bool) -> Element {
     let info = destination.info();
 
     rsx! {
         Link {
-            to: info.route,
+            to: destination.route(ledger_id),
             class: tab(active),
             aria_label: info.label,
             span { class: TAB_ICON, {(info.icon)()} }
@@ -461,7 +707,31 @@ fn TabLink(destination: Destination, active: bool) -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{groups, Destination::*};
+    use super::{groups, resolve_ledger_id, Destination::*};
+    use crate::models::ledger::{LedgerKind, LedgerRole, LedgerSummary};
+    use uuid::Uuid;
+
+    fn summary(id: Uuid) -> LedgerSummary {
+        LedgerSummary {
+            id,
+            name: "Ledger".into(),
+            kind: LedgerKind::Personal,
+            base_currency: "EUR".into(),
+            role: LedgerRole::Owner,
+            archived: false,
+            currency_locked: false,
+        }
+    }
+
+    #[test]
+    fn active_ledger_prefers_url_then_preference_then_first() {
+        let (a, b, missing) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let list = [summary(a), summary(b)];
+        assert_eq!(resolve_ledger_id(&list, Some(b), Some(a)), Some(b));
+        assert_eq!(resolve_ledger_id(&list, Some(missing), Some(b)), Some(b));
+        assert_eq!(resolve_ledger_id(&list, None, Some(missing)), Some(a));
+        assert_eq!(resolve_ledger_id(&[], Some(a), Some(b)), None);
+    }
 
     #[test]
     fn grouping_keeps_the_saved_order_and_never_adds_hidden_destinations() {

@@ -355,7 +355,10 @@ pub fn BankConnect(source_id: Option<Uuid>) -> Element {
 #[component]
 fn ManualBankAccountForm() -> Element {
     let nav = use_navigator();
-    let accounts = use_resource(crate::pages::transactions::list_accounts_for_txn);
+    let active_ledger = crate::layouts::signed_in::use_active_ledger();
+    let accounts = use_resource(move || {
+        crate::pages::transactions::list_accounts_for_txn(active_ledger.active_id())
+    });
     let internal_accounts = accounts().and_then(Result::ok).unwrap_or_default();
     let mut submitting = use_signal(|| false);
     let mut name = use_signal(String::new);
@@ -380,14 +383,21 @@ fn ManualBankAccountForm() -> Element {
             }
         };
 
+        let ledger_id = internal_account_id.map(|_| active_ledger.active_id());
         submitting.set(true);
         let iban = iban();
         let iban = (!iban.trim().is_empty()).then_some(iban);
         let name = name();
         let currency = currency();
         spawn(async move {
-            match super::new::create_manual_bank_account(name, iban, currency, internal_account_id)
-                .await
+            match super::new::create_manual_bank_account(
+                name,
+                iban,
+                currency,
+                ledger_id,
+                internal_account_id,
+            )
+            .await
             {
                 Ok(_) => {
                     let _ = nav.push(crate::Route::BankAccounts {});

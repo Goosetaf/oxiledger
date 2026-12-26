@@ -171,19 +171,3 @@ pub async fn require_writable_ledger(
     }
     Ok((storage, access))
 }
-
-pub async fn default_ledger_access(
-    min_role: LedgerRole,
-) -> Result<(Storage, LedgerAccess), ServerFnError> {
-    let (storage, user_id) = auth_context().await?;
-    let summary = storage
-        .ledgers
-        .list_for_user(user_id, false)
-        .await?
-        .into_iter()
-        .next()
-        .ok_or_else(|| {
-            ServerFnError::from(HttpError::new(StatusCode::NOT_FOUND, "No active ledger"))
-        })?;
-    Ok((storage, access_for(user_id, summary, min_role)?))
-}

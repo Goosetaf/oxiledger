@@ -1,5 +1,9 @@
 use crate::{
-    components::transactions::form::{EntryRow, TransactionForm},
+    components::{
+        transactions::form::{EntryRow, TransactionForm},
+        ui::{ButtonLink, Notice, Page},
+    },
+    layouts::signed_in::use_active_ledger,
     models::bank_sync::BankTransactionPrefill,
     models::currency::{minor_unit_for, Money},
     models::transaction::{CreateTransactionRequest, JournalEntryInput},
@@ -267,21 +271,22 @@ pub(crate) fn entry_rows_to_inputs(
 }
 
 pub(super) fn pending_bank_transactions_for_date(
+    ledger_id: Uuid,
     date_text: &str,
 ) -> impl std::future::Future<Output = Result<Vec<BankTransactionPrefill>, ServerFnError>> + 'static
 {
     let date_text = date_text.to_string();
-    async move { list_pending_bank_transaction_prefills(date_text).await }
+    async move { list_pending_bank_transaction_prefills(ledger_id, date_text).await }
 }
 
-#[get("/api/transactions/currency")]
-pub async fn get_ledger_currency() -> Result<String, ServerFnError> {
+#[get("/api/ledgers/:ledger_id/transactions/currency")]
+pub async fn get_ledger_currency(ledger_id: Uuid) -> Result<String, ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::models::ledger::LedgerRole;
-        use crate::server::auth::default_ledger_access;
+        use crate::server::auth::require_ledger_role;
 
-        let (storage, access) = default_ledger_access(LedgerRole::Viewer).await?;
+        let (storage, access) = require_ledger_role(ledger_id, LedgerRole::Viewer).await?;
 
         return Ok(storage
             .ledgers
@@ -295,14 +300,17 @@ pub async fn get_ledger_currency() -> Result<String, ServerFnError> {
     Err(ServerFnError::new("Server only"))
 }
 
-#[post("/api/transactions")]
-pub async fn create_transaction(req: CreateTransactionRequest) -> Result<Uuid, ServerFnError> {
+#[post("/api/ledgers/:ledger_id/transactions")]
+pub async fn create_transaction(
+    ledger_id: Uuid,
+    req: CreateTransactionRequest,
+) -> Result<Uuid, ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::models::ledger::LedgerRole;
-        use crate::server::auth::default_ledger_access;
+        use crate::server::auth::require_writable_ledger;
 
-        let (storage, access) = default_ledger_access(LedgerRole::Editor).await?;
+        let (storage, access) = require_writable_ledger(ledger_id, LedgerRole::Editor).await?;
 
         let draft = transaction_draft(&storage, req, access, None).await?;
 
@@ -317,16 +325,17 @@ pub async fn create_transaction(req: CreateTransactionRequest) -> Result<Uuid, S
     Err(ServerFnError::new("Server only"))
 }
 
-#[get("/api/bank-sync/transactions/:bank_txn_id/prefill")]
+#[get("/api/ledgers/:ledger_id/bank-sync/transactions/:bank_txn_id/prefill")]
 pub async fn get_bank_transaction_prefill(
+    ledger_id: Uuid,
     bank_txn_id: Uuid,
 ) -> Result<BankTransactionPrefill, ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::models::ledger::LedgerRole;
-        use crate::server::auth::default_ledger_access;
+        use crate::server::auth::require_ledger_role;
 
-        let (storage, access) = default_ledger_access(LedgerRole::Viewer).await?;
+        let (storage, access) = require_ledger_role(ledger_id, LedgerRole::Viewer).await?;
 
         return storage
             .bank_transactions
@@ -341,19 +350,20 @@ pub async fn get_bank_transaction_prefill(
     Err(ServerFnError::new("Server only"))
 }
 
-#[get("/api/bank-sync/transactions/pending/:date_text")]
+#[get("/api/ledgers/:ledger_id/bank-sync/transactions/pending/:date_text")]
 pub async fn list_pending_bank_transaction_prefills(
+    ledger_id: Uuid,
     date_text: String,
 ) -> Result<Vec<BankTransactionPrefill>, ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::models::ledger::LedgerRole;
-        use crate::server::auth::default_ledger_access;
+        use crate::server::auth::require_ledger_role;
 
         let date = chrono::NaiveDate::parse_from_str(&date_text, "%Y-%m-%d")
             .map_err(|_| ServerFnError::new("Invalid transaction date"))?;
 
-        let (storage, access) = default_ledger_access(LedgerRole::Viewer).await?;
+        let (storage, access) = require_ledger_role(ledger_id, LedgerRole::Viewer).await?;
 
         return Ok(storage
             .bank_transactions
@@ -365,16 +375,17 @@ pub async fn list_pending_bank_transaction_prefills(
     Err(ServerFnError::new("Server only"))
 }
 
-#[get("/api/bank-sync/transactions/:bank_txn_id/transfer-suggestions")]
+#[get("/api/ledgers/:ledger_id/bank-sync/transactions/:bank_txn_id/transfer-suggestions")]
 pub async fn suggest_transfer_matches(
+    ledger_id: Uuid,
     bank_txn_id: Uuid,
 ) -> Result<Vec<BankTransactionPrefill>, ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::models::ledger::LedgerRole;
-        use crate::server::auth::default_ledger_access;
+        use crate::server::auth::require_ledger_role;
 
-        let (storage, access) = default_ledger_access(LedgerRole::Viewer).await?;
+        let (storage, access) = require_ledger_role(ledger_id, LedgerRole::Viewer).await?;
 
         return Ok(storage
             .bank_transactions
@@ -387,10 +398,15 @@ pub async fn suggest_transfer_matches(
 }
 
 #[component]
-pub fn NewTransaction() -> Element {
+pub fn NewTransaction(ledger_id: Uuid) -> Element {
     let nav = use_navigator();
-    let accounts = use_loader(list_accounts_for_txn)?.read().clone();
-    let ledger_currency = use_loader(get_ledger_currency)?.read().clone();
+    let can_write = use_active_ledger().can_write(ledger_id);
+    let accounts = use_loader(use_reactive!(|ledger_id| list_accounts_for_txn(ledger_id)))?
+        .read()
+        .clone();
+    let ledger_currency = use_loader(use_reactive!(|ledger_id| get_ledger_currency(ledger_id)))?
+        .read()
+        .clone();
 
     let txn_date = use_signal(|| chrono::Local::now().format("%Y-%m-%d").to_string());
     let txn_desc = use_signal(String::new);
@@ -398,8 +414,18 @@ pub fn NewTransaction() -> Element {
     let entry_rows: Signal<Vec<EntryRow>> = use_signal(|| vec![EntryRow::new(), EntryRow::new()]);
     let mut form_error = use_signal(|| None::<String>);
     let mut submitting = use_signal(|| false);
-    let pending_bank_txns_resource =
-        use_resource(move || pending_bank_transactions_for_date(&txn_date()));
+    let pending_bank_txns_resource = use_resource(use_reactive!(|ledger_id| {
+        pending_bank_transactions_for_date(ledger_id, &txn_date())
+    }));
+
+    if !can_write {
+        return rsx! {
+            Page {
+                Notice { "You have read-only access to this ledger." }
+                ButtonLink { to: crate::Route::Transactions { ledger_id }, "Back to transactions" }
+            }
+        };
+    }
 
     let currency_for_submit = ledger_currency.clone();
     let handle_submit = move |e: Event<FormData>| {
@@ -433,9 +459,9 @@ pub fn NewTransaction() -> Element {
                 entries,
             };
 
-            match create_transaction(req).await {
+            match create_transaction(ledger_id, req).await {
                 Ok(_) => {
-                    let _ = nav.push(crate::Route::Transactions {});
+                    let _ = nav.push(crate::Route::Transactions { ledger_id });
                 }
                 Err(e) => form_error.set(Some(e.to_string())),
             }
