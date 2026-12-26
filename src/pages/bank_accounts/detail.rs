@@ -1,12 +1,19 @@
-use crate::components::ui::{
-    button, input, metrics, table, Button, ButtonLink, Cell, Column, EmptyState, Field, Input,
-    Metric, Metrics, Notice, Page, PageHeader, Row, Table, Tone,
+use super::layout::{Action, BankAccountsContext};
+use crate::components::{
+    currency::figure::AmountFigure,
+    ui::{
+        button, icon, input, Button, ButtonLink, DetailCard, DetailSection, Fact, Facts, Field,
+        Icon, IconButton, IconLink, Input, Notice, Tone,
+    },
 };
 use crate::models::bank_sync::{
     BankAccountBalanceComparison, BankAccountSummary, BankTransaction, BankTransactionOverview,
 };
 use crate::models::currency::Money;
+use crate::Route;
 use dioxus::prelude::*;
+use std::collections::HashSet;
+use strum::VariantArray;
 use uuid::Uuid;
 
 #[get("/api/bank-accounts/:id")]
@@ -262,594 +269,666 @@ pub async fn disconnect_bank_account(id: Uuid) -> Result<(), ServerFnError> {
 
 #[component]
 pub fn BankAccountDetail(id: Uuid) -> Element {
-    let nav = use_navigator();
-    let active_ledger = crate::layouts::signed_in::use_active_ledger();
-    let account_resource = use_server_future(move || get_bank_account_detail(id))?;
-    let mut balance_resource = use_resource(move || get_bank_account_balance(id));
-    let mut txns_resource = use_resource(move || list_all_bank_transactions(id));
-
-    let mut status_filter = use_signal(|| "pending");
-
-    let mut action_error = use_signal(|| None::<String>);
-    let mut action_warning = use_signal(|| None::<String>);
-    let mut action_success = use_signal(|| None::<String>);
-    let mut syncing = use_signal(|| false);
-    let mut dismissing = use_signal(|| None::<Uuid>);
-    let mut confirm_dismiss = use_signal(|| None::<Uuid>);
-    let mut restoring = use_signal(|| None::<Uuid>);
-    let mut disconnecting = use_signal(|| false);
-    let mut confirm_disconnect = use_signal(|| false);
-    let mut show_add_form = use_signal(|| false);
-    let mut new_date = use_signal(|| chrono::Local::now().naive_local().date());
-    let mut new_description = use_signal(String::new);
-    let mut new_amount = use_signal(String::new);
-    let mut new_reference = use_signal(String::new);
-    let mut adding_txn = use_signal(|| false);
-    let mut add_txn_error = use_signal(|| None::<String>);
-
-    let account = match account_resource() {
-        Some(Ok(a)) => a,
-        Some(Err(err)) => {
-            return rsx! {
-                Page {
-                    Notice { tone: Tone::Error, "{err}" }
-                }
-            };
-        }
-        None => {
-            return rsx! {
-                Page {
-                    Notice { "Loading..." }
-                }
-            };
-        }
-    };
-
-    let handle_sync = move |_| async move {
-        action_error.set(None);
-        action_warning.set(None);
-        action_success.set(None);
-        syncing.set(true);
-        match super::list::sync_bank_account(id, Some(true)).await {
-            Ok(result) => {
-                if result.rejected_count > 0 {
-                    action_warning.set(Some(result.summary_message()));
-                } else {
-                    action_success.set(Some(result.summary_message()));
-                }
-                txns_resource.restart();
-                balance_resource.restart();
-            }
-            Err(err) => action_error.set(Some(err.to_string())),
-        }
-        syncing.set(false);
-    };
-
-    let handle_dismiss = move |txn_id: Uuid| async move {
-        action_error.set(None);
-        dismissing.set(Some(txn_id));
-        match dismiss_bank_transaction(txn_id).await {
-            Ok(_) => txns_resource.restart(),
-            Err(err) => action_error.set(Some(err.to_string())),
-        }
-        dismissing.set(None);
-        confirm_dismiss.set(None);
-    };
-
-    let handle_restore = move |txn_id: Uuid| async move {
-        action_error.set(None);
-        restoring.set(Some(txn_id));
-        match restore_bank_transaction(txn_id).await {
-            Ok(_) => txns_resource.restart(),
-            Err(err) => action_error.set(Some(err.to_string())),
-        }
-        restoring.set(None);
-    };
-
-    let handle_disconnect = move |_| async move {
-        action_error.set(None);
-        action_warning.set(None);
-        action_success.set(None);
-        disconnecting.set(true);
-        match disconnect_bank_account(id).await {
-            Ok(_) => {
-                action_success.set(Some(
-                    "Bank connection disconnected. The account is now manual.".to_string(),
-                ));
-                let _ = nav.push(crate::Route::BankAccounts {});
-            }
-            Err(err) => {
-                action_error.set(Some(err.to_string()));
-                disconnecting.set(false);
-                confirm_disconnect.set(false);
-            }
-        }
-    };
-
-    let account_currency = account.currency.clone();
-
-    let handle_add_txn = move |_| {
-        let account_currency = account_currency.clone();
+    let context = use_context::<BankAccountsContext>();
+    let BankAccountsContext {
+        accounts,
+        mut notices,
+        run,
+        ..
+    } = context;
+    let balance_resource = use_resource(move || {
+        accounts.read();
         async move {
-            add_txn_error.set(None);
-            let desc = new_description();
-            let desc = desc.trim().to_string();
-            if desc.is_empty() {
-                add_txn_error.set(Some("Description is required.".to_string()));
-                return;
-            }
-            let amount_str = new_amount();
-            let amount = match Money::parse(&amount_str, account_currency) {
-                Ok(money) if money.amount != 0 => money,
-                Ok(_) => {
-                    add_txn_error.set(Some("Amount must be non-zero.".to_string()));
-                    return;
-                }
-                Err(err) => {
-                    add_txn_error.set(Some(err));
-                    return;
-                }
-            };
-            adding_txn.set(true);
-            match create_manual_bank_transaction(
-                id,
-                new_date(),
-                desc,
-                amount,
-                Some(new_reference())
-                    .filter(|r| !r.trim().is_empty())
-                    .map(|r| r.trim().to_string()),
-            )
-            .await
-            {
-                Ok(_) => {
-                    show_add_form.set(false);
-                    new_description.set(String::new());
-                    new_amount.set(String::new());
-                    new_reference.set(String::new());
-                    new_date.set(chrono::Local::now().naive_local().date());
-                    txns_resource.restart();
-                }
-                Err(err) => add_txn_error.set(Some(err.to_string())),
-            }
-            adding_txn.set(false);
+            let comparison = get_bank_account_balance(id).await?;
+            let latest = get_bank_account_detail(id).await.ok();
+            Ok::<_, ServerFnError>((comparison, latest))
         }
+    });
+    let mut confirm_disconnect = use_signal(|| false);
+
+    use_drop(move || {
+        notices.write().remove(&id);
+    });
+
+    let Some(account) = accounts.read().iter().find(|a| a.id == id).cloned() else {
+        return rsx! {
+            DetailCard { name: "Bank account",
+                Notice { tone: Tone::Error, "Bank account not found" }
+            }
+        };
     };
-
-    let all_txns: Vec<BankTransactionOverview> =
-        txns_resource().and_then(Result::ok).unwrap_or_default();
-
-    let filter = status_filter();
-    let filtered_txns: Vec<_> = all_txns
-        .iter()
-        .filter(|txn| txn.status == filter)
-        .cloned()
-        .collect();
-
-    let pending_count = all_txns.iter().filter(|t| t.status == "pending").count();
-    let linked_count = all_txns.iter().filter(|t| t.status == "linked").count();
-    let dismissed_count = all_txns.iter().filter(|t| t.status == "dismissed").count();
-
-    let account_name = account.display_name().to_string();
-    let is_manual = account.is_manual;
-    let unit = 10i64.pow(Money::zero(&account.currency).minor_unit());
-    let amount_placeholder = format!(
-        "e.g. {} or {}",
-        Money::new(150 * unit, &account.currency).input_amount(),
-        Money::new(-50 * unit, &account.currency).input_amount(),
-    );
-
-    let current_assignment = account.assignment.clone();
-    let multi_ledger = active_ledger.ledgers().len() > 1;
+    let bank = account.aspsp_name.as_deref().unwrap_or("Unknown bank");
+    let action = context.action(id);
+    let busy = action.is_some();
+    let syncing = action == Some(Action::Sync);
+    let last_synced_at = match &*balance_resource.read() {
+        Some(Ok((_, Some(latest)))) => latest.last_synced_at,
+        _ => account.last_synced_at,
+    };
+    let label = match account.aspsp_country.as_deref() {
+        _ if account.is_manual => format!("Manual · {}", account.currency),
+        Some(country) => format!("{bank}, {country} · {}", account.currency),
+        None => format!("{bank} · {}", account.currency),
+    };
+    let assigned = account.assignment.is_some();
 
     rsx! {
-        Page {
-            PageHeader {
-                title: "{account_name}",
-                subtitle: if is_manual {
-                    format!("Manual · {}", account.currency)
-                } else {
-                    format!("{} · {}", account.aspsp_name.as_deref().unwrap_or("Unknown bank"), account.currency)
-                },
-                detail: rsx! {
-                    if let Some(iban) = account.iban.as_deref() {
-                        p { class: "mt-1.5 wrap-anywhere text-t2 font-figures font-semibold tabular-nums", "{iban}" }
-                    }
-                    if let Some(ref assignment) = current_assignment {
-                        p { class: "mt-1 text-sm text-t3 wrap-anywhere",
-                            "Assigned to {assignment.ledger_name} · {assignment.internal_account_name}"
+        DetailCard {
+            name: account.display_name(),
+            code: account.secondary_iban().map(str::to_string),
+            label,
+            full_length: true,
+            actions: rsx! {
+                if !account.is_manual {
+                    IconButton {
+                        label: if syncing { "Syncing..." } else { "Sync now" },
+                        disabled: busy,
+                        onclick: move |_| run((id, Action::Sync)),
+                        Icon {
+                            kind: icon::Kind::Sync,
+                            class: if syncing { "size-5.5 animate-spin" } else { "size-5.5" },
                         }
-                    }
-                },
-                div { class: "flex flex-wrap items-center gap-3",
-                    ButtonLink {
-                        kind: button::Kind::Secondary,
-                        to: crate::Route::BankAccountEdit {
-                            id,
-                        },
-                        "Edit"
-                    }
-                    if is_manual {
-                        ButtonLink {
-                            kind: button::Kind::Secondary,
-                            to: crate::Route::BankConnect {
-                                source_id: Some(id),
-                            },
-                            "Connect to bank"
-                        }
-                    } else {
-                        Button {
-                            kind: button::Kind::Secondary,
-                            disabled: syncing(),
-                            onclick: handle_sync,
-                            if syncing() {
-                                "Syncing..."
-                            } else {
-                                "Sync now"
-                            }
-                        }
-                        if confirm_disconnect() {
-                            Button {
-                                kind: button::Kind::Danger,
-                                class: "max-tablet:ml-auto",
-                                disabled: disconnecting(),
-                                onclick: handle_disconnect,
-                                if disconnecting() {
-                                    "Disconnecting..."
-                                } else {
-                                    "Confirm disconnect"
-                                }
-                            }
-                            Button {
-                                kind: button::Kind::Secondary,
-                                onclick: move |_| confirm_disconnect.set(false),
-                                "Cancel"
-                            }
-                        } else {
-                            Button {
-                                kind: button::Kind::Secondary,
-                                onclick: move |_| confirm_disconnect.set(true),
-                                "Disconnect"
-                            }
-                        }
-                    }
-                    ButtonLink {
-                        kind: button::Kind::Secondary,
-                        class: "max-tablet:hidden",
-                        to: crate::Route::BankAccounts {},
-                        "Back"
                     }
                 }
-            }
+                IconLink { to: Route::BankAccountEdit { id }, label: "Edit",
+                    Icon { kind: icon::Kind::Edit }
+                }
+            },
 
-            if current_assignment.is_none() {
+            if !assigned {
                 Notice {
                     div { class: "flex flex-wrap items-center justify-between gap-3",
                         span {
                             "This bank account is not assigned to a ledger. Newly imported transactions cannot be posted until you assign it."
                         }
                         ButtonLink {
-                            kind: button::Kind::Secondary,
+                            kind: button::Kind::Neutral,
                             size: button::Size::Small,
-                            to: crate::Route::BankAccountEdit { id },
+                            to: Route::BankAccountEdit { id },
                             "Assign to ledger"
                         }
                     }
                 }
             }
 
-            if let Some(err) = action_error() {
-                Notice { tone: Tone::Error, "{err}" }
-            }
-            if let Some(warn) = action_warning() {
-                Notice { tone: Tone::Warning, "{warn}" }
-            }
-            if let Some(msg) = action_success() {
-                Notice { tone: Tone::Success, "{msg}" }
+            if let Some((tone, message)) = notices.read().get(&id) {
+                Notice { tone: *tone, "{message}" }
             }
 
-            match balance_resource() {
-                None => rsx! {
-                    Notice { "Loading balance..." }
-                },
-                Some(Err(err)) => rsx! {
-                    Notice { tone: Tone::Warning, "Could not load bank balance: {err}" }
-                },
-                Some(Ok(cmp)) => rsx! {
-                    Metrics {
-                        if let Some(ref assignment) = current_assignment {
-                            Metric {
-                                label: "Internal balance",
-                                caption: "{assignment.ledger_name} · {assignment.internal_account_name}",
-                                "{cmp.internal_balance}"
-                            }
-                        } else {
-                            Metric {
-                                label: "Internal balance",
-                                tone: metrics::Tone::Muted,
-                                caption: "Assign to a ledger to compare",
-                                "Unassigned"
+            div { class: "grid items-start gap-8 @3xl:grid-cols-2",
+                match &*balance_resource.read() {
+                    None => rsx! {
+                        div { class: "min-h-40",
+                            Notice { "Loading balance..." }
+                        }
+                    },
+                    Some(Err(err)) => rsx! {
+                        Notice { tone: Tone::Warning, "Could not load bank balance: {err}" }
+                    },
+                    Some(Ok((comparison, _))) => rsx! {
+                        Balance {
+                            bank: (!account.is_manual).then(|| bank.to_string()),
+                            assigned,
+                            comparison: comparison.clone(),
+                        }
+                    },
+                }
+
+                DetailSection { title: "Connection",
+                    Facts {
+                        if !account.is_manual {
+                            Fact {
+                                label: "Last synced",
+                                caption: last_synced_at.map(|at| at.format("%H:%M").to_string()),
+                                {
+                                    last_synced_at
+                                        .map_or("Never".to_string(), |at| at.format("%-d %b %Y").to_string())
+                                }
                             }
                         }
-                        if let Some(ref balance) = cmp.bank_balance {
-                            Metric {
-                                label: "Bank balance",
-                                caption: "{balance.currency} · from last sync",
-                                "{balance}"
-                            }
-                        } else {
-                            Metric { label: "Bank balance", tone: metrics::Tone::Muted, "Unavailable" }
+                        Fact { label: "Status",
+                            span { class: if account.is_expired() { "text-warn" }, "{account.status()}" }
                         }
-                        if let Some(ref diff) = cmp.difference {
-                            Metric {
-                                label: "Difference",
-                                tone: if diff.amount == 0 { metrics::Tone::Positive } else { metrics::Tone::Negative },
-                                caption: if diff.amount == 0 { "Balanced" } else { "Bank vs. ledger mismatch" },
-                                "{diff}"
+                        Fact {
+                            label: "Linked account",
+                            caption: account.assignment.as_ref().map(|a| a.ledger_name.clone()),
+                            {
+                                account
+                                    .assignment
+                                    .as_ref()
+                                    .map(|a| a.internal_account_name.as_str())
+                                    .unwrap_or("Unassigned")
                             }
-                        } else {
-                            Metric { label: "Difference", tone: metrics::Tone::Muted, "-" }
                         }
                     }
-                },
+                    div { class: "mt-5 flex flex-wrap items-center gap-3",
+                        if account.is_manual {
+                            ButtonLink {
+                                kind: button::Kind::Neutral,
+                                size: button::Size::Small,
+                                to: Route::BankConnect {
+                                    source_id: Some(id),
+                                },
+                                "Connect to bank"
+                            }
+                        } else {
+                            if account.is_expired() {
+                                ButtonLink {
+                                    size: button::Size::Small,
+                                    to: Route::BankConnect {
+                                        source_id: None,
+                                    },
+                                    "Reconnect"
+                                }
+                            }
+                            Button {
+                                kind: button::Kind::Neutral,
+                                size: button::Size::Small,
+                                disabled: busy,
+                                onclick: move |_| confirm_disconnect.toggle(),
+                                if confirm_disconnect() {
+                                    "Cancel"
+                                } else {
+                                    "Disconnect"
+                                }
+                            }
+                            if confirm_disconnect() {
+                                Button {
+                                    kind: button::Kind::Danger,
+                                    size: button::Size::Small,
+                                    disabled: busy,
+                                    onclick: move |_| run((id, Action::Disconnect)),
+                                    if action == Some(Action::Disconnect) {
+                                        "Disconnecting..."
+                                    } else {
+                                        "Confirm disconnect"
+                                    }
+                                }
+                            }
+                        }
+                        Button {
+                            kind: button::Kind::Danger,
+                            size: button::Size::Small,
+                            class: "ml-auto",
+                            disabled: busy,
+                            onclick: move |_| run((id, Action::Remove)),
+                            "Remove"
+                        }
+                    }
+                }
             }
 
-            if is_manual {
-                div { class: "flex flex-wrap items-center gap-3",
+            BankTransactions { account }
+        }
+    }
+}
+
+#[component]
+fn Balance(bank: Option<String>, assigned: bool, comparison: BankAccountBalanceComparison) -> Element {
+    let BankAccountBalanceComparison {
+        internal_balance,
+        bank_balance,
+        difference,
+        ..
+    } = comparison;
+    let from_bank = bank.as_ref().zip(bank_balance);
+
+    rsx! {
+        section { class: "min-w-0",
+            p { class: "text-sm font-medium text-t2",
+                if let Some((bank, _)) = &from_bank {
+                    "Balance at {bank}"
+                } else {
+                    "Balance in the ledger"
+                }
+            }
+            if let Some((_, balance)) = &from_bank {
+                AmountFigure { amount: balance.clone() }
+            } else if assigned {
+                AmountFigure { amount: internal_balance.clone() }
+            } else {
+                p { class: "mt-1 text-2xl font-bold text-t2", "Unassigned" }
+                p { class: "mt-1 text-sm text-t3", "Assign to a ledger to track its balance." }
+            }
+            if let Some(bank) = &bank {
+                div { class: "mt-6",
+                    Facts {
+                        if from_bank.is_some() {
+                            if assigned {
+                                Fact { label: "Balance in the ledger", "{internal_balance}" }
+                            } else {
+                                Fact {
+                                    label: "Balance in the ledger",
+                                    caption: "Assign to a ledger to compare",
+                                    "Unassigned"
+                                }
+                            }
+                        } else {
+                            Fact { label: "Balance at {bank}", "Unavailable" }
+                        }
+                        if let Some(difference) = difference {
+                            Fact {
+                                label: "Difference",
+                                caption: if difference.amount == 0 { "Balanced" } else { "Bank vs. ledger mismatch" },
+                                span { class: if difference.amount == 0 { "text-pos" } else { "text-neg" },
+                                    "{difference}"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, VariantArray)]
+enum TransactionFilter {
+    Pending,
+    Linked,
+    Dismissed,
+}
+
+impl TransactionFilter {
+    fn status(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Linked => "linked",
+            Self::Dismissed => "dismissed",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Pending => "Pending",
+            Self::Linked => "Linked",
+            Self::Dismissed => "Dismissed",
+        }
+    }
+
+    fn empty_message(self) -> &'static str {
+        match self {
+            Self::Pending => "All imported transactions have been posted or dismissed.",
+            Self::Linked => "No bank transactions have been linked to journal entries yet.",
+            Self::Dismissed => "No transactions have been dismissed.",
+        }
+    }
+}
+
+#[component]
+fn BankTransactions(account: BankAccountSummary) -> Element {
+    let id = account.id;
+    let active_ledger = crate::layouts::signed_in::use_active_ledger();
+    let multi_ledger = active_ledger.ledgers().len() > 1;
+    let assigned_ledger_id = account.assignment.as_ref().map(|a| a.ledger_id);
+    let BankAccountsContext {
+        accounts,
+        mut notices,
+        ..
+    } = use_context();
+    let mut transactions = use_resource(move || {
+        accounts.read();
+        list_all_bank_transactions(id)
+    });
+    let mut filter = use_signal(|| TransactionFilter::Pending);
+    let mut adding = use_signal(|| false);
+    let mut confirming = use_signal(|| None::<Uuid>);
+    let mut working = use_signal(HashSet::<Uuid>::new);
+
+    let handle_dismiss = move |txn_id: Uuid| async move {
+        if !working.write().insert(txn_id) {
+            return;
+        }
+        notices.write().remove(&id);
+        match dismiss_bank_transaction(txn_id).await {
+            Ok(_) => transactions.restart(),
+            Err(err) => {
+                notices.write().insert(id, (Tone::Error, err.to_string()));
+            }
+        }
+        working.write().remove(&txn_id);
+        confirming.set(None);
+    };
+
+    let handle_restore = move |txn_id: Uuid| async move {
+        if !working.write().insert(txn_id) {
+            return;
+        }
+        notices.write().remove(&id);
+        match restore_bank_transaction(txn_id).await {
+            Ok(_) => transactions.restart(),
+            Err(err) => {
+                notices.write().insert(id, (Tone::Error, err.to_string()));
+            }
+        }
+        working.write().remove(&txn_id);
+    };
+
+    let all: Vec<BankTransactionOverview> = transactions().and_then(Result::ok).unwrap_or_default();
+    let matching =
+        |wanted: TransactionFilter| all.iter().filter(move |txn| txn.status == wanted.status());
+
+    rsx! {
+        DetailSection { title: "Transactions",
+            div { class: "flex flex-wrap items-center gap-2",
+                div { class: "grid grid-cols-3 gap-1.5 @max-sm:w-full @max-sm:*:px-1 @max-sm:*:text-xs @sm:flex @sm:gap-2",
+                    for option in TransactionFilter::VARIANTS.iter().copied() {
+                        Button {
+                            kind: if filter() == option { button::Kind::Secondary } else { button::Kind::Neutral },
+                            size: button::Size::Small,
+                            class: if filter() == option { "translate-y-0.75 shadow-pressed" } else { "" },
+                            aria_pressed: filter() == option,
+                            onclick: move |_| filter.set(option),
+                            {option.label()}
+                            span { class: "font-figures tabular-nums opacity-75",
+                                {matching(option).count().to_string()}
+                            }
+                        }
+                    }
+                }
+                if account.is_manual {
                     Button {
+                        kind: button::Kind::Neutral,
                         size: button::Size::Small,
-                        onclick: move |_| {
-                            let next = !show_add_form();
-                            show_add_form.set(next);
-                        },
-                        if show_add_form() {
+                        class: "@max-lg:w-full @lg:ml-auto",
+                        onclick: move |_| adding.toggle(),
+                        if adding() {
                             "Cancel"
                         } else {
+                            Icon { kind: icon::Kind::Add, class: "size-4.5" }
                             "Add transaction"
                         }
                     }
                 }
-                if show_add_form() {
-                    div {
-                        class: "flex flex-col gap-4 rounded-card bg-s1 p-4",
-                        div { class: "grid gap-4 tablet:grid-cols-2",
-                            Field { label: "Date", r#for: "new-txn-date",
-                                Input { kind: input::Kind::Date,
-                                    id: "new-txn-date",
-                                    value: new_date().format("%Y-%m-%d").to_string(),
-                                    oninput: move |value: String| {
-                                        if let Ok(d) = value.parse::<chrono::NaiveDate>() {
-                                            new_date.set(d);
-                                        }
-                                    },
-                                }
-                            }
-                            Field { label: "Amount ({account.currency})", r#for: "new-txn-amount",
-                                Input {
-                                    kind: input::Kind::Amount,
-                                    id: "new-txn-amount",
-                                    placeholder: "{amount_placeholder}",
-                                    value: new_amount,
-                                    oninput: move |value| new_amount.set(value),
-                                }
-                            }
-                            Field { label: "Description", r#for: "new-txn-desc",
-                                Input {
-                                    id: "new-txn-desc",
-                                    placeholder: "e.g. Office supplies",
-                                    value: new_description,
-                                    oninput: move |value| new_description.set(value),
-                                }
-                            }
-                            Field { label: "Reference (optional)", r#for: "new-txn-ref",
-                                Input {
-                                    id: "new-txn-ref",
-                                    placeholder: "e.g. INV-001",
-                                    value: new_reference,
-                                    oninput: move |value| new_reference.set(value),
-                                }
-                            }
-                        }
-                        if let Some(err) = add_txn_error() {
-                            Notice { tone: Tone::Error, "{err}" }
-                        }
-                        div { class: "flex flex-wrap items-center gap-3",
-                            Button {
-                                disabled: adding_txn(),
-                                onclick: handle_add_txn,
-                                if adding_txn() {
-                                    "Adding..."
-                                } else {
-                                    "Save transaction"
-                                }
-                            }
-                        }
-                    }
+            }
+
+            if account.is_manual {
+                NewBankTransaction {
+                    account_id: id,
+                    currency: account.currency.clone(),
+                    open: adding,
+                    onadded: move |_| transactions.restart(),
                 }
             }
 
-            div { class: "grid grid-cols-3 gap-1.5 tablet:flex tablet:gap-3 max-tablet:*:px-1 max-tablet:*:text-xs",
-                Button {
-                    kind: if filter == "pending" { button::Kind::Primary } else { button::Kind::Secondary },
-                    size: button::Size::Small,
-                    onclick: move |_| status_filter.set("pending"),
-                    "Pending ({pending_count})"
-                }
-                Button {
-                    kind: if filter == "linked" { button::Kind::Primary } else { button::Kind::Secondary },
-                    size: button::Size::Small,
-                    onclick: move |_| status_filter.set("linked"),
-                    "Linked ({linked_count})"
-                }
-                Button {
-                    kind: if filter == "dismissed" { button::Kind::Primary } else { button::Kind::Secondary },
-                    size: button::Size::Small,
-                    onclick: move |_| status_filter.set("dismissed"),
-                    "Dismissed ({dismissed_count})"
-                }
-            }
-
-            if txns_resource().is_none() {
-                Notice { "Loading transactions..." }
-            } else if filtered_txns.is_empty() {
-                EmptyState {
-                    title: if filter == "pending" {
-                        "No pending transactions"
-                    } else if filter == "linked" {
-                        "No linked transactions"
-                    } else {
-                        "No dismissed transactions"
-                    },
-                    description: if filter == "pending" {
-                        "All imported transactions have been posted or dismissed."
-                    } else if filter == "linked" {
-                        "No bank transactions have been linked to journal entries yet."
-                    } else {
-                        "No transactions have been dismissed."
-                    },
+            if transactions.read().is_none() {
+                Notice { class: "mt-4", "Loading transactions..." }
+            } else if matching(filter()).next().is_none() {
+                div { class: "mt-5",
+                    p { class: "font-medium", "No {filter().status()} transactions" }
+                    p { class: "mt-1 text-sm text-t2", {filter().empty_message()} }
                 }
             } else {
-                Table {
-                    thead {
-                        tr {
-                            Column { "Date" }
-                            Column { "Description" }
-                            Column { right: true, "Amount" }
-                            Column { right: true, "Actions" }
+                ul {
+                    class: "mt-3 @max-lg:divide-y @max-lg:divide-line",
+                    role: "list",
+                    for txn in matching(filter()) {
+                        TransactionRow {
+                            key: "{txn.id}",
+                            txn: txn.clone(),
+                            filter: filter(),
+                            multi_ledger,
+                            assigned_ledger_id,
+                            confirming,
+                            working: working.read().contains(&txn.id),
+                            ondismiss: handle_dismiss,
+                            onrestore: handle_restore,
                         }
                     }
-                    tbody {
-                        for txn in filtered_txns {
-                            Row {
-                                Cell { kind: table::Kind::Date, "{txn.date}" }
-                                Cell { kind: table::Kind::Name,
-                                    div { class: "flex flex-col gap-0.5 tablet:gap-2",
-                                        span { class: "font-medium text-t1 wrap-anywhere", "{txn.description}" }
-                                        if let Some(ref r) = txn.reference {
-                                            span { class: "text-sm text-t3 font-figures font-semibold tabular-nums wrap-anywhere",
-                                                "{r}"
-                                            }
-                                        }
-                                        if let Some(label) = match txn.ledger_id {
-                                            None => Some("Unassigned".to_string()),
-                                            Some(lid)
-                                                if multi_ledger
-                                                    || current_assignment
-                                                        .as_ref()
-                                                        .map(|a| a.ledger_id)
-                                                        != Some(lid) =>
-                                            {
-                                                Some(
-                                                    active_ledger
-                                                        .for_id(lid)
-                                                        .map(|l| l.name)
-                                                        .unwrap_or_else(|| "Other ledger".to_string()),
-                                                )
-                                            }
-                                            Some(_) => None,
-                                        } {
-                                            span { class: "text-xs text-t3 wrap-anywhere",
-                                                "{label}"
-                                            }
-                                        }
-                                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn TransactionRow(
+    txn: BankTransactionOverview,
+    filter: TransactionFilter,
+    multi_ledger: bool,
+    assigned_ledger_id: Option<Uuid>,
+    confirming: Signal<Option<Uuid>>,
+    working: bool,
+    ondismiss: EventHandler<Uuid>,
+    onrestore: EventHandler<Uuid>,
+) -> Element {
+    let id = txn.id;
+    let active_ledger = crate::layouts::signed_in::use_active_ledger();
+    let ledger_label = match txn.ledger_id {
+        None => Some("Unassigned".to_string()),
+        Some(lid) if multi_ledger || assigned_ledger_id != Some(lid) => Some(
+            active_ledger
+                .for_id(lid)
+                .map(|l| l.name)
+                .unwrap_or_else(|| "Other ledger".to_string()),
+        ),
+        Some(_) => None,
+    };
+
+    rsx! {
+        li { class: "grid min-h-13 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 py-3 @lg:py-2 @lg:grid-cols-[5.5rem_minmax(0,1fr)_auto_auto]",
+            span { class: "font-figures text-sm font-medium text-t3 @max-lg:order-3",
+                {txn.date.format("%-d %b %Y").to_string()}
+            }
+            span { class: "min-w-0 @max-lg:order-1",
+                span { class: "block wrap-anywhere", "{txn.description}" }
+                if let Some(reference) = &txn.reference {
+                    span { class: "block font-figures text-sm text-t3 wrap-anywhere",
+                        "{reference}"
+                    }
+                }
+                if let Some(original) = &txn.original {
+                    span { class: "block font-figures text-sm text-t3 wrap-anywhere",
+                        {txn.amount.format_receipt("Orig.", original)}
+                    }
+                }
+                if let Some(label) = ledger_label {
+                    span { class: "block text-xs text-t3 wrap-anywhere",
+                        "{label}"
+                    }
+                }
+            }
+            span {
+                class: "text-right font-figures font-medium tabular-nums whitespace-nowrap @max-lg:order-2 @max-lg:self-start",
+                class: if txn.is_inflow() { "text-pos" },
+                "{txn.amount}"
+            }
+            span { class: "flex items-center justify-end gap-1 @max-lg:order-4",
+                match filter {
+                    TransactionFilter::Pending => rsx! {
+                        if let Some(post_ledger_id) = txn.ledger_id.filter(|lid| active_ledger.can_write(*lid)) {
+                            ButtonLink {
+                                kind: button::Kind::Neutral,
+                                size: button::Size::Small,
+                                aria_label: "Post {txn.description}",
+                                to: Route::NewTransactionFromBank {
+                                    ledger_id: post_ledger_id,
+                                    bank_txn_id: id,
+                                },
+                                "Post"
+                            }
+                        }
+                        IconButton { label: "Dismiss", onclick: move |_| confirming.set(Some(id)),
+                            Icon { kind: icon::Kind::Close }
+                        }
+                    },
+                    TransactionFilter::Linked => rsx! {
+                        if let Some(transaction_id) = txn.linked_transaction_id {
+                            if let Some(ledger_id) = txn.ledger_id.filter(|lid| active_ledger.can_write(*lid)) {
+                                ButtonLink {
+                                    kind: button::Kind::Neutral,
+                                    size: button::Size::Small,
+                                    to: Route::EditTransaction {
+                                        ledger_id,
+                                        id: transaction_id,
+                                    },
+                                    "View journal entry"
                                 }
-                                Cell { kind: table::Kind::Amount,
-                                    span { class: if txn.is_inflow() { "text-pos" } else { "text-neg" },
-                                        "{txn.amount}"
-                                    }
-                                    if let Some(ref orig) = txn.original {
-                                        span { class: "block text-sm text-t3",
-                                            "{txn.amount.format_receipt(\"Orig.\", orig)}"
-                                        }
-                                    }
-                                }
-                                Cell { kind: table::Kind::Actions,
-                                    div { class: "flex flex-wrap items-center gap-2 tablet:justify-end",
-                                        if txn.status == "pending" {
-                                            if let Some(post_ledger_id) = txn
-                                                .ledger_id
-                                                .filter(|id| active_ledger.can_write(*id))
-                                            {
-                                                ButtonLink {
-                                                    size: button::Size::Small,
-                                                    to: crate::Route::NewTransactionFromBank {
-                                                        ledger_id: post_ledger_id,
-                                                        bank_txn_id: txn.id,
-                                                    },
-                                                    "Post"
-                                                }
-                                            }
-                                            if confirm_dismiss() == Some(txn.id) {
-                                                span { class: "text-sm text-t3",
-                                                    "Dismiss?"
-                                                }
-                                                Button {
-                                                    kind: button::Kind::Danger,
-                                                    size: button::Size::Small,
-                                                    class: "max-tablet:ml-auto",
-                                                    disabled: dismissing() == Some(txn.id),
-                                                    onclick: move |_| handle_dismiss(txn.id),
-                                                    "Yes, dismiss"
-                                                }
-                                                Button {
-                                                    kind: button::Kind::Secondary,
-                                                    size: button::Size::Small,
-                                                    onclick: move |_| confirm_dismiss.set(None),
-                                                    "Cancel"
-                                                }
-                                            } else {
-                                                Button {
-                                                    kind: button::Kind::Secondary,
-                                                    size: button::Size::Small,
-                                                    onclick: move |_| confirm_dismiss.set(Some(txn.id)),
-                                                    "Dismiss"
-                                                }
-                                            }
-                                        } else if txn.status == "linked" {
-                                            if let Some(txn_id) = txn.linked_transaction_id {
-                                                if let Some(ledger_id) = txn
-                                                    .ledger_id
-                                                    .filter(|lid| active_ledger.can_write(*lid))
-                                                {
-                                                    ButtonLink {
-                                                        kind: button::Kind::Secondary,
-                                                        size: button::Size::Small,
-                                                        to: crate::Route::EditTransaction {
-                                                            ledger_id,
-                                                            id: txn_id,
-                                                        },
-                                                        "View journal entry"
-                                                    }
-                                                } else if let Some(ledger_id) = txn
-                                                    .ledger_id
-                                                    .filter(|lid| active_ledger.for_id(*lid).is_some())
-                                                {
-                                                    ButtonLink {
-                                                        kind: button::Kind::Secondary,
-                                                        size: button::Size::Small,
-                                                        to: crate::Route::Transactions { ledger_id },
-                                                        "View ledger"
-                                                    }
-                                                }
-                                            }
-                                        } else if txn.status == "dismissed" {
-                                            Button {
-                                                kind: button::Kind::Secondary,
-                                                size: button::Size::Small,
-                                                disabled: restoring() == Some(txn.id),
-                                                onclick: move |_| handle_restore(txn.id),
-                                                if restoring() == Some(txn.id) {
-                                                    "Restoring..."
-                                                } else {
-                                                    "Restore"
-                                                }
-                                            }
-                                        }
-                                    }
+                            } else if let Some(ledger_id) = txn.ledger_id.filter(|lid| active_ledger.for_id(*lid).is_some()) {
+                                ButtonLink {
+                                    kind: button::Kind::Neutral,
+                                    size: button::Size::Small,
+                                    to: Route::Transactions { ledger_id },
+                                    "View ledger"
                                 }
                             }
                         }
+                    },
+                    TransactionFilter::Dismissed => rsx! {
+                        Button {
+                            kind: button::Kind::Neutral,
+                            size: button::Size::Small,
+                            disabled: working,
+                            onclick: move |_| onrestore(id),
+                            if working {
+                                "Restoring..."
+                            } else {
+                                "Restore"
+                            }
+                        }
+                    },
+                }
+            }
+            if confirming() == Some(id) {
+                span { class: "order-5 col-span-full flex flex-wrap items-center gap-2 @lg:col-start-2",
+                    span { class: "text-sm text-t2", "Dismiss?" }
+                    Button {
+                        kind: button::Kind::Neutral,
+                        size: button::Size::Small,
+                        onclick: move |_| confirming.set(None),
+                        "Cancel"
+                    }
+                    Button {
+                        kind: button::Kind::Danger,
+                        size: button::Size::Small,
+                        disabled: working,
+                        onclick: move |_| ondismiss(id),
+                        "Yes, dismiss"
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn NewBankTransaction(
+    account_id: Uuid,
+    currency: String,
+    open: Signal<bool>,
+    onadded: EventHandler,
+) -> Element {
+    let mut date = use_signal(|| chrono::Local::now().naive_local().date());
+    let mut description = use_signal(String::new);
+    let mut amount = use_signal(String::new);
+    let mut reference = use_signal(String::new);
+    let mut saving = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+
+    let amount_label = format!("Amount ({currency})");
+    let unit = 10i64.pow(Money::zero(&currency).minor_unit());
+    let amount_placeholder = format!(
+        "e.g. {} or {}",
+        Money::new(150 * unit, &currency).input_amount(),
+        Money::new(-50 * unit, &currency).input_amount(),
+    );
+
+    let handle_add = move |_| {
+        let currency = currency.clone();
+        async move {
+            error.set(None);
+            let text = description().trim().to_string();
+            if text.is_empty() {
+                error.set(Some("Description is required.".to_string()));
+                return;
+            }
+            let money = match Money::parse(&amount(), currency) {
+                Ok(money) if money.amount != 0 => money,
+                Ok(_) => {
+                    error.set(Some("Amount must be non-zero.".to_string()));
+                    return;
+                }
+                Err(err) => {
+                    error.set(Some(err));
+                    return;
+                }
+            };
+            let entered_reference = Some(reference().trim().to_string()).filter(|r| !r.is_empty());
+            saving.set(true);
+            match create_manual_bank_transaction(account_id, date(), text, money, entered_reference)
+                .await
+            {
+                Ok(_) => {
+                    open.set(false);
+                    description.set(String::new());
+                    amount.set(String::new());
+                    reference.set(String::new());
+                    date.set(chrono::Local::now().naive_local().date());
+                    onadded(());
+                }
+                Err(err) => error.set(Some(err.to_string())),
+            }
+            saving.set(false);
+        }
+    };
+
+    if !open() {
+        return rsx! {};
+    }
+
+    rsx! {
+        div { class: "mt-4 flex flex-col gap-4 rounded-lg bg-s2 p-4",
+            div { class: "grid gap-4 @lg:grid-cols-2",
+                Field { label: "Date", r#for: "new-txn-date",
+                    Input {
+                        kind: input::Kind::Date,
+                        id: "new-txn-date",
+                        value: date().format("%Y-%m-%d").to_string(),
+                        oninput: move |value: String| {
+                            if let Ok(value) = value.parse() {
+                                date.set(value);
+                            }
+                        },
+                    }
+                }
+                Field { label: amount_label, r#for: "new-txn-amount",
+                    Input {
+                        kind: input::Kind::Amount,
+                        id: "new-txn-amount",
+                        placeholder: amount_placeholder,
+                        value: amount,
+                        oninput: move |value| amount.set(value),
+                    }
+                }
+                Field { label: "Description", r#for: "new-txn-desc",
+                    Input {
+                        id: "new-txn-desc",
+                        placeholder: "e.g. Office supplies",
+                        value: description,
+                        oninput: move |value| description.set(value),
+                    }
+                }
+                Field { label: "Reference (optional)", r#for: "new-txn-ref",
+                    Input {
+                        id: "new-txn-ref",
+                        placeholder: "e.g. INV-001",
+                        value: reference,
+                        oninput: move |value| reference.set(value),
+                    }
+                }
+            }
+            if let Some(err) = error() {
+                Notice { tone: Tone::Error, "{err}" }
+            }
+            div {
+                Button {
+                    size: button::Size::Small,
+                    disabled: saving(),
+                    onclick: handle_add,
+                    if saving() {
+                        "Adding..."
+                    } else {
+                        "Save transaction"
                     }
                 }
             }

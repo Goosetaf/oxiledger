@@ -374,17 +374,22 @@ fn BankAccountMapForm(
             }
 
             if provider_accounts.is_empty() {
-                Notice {
-                    "No accounts were returned by the bank. Please try reconnecting."
-                }
+                Notice { "No accounts were returned by the bank. Please try reconnecting." }
             } else {
                 Card {
-                    for (i , account) in provider_accounts.iter().enumerate() {
-                        div { class: "min-w-0 rounded-card bg-s1 p-4 flex flex-col gap-4",
-                            div { class: "min-w-0 flex flex-col gap-1",
-                                span { class: "flex flex-wrap items-center gap-2 font-medium text-t1 wrap-anywhere",
+                    div { class: "divide-y divide-line",
+                        for (i , account) in provider_accounts.iter().enumerate() {
+                            div {
+                                class: "grid items-center gap-4 py-4 first:pt-0",
+                                class: if source_bank_account_id.is_none() && !account.already_linked {
+                                    "tablet:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]"
+                                },
+                                label {
+                                    class: "flex min-w-0 items-start gap-3",
+                                    class: if source_bank_account_id.is_some() { "cursor-pointer" },
                                     if source_bank_account_id.is_some() {
                                         input {
+                                            class: "mt-0.5 size-5 shrink-0",
                                             r#type: "radio",
                                             name: "provider-account",
                                             value: "{account.uid}",
@@ -393,37 +398,39 @@ fn BankAccountMapForm(
                                             oninput: move |event| selected_uid.set(Some(event.value())),
                                         }
                                     }
-                                    {account.name.as_deref().unwrap_or("Unnamed")}
-                                    if account.already_linked {
-                                        Chip { tone: Tone::Warning,
-                                            "Already linked"
+                                    div { class: "min-w-0",
+                                        div { class: "flex flex-wrap items-center gap-2",
+                                            span { class: "font-medium wrap-anywhere",
+                                                {account.name.as_deref().unwrap_or("Unnamed")}
+                                            }
+                                            if account.already_linked {
+                                                Chip { tone: Tone::Warning, "Already linked" }
+                                            }
+                                        }
+                                        div { class: "mt-1 flex flex-wrap gap-x-3 font-figures text-sm font-medium tabular-nums text-t3",
+                                            if let Some(iban) = account.iban.as_deref() {
+                                                span { class: "wrap-anywhere", "{iban}" }
+                                            }
+                                            span { "{account.currency}" }
                                         }
                                     }
                                 }
-                                if let Some(iban) = account.iban.as_deref() {
-                                    span { class: "text-sm text-t3 font-figures font-semibold tabular-nums wrap-anywhere",
-                                        "{iban}"
-                                    }
-                                }
-                                span { class: "text-sm text-t3",
-                                    "{account.currency}"
-                                }
-                            }
-                            if source_bank_account_id.is_none() && !account.already_linked {
-                                div { class: "grid gap-4 tablet:grid-cols-2",
-                                    super::AssignmentFields {
-                                        id_prefix: format!("map-account-{i}"),
-                                        currency: account.currency.clone(),
-                                        ledger_id: selections()[i].ledger_id.clone(),
-                                        internal_account_id: selections()[i].internal_account_id.clone(),
-                                        on_ledger_change: move |value| {
-                                            let mut rows = selections.write();
-                                            rows[i].ledger_id = value;
-                                            rows[i].internal_account_id.clear();
-                                        },
-                                        on_account_change: move |value| {
-                                            selections.write()[i].internal_account_id = value;
-                                        },
+                                if source_bank_account_id.is_none() && !account.already_linked {
+                                    div { class: "grid gap-4 tablet:grid-cols-2",
+                                        super::AssignmentFields {
+                                            id_prefix: format!("map-account-{i}"),
+                                            currency: account.currency.clone(),
+                                            ledger_id: selections()[i].ledger_id.clone(),
+                                            internal_account_id: selections()[i].internal_account_id.clone(),
+                                            on_ledger_change: move |value| {
+                                                let mut rows = selections.write();
+                                                rows[i].ledger_id = value;
+                                                rows[i].internal_account_id.clear();
+                                            },
+                                            on_account_change: move |value| {
+                                                selections.write()[i].internal_account_id = value;
+                                            },
+                                        }
                                     }
                                 }
                             }
@@ -432,13 +439,11 @@ fn BankAccountMapForm(
 
                     div { class: "flex flex-wrap items-center justify-end gap-3",
                         ButtonLink {
-                            kind: button::Kind::Secondary,
+                            kind: button::Kind::Neutral,
                             to: crate::Route::BankAccounts {},
                             "Cancel"
                         }
-                        Button {
-                            disabled: saving(),
-                            onclick: handle_save,
+                        Button { disabled: saving(), onclick: handle_save,
                             if source_bank_account_id.is_some() {
                                 "Link account"
                             } else {

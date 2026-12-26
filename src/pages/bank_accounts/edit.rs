@@ -232,17 +232,13 @@ fn BankAccountEditForm(id: Uuid, account: BankAccountRecord) -> Element {
 
                     div { class: "flex flex-wrap items-center justify-end gap-3",
                         ButtonLink {
-                            kind: button::Kind::Secondary,
+                            kind: button::Kind::Neutral,
                             to: crate::Route::BankAccountDetail {
                                 id,
                             },
                             "Cancel"
                         }
-                        Button {
-                            r#type: "submit",
-                            disabled: submitting(),
-                            "{button_label}"
-                        }
+                        Button { r#type: "submit", disabled: submitting(), "{button_label}" }
                     }
                 }
             }
