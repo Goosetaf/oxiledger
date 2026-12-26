@@ -98,7 +98,7 @@ pub fn BankAccounts(selected: Option<Uuid>) -> Element {
                     ListRow {
                         key: "{account.id}",
                         name: account.display_name(),
-                        code: account.name.as_ref().and(account.iban.as_deref()).map(last_digits),
+                        code: account.secondary_iban().map(last_digits),
                         icon: rsx! {
                             Icon { kind: icon::Kind::Bank }
                         },

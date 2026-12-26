@@ -21,9 +21,15 @@ pub(super) enum Action {
 #[derive(Clone, Copy)]
 pub(super) struct BankAccountsContext {
     pub(super) accounts: Loader<Vec<BankAccountSummary>>,
-    pub(super) running: Signal<HashMap<Uuid, Action>>,
     pub(super) notices: Signal<HashMap<Uuid, (Tone, String)>>,
     pub(super) run: Callback<(Uuid, Action)>,
+    running: Signal<HashMap<Uuid, Action>>,
+}
+
+impl BankAccountsContext {
+    pub(super) fn action(&self, id: Uuid) -> Option<Action> {
+        self.running.read().get(&id).copied()
+    }
 }
 
 #[component]
@@ -33,6 +39,9 @@ pub fn BankAccountsLayout() -> Element {
     let mut running = use_signal(HashMap::new);
     let mut notices = use_signal(HashMap::new);
     let run = use_callback(move |(id, action): (Uuid, Action)| {
+        if running.peek().contains_key(&id) {
+            return;
+        }
         notices.write().remove(&id);
         running.write().insert(id, action);
         spawn(async move {
@@ -68,23 +77,27 @@ pub fn BankAccountsLayout() -> Element {
     });
     use_context_provider(|| BankAccountsContext {
         accounts,
-        running,
         notices,
         run,
+        running,
     });
 
     let opened = match use_route::<Route>() {
         Route::BankAccountDetail { id } => Some(id),
         _ => None,
     };
-    let mut last_shown = use_hook(|| CopyValue::new((None::<Uuid>, 0)));
+    let mut last_shown = use_hook(|| CopyValue::new(None::<(Uuid, usize)>));
     let selected = {
         let accounts = accounts.read();
-        let position = |id| accounts.iter().position(|a| Some(a.id) == id);
-        let (last_id, last_index) = last_shown();
-        let index = position(opened.or(last_id)).unwrap_or(last_index);
-        let shown = accounts.get(index).or(accounts.last()).map(|a| a.id);
-        last_shown.set((shown, index));
+        let (last_id, last_index) = last_shown().unzip();
+        let index = accounts
+            .iter()
+            .position(|a| Some(a.id) == opened.or(last_id))
+            .or(last_index)
+            .unwrap_or_default()
+            .min(accounts.len().saturating_sub(1));
+        let shown = accounts.get(index).map(|a| a.id);
+        last_shown.set(shown.map(|id| (id, index)));
         opened.or(shown)
     };
 

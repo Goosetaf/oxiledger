@@ -13,6 +13,8 @@ use crate::models::bank_sync::{
 use crate::models::currency::Money;
 use crate::Route;
 use dioxus::prelude::*;
+use std::collections::HashSet;
+use strum::VariantArray;
 use uuid::Uuid;
 
 #[get("/api/bank-accounts/:id")]
@@ -294,12 +296,13 @@ pub async fn disconnect_bank_account(id: Uuid) -> Result<(), ServerFnError> {
 
 #[component]
 pub fn BankAccountDetail(id: Uuid) -> Element {
+    let context = use_context::<BankAccountsContext>();
     let BankAccountsContext {
         accounts,
-        running,
         mut notices,
         run,
-    } = use_context();
+        ..
+    } = context;
     let balance_resource = use_resource(move || {
         accounts.read();
         async move {
@@ -322,7 +325,7 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
         };
     };
     let bank = account.aspsp_name.as_deref().unwrap_or("Unknown bank");
-    let action = running.read().get(&id).copied();
+    let action = context.action(id);
     let busy = action.is_some();
     let syncing = action == Some(Action::Sync);
     let last_synced_at = match &*balance_resource.read() {
@@ -338,7 +341,7 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
     rsx! {
         DetailCard {
             name: account.display_name(),
-            code: account.name.as_ref().and(account.iban.clone()),
+            code: account.secondary_iban().map(str::to_string),
             label,
             full_length: true,
             actions: rsx! {
@@ -373,7 +376,10 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                         Notice { tone: Tone::Warning, "Could not load bank balance: {err}" }
                     },
                     Some(Ok((comparison, _))) => rsx! {
-                        Balance { bank, is_manual: account.is_manual, comparison: comparison.clone() }
+                        Balance {
+                            bank: (!account.is_manual).then(|| bank.to_string()),
+                            comparison: comparison.clone(),
+                        }
                     },
                 }
 
@@ -459,30 +465,31 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
 }
 
 #[component]
-fn Balance(bank: String, is_manual: bool, comparison: BankAccountBalanceComparison) -> Element {
+fn Balance(bank: Option<String>, comparison: BankAccountBalanceComparison) -> Element {
     let BankAccountBalanceComparison {
         internal_balance,
         bank_balance,
         difference,
         ..
     } = comparison;
-    let bank_balance = bank_balance.filter(|_| !is_manual);
-    let from_bank = bank_balance.is_some();
+    let from_bank = bank.as_ref().zip(bank_balance);
 
     rsx! {
         section { class: "min-w-0",
             p { class: "text-sm font-medium text-t2",
-                if from_bank {
+                if let Some((bank, _)) = &from_bank {
                     "Balance at {bank}"
                 } else {
                     "Balance in the ledger"
                 }
             }
-            AmountFigure { amount: bank_balance.unwrap_or_else(|| internal_balance.clone()) }
-            if !is_manual {
+            AmountFigure {
+                amount: from_bank.as_ref().map_or(&internal_balance, |(_, balance)| balance).clone(),
+            }
+            if let Some(bank) = &bank {
                 div { class: "mt-6",
                     Facts {
-                        if from_bank {
+                        if from_bank.is_some() {
                             Fact { label: "Balance in the ledger", "{internal_balance}" }
                         } else {
                             Fact { label: "Balance at {bank}", "Unavailable" }
@@ -503,6 +510,39 @@ fn Balance(bank: String, is_manual: bool, comparison: BankAccountBalanceComparis
     }
 }
 
+#[derive(Clone, Copy, PartialEq, VariantArray)]
+enum TransactionFilter {
+    Pending,
+    Linked,
+    Dismissed,
+}
+
+impl TransactionFilter {
+    fn status(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Linked => "linked",
+            Self::Dismissed => "dismissed",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Pending => "Pending",
+            Self::Linked => "Linked",
+            Self::Dismissed => "Dismissed",
+        }
+    }
+
+    fn empty_message(self) -> &'static str {
+        match self {
+            Self::Pending => "All imported transactions have been posted or dismissed.",
+            Self::Linked => "No bank transactions have been linked to journal entries yet.",
+            Self::Dismissed => "No transactions have been dismissed.",
+        }
+    }
+}
+
 #[component]
 fn BankTransactions(account: BankAccountSummary) -> Element {
     let id = account.id;
@@ -515,54 +555,58 @@ fn BankTransactions(account: BankAccountSummary) -> Element {
         accounts.read();
         list_all_bank_transactions(id)
     });
-    let mut filter = use_signal(|| "pending");
+    let mut filter = use_signal(|| TransactionFilter::Pending);
     let mut adding = use_signal(|| false);
     let mut confirming = use_signal(|| None::<Uuid>);
-    let mut working = use_signal(|| None::<Uuid>);
+    let mut working = use_signal(HashSet::<Uuid>::new);
 
     let handle_dismiss = move |txn_id: Uuid| async move {
+        if !working.write().insert(txn_id) {
+            return;
+        }
         notices.write().remove(&id);
-        working.set(Some(txn_id));
         match dismiss_bank_transaction(txn_id).await {
             Ok(_) => transactions.restart(),
             Err(err) => {
                 notices.write().insert(id, (Tone::Error, err.to_string()));
             }
         }
-        working.set(None);
+        working.write().remove(&txn_id);
         confirming.set(None);
     };
 
     let handle_restore = move |txn_id: Uuid| async move {
+        if !working.write().insert(txn_id) {
+            return;
+        }
         notices.write().remove(&id);
-        working.set(Some(txn_id));
         match restore_bank_transaction(txn_id).await {
             Ok(_) => transactions.restart(),
             Err(err) => {
                 notices.write().insert(id, (Tone::Error, err.to_string()));
             }
         }
-        working.set(None);
+        working.write().remove(&txn_id);
     };
 
     let all: Vec<BankTransactionOverview> = transactions().and_then(Result::ok).unwrap_or_default();
-    let count = |status: &str| all.iter().filter(|txn| txn.status == status).count();
-    let shown: Vec<_> = all.iter().filter(|txn| txn.status == filter()).collect();
+    let matching =
+        |wanted: TransactionFilter| all.iter().filter(move |txn| txn.status == wanted.status());
 
     rsx! {
         DetailSection { title: "Transactions",
             div { class: "flex flex-wrap items-center gap-2",
                 div { class: "grid grid-cols-3 gap-1.5 @max-sm:w-full @max-sm:*:px-1 @max-sm:*:text-xs @sm:flex @sm:gap-2",
-                    for (status , label) in [("pending", "Pending"), ("linked", "Linked"), ("dismissed", "Dismissed")] {
+                    for option in TransactionFilter::VARIANTS.iter().copied() {
                         Button {
-                            kind: if filter() == status { button::Kind::Secondary } else { button::Kind::Neutral },
+                            kind: if filter() == option { button::Kind::Secondary } else { button::Kind::Neutral },
                             size: button::Size::Small,
-                            class: if filter() == status { "translate-y-0.75 shadow-pressed" } else { "" },
-                            aria_pressed: filter() == status,
-                            onclick: move |_| filter.set(status),
-                            "{label}"
+                            class: if filter() == option { "translate-y-0.75 shadow-pressed" } else { "" },
+                            aria_pressed: filter() == option,
+                            onclick: move |_| filter.set(option),
+                            {option.label()}
                             span { class: "font-figures tabular-nums opacity-75",
-                                {count(status).to_string()}
+                                {matching(option).count().to_string()}
                             }
                         }
                     }
@@ -594,33 +638,22 @@ fn BankTransactions(account: BankAccountSummary) -> Element {
 
             if transactions.read().is_none() {
                 Notice { class: "mt-4", "Loading transactions..." }
-            } else if shown.is_empty() {
+            } else if matching(filter()).next().is_none() {
                 div { class: "mt-5",
-                    p { class: "font-medium",
-                        match filter() {
-                            "pending" => "No pending transactions",
-                            "linked" => "No linked transactions",
-                            _ => "No dismissed transactions",
-                        }
-                    }
-                    p { class: "mt-1 text-sm text-t2",
-                        match filter() {
-                            "pending" => "All imported transactions have been posted or dismissed.",
-                            "linked" => "No bank transactions have been linked to journal entries yet.",
-                            _ => "No transactions have been dismissed.",
-                        }
-                    }
+                    p { class: "font-medium", "No {filter().status()} transactions" }
+                    p { class: "mt-1 text-sm text-t2", {filter().empty_message()} }
                 }
             } else {
                 ul {
                     class: "mt-3 @max-lg:divide-y @max-lg:divide-line",
                     role: "list",
-                    for txn in shown {
+                    for txn in matching(filter()) {
                         TransactionRow {
                             key: "{txn.id}",
                             txn: txn.clone(),
+                            filter: filter(),
                             confirming,
-                            working: working() == Some(txn.id),
+                            working: working.read().contains(&txn.id),
                             ondismiss: handle_dismiss,
                             onrestore: handle_restore,
                         }
@@ -634,6 +667,7 @@ fn BankTransactions(account: BankAccountSummary) -> Element {
 #[component]
 fn TransactionRow(
     txn: BankTransactionOverview,
+    filter: TransactionFilter,
     confirming: Signal<Option<Uuid>>,
     working: bool,
     ondismiss: EventHandler<Uuid>,
@@ -665,8 +699,8 @@ fn TransactionRow(
                 "{txn.amount}"
             }
             span { class: "flex items-center justify-end gap-1 @max-lg:order-4",
-                match txn.status.as_str() {
-                    "pending" => rsx! {
+                match filter {
+                    TransactionFilter::Pending => rsx! {
                         ButtonLink {
                             kind: button::Kind::Neutral,
                             size: button::Size::Small,
@@ -680,7 +714,7 @@ fn TransactionRow(
                             Icon { kind: icon::Kind::Close }
                         }
                     },
-                    "linked" => rsx! {
+                    TransactionFilter::Linked => rsx! {
                         if let Some(transaction_id) = txn.linked_transaction_id {
                             ButtonLink {
                                 kind: button::Kind::Neutral,
@@ -692,7 +726,7 @@ fn TransactionRow(
                             }
                         }
                     },
-                    "dismissed" => rsx! {
+                    TransactionFilter::Dismissed => rsx! {
                         Button {
                             kind: button::Kind::Neutral,
                             size: button::Size::Small,
@@ -705,7 +739,6 @@ fn TransactionRow(
                             }
                         }
                     },
-                    _ => rsx! {},
                 }
             }
             if confirming() == Some(id) {
