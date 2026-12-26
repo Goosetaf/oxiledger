@@ -31,6 +31,13 @@ pub fn Crab(debit: i64, credit: i64, balanced: bool) -> Element {
         std::cmp::Ordering::Equal => 0.0,
         std::cmp::Ordering::Greater => -2.5,
     };
+    let mouth = if balanced {
+        "M168 160Q180 172 192 160"
+    } else if debit == 0 && credit == 0 {
+        "M171 164Q180 164 189 164"
+    } else {
+        "M169 168Q180 158 191 168"
+    };
 
     rsx! {
         svg {
@@ -56,6 +63,13 @@ pub fn Crab(debit: i64, credit: i64, balanced: bool) -> Element {
                         circle { class: "fill-dk", cx: "200", cy: "144", r: "7" }
                         circle { class: "fill-white", cx: "162.2", cy: "141.8", r: "2.2" }
                         circle { class: "fill-white", cx: "202.2", cy: "141.8", r: "2.2" }
+                        path {
+                            class: "stroke-dk",
+                            fill: "none",
+                            stroke_width: "4",
+                            stroke_linecap: "round",
+                            d: mouth,
+                        }
                     }
                 }
             }
