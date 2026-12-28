@@ -1,0 +1,127 @@
+mod activity;
+mod oauth;
+mod tools;
+
+use std::sync::Arc;
+
+use axum::{
+    extract::{DefaultBodyLimit, Request, State},
+    http::{header, HeaderValue, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{any, get, post},
+    Extension, Router,
+};
+use rmcp::transport::streamable_http_server::{
+    session::never::NeverSessionManager, StreamableHttpServerConfig, StreamableHttpService,
+};
+
+use crate::storage::Storage;
+use oauth::Issuer;
+
+pub fn init_logging() {
+    use tracing_subscriber::{filter::filter_fn, layer::SubscriberExt, EnvFilter};
+    let level = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "info"
+    };
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(level));
+    let subscriber = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .finish()
+        .with(filter_fn(|metadata| !metadata.target().starts_with("rmcp")));
+    let _ = dioxus::logger::tracing::subscriber::set_global_default(subscriber);
+}
+
+pub fn router() -> Router {
+    match std::env::var("MCP_ORIGIN") {
+        Ok(origin) => routes(&origin),
+        Err(_) => Router::new(),
+    }
+}
+
+pub(crate) fn routes(origin: &str) -> Router {
+    let Some(issuer) = Issuer::new(origin) else {
+        eprintln!("MCP disabled. Set MCP_ORIGIN to an HTTPS origin or a loopback origin.");
+        return Router::new();
+    };
+    Router::new()
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
+            get(oauth::resource),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource",
+            get(oauth::resource),
+        )
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(oauth::metadata),
+        )
+        .route("/oauth/register", post(oauth::register))
+        .route(
+            "/oauth/authorize",
+            get(oauth::authorize).post(oauth::consent),
+        )
+        .route("/oauth/token", post(oauth::token))
+        .route(
+            "/oauth/connections",
+            get(oauth::connections).post(oauth::revoke),
+        )
+        .route("/mcp", any(mcp))
+        .layer(DefaultBodyLimit::max(16 * 1024))
+        .layer(middleware::from_fn(protect))
+        .with_state(Arc::new(issuer))
+}
+
+async fn protect(request: Request, next: Next) -> Response {
+    let mut res = next.run(request).await;
+    let headers = res.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("strict-origin"),
+    );
+    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'; base-uri 'none'; style-src 'unsafe-inline'"));
+    res
+}
+
+async fn mcp(
+    State(issuer): State<Arc<Issuer>>,
+    Extension(storage): Extension<Storage>,
+    mut request: Request,
+) -> Response {
+    if request.headers().contains_key(header::ORIGIN)
+        && issuer.same_origin(request.headers()).is_err()
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let grant = match Issuer::bearer(request.headers()) {
+        Some(hash) => match storage.mcp.authenticate(issuer.resource(), hash).await {
+            Ok(grant) => grant,
+            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        },
+        None => None,
+    };
+    let Some(grant) = grant else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, issuer.challenge())],
+        )
+            .into_response();
+    };
+    request.headers_mut().remove(header::AUTHORIZATION);
+    request.headers_mut().remove(header::COOKIE);
+    let config = StreamableHttpServerConfig::default()
+        .with_allowed_hosts([issuer.authority.clone()])
+        .with_legacy_session_mode(false)
+        .with_json_response(true)
+        .with_max_request_body_bytes(64 * 1024);
+    let service = StreamableHttpService::new(
+        move || Ok(tools::Tools::new(storage.clone(), grant.clone())),
+        Arc::new(NeverSessionManager::default()),
+        config,
+    );
+    service.handle(request).await.into_response()
+}

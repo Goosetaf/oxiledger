@@ -1,0 +1,1 @@
+CREATE INDEX idx_journal_entries_ledger_transaction ON journal_entries(ledger_id, transaction_id);

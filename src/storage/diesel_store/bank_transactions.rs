@@ -14,7 +14,8 @@ use crate::models::bank_sync::{
 };
 use crate::models::currency::Money;
 use crate::storage::bank_transactions::{
-    BankTransactionLinkInfo, BankTransactionRepository, NewBankTransaction,
+    BankSearch, BankTransactionLinkInfo, BankTransactionRepository, BankTransactionSummary,
+    NewBankTransaction,
 };
 use crate::storage::{StorageError, StorageResult};
 
@@ -312,6 +313,77 @@ impl BankTransactionRepository for BankTransactionStore {
                             status,
                             linked_transaction_id: linked_transaction_id.map(|id| id.0),
                             imported_at: imported_at.0,
+                        },
+                    )
+                    .collect())
+            })
+            .await
+    }
+
+    async fn search(&self, q: BankSearch) -> StorageResult<Vec<BankTransactionSummary>> {
+        self.db
+            .run(move |conn| {
+                let mut query = bank_transactions::table
+                    .inner_join(bank_accounts::table)
+                    .filter(bank_transactions::ledger_id.eq(Some(Id(q.ledger_id))))
+                    .filter(bank_transactions::user_id.eq(Id(q.user_id)))
+                    .filter(bank_accounts::user_id.eq(Id(q.user_id)))
+                    .select((
+                        bank_transactions::id,
+                        bank_accounts::id,
+                        bank_accounts::name,
+                        bank_transactions::date,
+                        bank_transactions::amount,
+                        bank_transactions::currency,
+                        bank_transactions::description,
+                        bank_transactions::status,
+                    ))
+                    .order((bank_transactions::date.desc(), bank_transactions::id.desc()))
+                    .limit(q.limit)
+                    .into_boxed();
+                if let Some(id) = q.bank_account_id {
+                    query = query.filter(bank_accounts::id.eq(Id(id)));
+                }
+                if let Some(from) = q.from {
+                    query = query.filter(bank_transactions::date.ge(from));
+                }
+                if let Some(to) = q.to {
+                    query = query.filter(bank_transactions::date.le(to));
+                }
+                if let Some(status) = q.status {
+                    query = query.filter(bank_transactions::status.eq(status.to_string()));
+                }
+                if let Some((date, id)) = q.after {
+                    query = query.filter(
+                        bank_transactions::date.lt(date).or(bank_transactions::date
+                            .eq(date)
+                            .and(bank_transactions::id.lt(Id(id)))),
+                    );
+                }
+                type Row = (
+                    Id,
+                    Id,
+                    Option<String>,
+                    NaiveDate,
+                    MinorUnits,
+                    String,
+                    String,
+                    String,
+                );
+                Ok(query
+                    .load::<Row>(conn)?
+                    .into_iter()
+                    .map(
+                        |(id, account, name, date, amount, currency, description, status)| {
+                            BankTransactionSummary {
+                                id: id.0,
+                                bank_account_id: account.0,
+                                bank_account_name: name,
+                                date,
+                                amount: Money::new(amount.0, currency),
+                                description,
+                                status,
+                            }
                         },
                     )
                     .collect())

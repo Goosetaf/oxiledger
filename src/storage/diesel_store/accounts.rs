@@ -1,19 +1,24 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use diesel::dsl::{not, sum};
+use chrono::NaiveDate;
+use diesel::dsl::{not, sql, sum};
 use diesel::prelude::*;
+use diesel::sql_types::{BigInt, Date, Nullable, Text};
 use uuid::Uuid;
 
 use super::coalesce;
 use super::connection::DbConnection;
 use super::ledgers::ledger_currency;
 use super::schema::{accounts, journal_entries, ledgers, transactions};
-use super::types::{Id, MinorSum, Timestamp};
+use super::types::{DbAccountType, DbMinorSum, DbUuid, Id, MinorSum, Timestamp};
 use crate::models::account::{Account, AccountType, NormalBalance};
 use crate::models::currency::Money;
 use crate::models::transaction::AccountBalance;
-use crate::storage::accounts::{AccountDraft, AccountRepository};
+use crate::storage::accounts::{
+    AccountDraft, AccountRepository, AccountWithBalance, Activity, ActivityBucket, GroupBy,
+    Interval,
+};
 use crate::storage::StorageResult;
 
 super::store!(AccountStore);
@@ -74,6 +79,93 @@ fn load_accounts(
     let mut accounts: Vec<Account> = query.load(conn)?.into_iter().map(Account::from).collect();
     accounts.sort_by_key(|account| type_rank(account.account_type));
     Ok(accounts)
+}
+
+fn period(conn: &DbConnection, interval: Interval) -> &'static str {
+    match (conn, interval) {
+        (DbConnection::Postgres(_), Interval::Total) => "DATE '0001-01-01'",
+        (_, Interval::Total) => "'0001-01-01'",
+        (_, Interval::Day) => "transactions.date",
+        (DbConnection::Postgres(_), Interval::Week) => "date_trunc('week', transactions.date::timestamp)::date",
+        (DbConnection::Postgres(_), Interval::Month) => "date_trunc('month', transactions.date::timestamp)::date",
+        (DbConnection::Postgres(_), Interval::Quarter) => "date_trunc('quarter', transactions.date::timestamp)::date",
+        (DbConnection::Postgres(_), Interval::Year) => "date_trunc('year', transactions.date::timestamp)::date",
+        (_, Interval::Week) => "date(transactions.date, '-6 days', 'weekday 1')",
+        (_, Interval::Month) => "date(transactions.date, 'start of month')",
+        (_, Interval::Quarter) => "date(transactions.date, 'start of month', '-' || ((cast(strftime('%m', transactions.date) as integer) - 1) % 3) || ' months')",
+        (_, Interval::Year) => "date(transactions.date, 'start of year')",
+    }
+}
+
+fn load_activity(conn: &mut DbConnection, q: Activity) -> QueryResult<Vec<ActivityBucket>> {
+    let (id, name, kind) = match q.group_by {
+        GroupBy::Account => ("accounts.id", "accounts.name", "accounts.account_type"),
+        GroupBy::AccountType => ("NULL", "NULL", "accounts.account_type"),
+        GroupBy::Total => ("NULL", "NULL", "NULL"),
+    };
+    let bucket = sql::<Nullable<Date>>("CASE WHEN transactions.date >= ")
+        .bind::<Date, _>(q.from)
+        .sql(" THEN ")
+        .sql(period(conn, q.interval))
+        .sql(" END");
+    let mut query = accounts::table
+        .left_join(
+            journal_entries::table
+                .inner_join(transactions::table)
+                .on(journal_entries::account_id
+                    .eq(accounts::id)
+                    .and(journal_entries::ledger_id.eq(accounts::ledger_id))
+                    .and(transactions::ledger_id.eq(accounts::ledger_id))
+                    .and(transactions::date.le(q.to))),
+        )
+        .filter(accounts::ledger_id.eq(Id(q.ledger_id)))
+        .group_by(sql::<BigInt>("1, 2, 3, 4"))
+        .select((
+            sql::<Nullable<DbUuid>>(id),
+            sql::<Nullable<Text>>(name),
+            sql::<Nullable<DbAccountType>>(kind),
+            bucket,
+            sql::<DbMinorSum>(
+                "SUM(CASE WHEN journal_entries.amount > 0 THEN journal_entries.amount ELSE 0 END)",
+            ),
+            sql::<DbMinorSum>(
+                "SUM(CASE WHEN journal_entries.amount < 0 THEN -journal_entries.amount ELSE 0 END)",
+            ),
+            sql::<BigInt>("COUNT(DISTINCT transactions.id)"),
+        ))
+        .order(sql::<BigInt>("1, 3, 4"))
+        .limit(2001)
+        .into_boxed();
+    if let Some(ids) = q.account_ids {
+        query = query.filter(accounts::id.eq_any(ids.into_iter().map(Id)));
+    }
+    if let Some(types) = q.account_types {
+        query = query.filter(accounts::account_type.eq_any(types));
+    }
+    type Row = (
+        Option<Id>,
+        Option<String>,
+        Option<AccountType>,
+        Option<NaiveDate>,
+        MinorSum,
+        MinorSum,
+        i64,
+    );
+    Ok(query
+        .load::<Row>(conn)?
+        .into_iter()
+        .map(
+            |(id, name, kind, period, debit, credit, count)| ActivityBucket {
+                account_id: id.map(|id| id.0),
+                account_name: name,
+                account_type: kind,
+                period,
+                debits: debit.0,
+                credits: credit.0,
+                count,
+            },
+        )
+        .collect())
 }
 
 #[async_trait]
@@ -245,6 +337,62 @@ impl AccountRepository for AccountStore {
                     })
                     .collect())
             })
+            .await
+    }
+
+    async fn list_with_balances(
+        &self,
+        ledger_id: Uuid,
+        limit: i64,
+    ) -> StorageResult<Vec<AccountWithBalance>> {
+        self.db
+            .run(move |conn| {
+                let rows = accounts::table
+                    .left_join(
+                        journal_entries::table.on(journal_entries::account_id
+                            .eq(accounts::id)
+                            .and(journal_entries::ledger_id.eq(accounts::ledger_id))),
+                    )
+                    .filter(accounts::ledger_id.eq(Id(ledger_id)))
+                    .group_by(accounts::id)
+                    .select((
+                        accounts::id,
+                        accounts::name,
+                        accounts::code,
+                        accounts::account_type,
+                        accounts::is_active,
+                        sum(journal_entries::amount.nullable()),
+                    ))
+                    .order((accounts::name, accounts::id))
+                    .limit(limit)
+                    .load::<(
+                        Id,
+                        String,
+                        Option<String>,
+                        AccountType,
+                        bool,
+                        Option<MinorSum>,
+                    )>(conn)?;
+                Ok(rows
+                    .into_iter()
+                    .map(
+                        |(id, name, code, account_type, active, amount)| AccountWithBalance {
+                            id: id.0,
+                            name,
+                            code,
+                            account_type,
+                            active,
+                            amount: amount.map_or(0, |n| n.0),
+                        },
+                    )
+                    .collect())
+            })
+            .await
+    }
+
+    async fn activity(&self, query: Activity) -> StorageResult<Vec<ActivityBucket>> {
+        self.db
+            .run(move |conn| Ok(load_activity(conn, query)?))
             .await
     }
 

@@ -286,3 +286,43 @@ diesel::allow_tables_to_appear_in_same_query!(
     bank_transactions,
     bank_auth_states,
 );
+
+diesel::table! {
+    use diesel::sql_types::*;
+    use crate::storage::diesel_store::types::*;
+
+    mcp_clients (id) {
+        id -> DbUuid,
+        resource -> Text,
+        registered_at -> DbTimestamp,
+        redirect_uris -> DbJson,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+    use crate::storage::diesel_store::types::*;
+
+    mcp_grants (id) {
+        id -> DbUuid,
+        user_id -> DbUuid,
+        client_id -> DbUuid,
+        resource -> Text,
+        redirect_uri -> Text,
+        ledger_ids -> DbJson,
+        access_hash -> Text,
+        access_expires_at -> DbTimestamp,
+        refresh_hash -> Text,
+        refresh_expires_at -> DbTimestamp,
+    }
+}
+
+diesel::table! {
+    use diesel::sql_types::*;
+    use crate::storage::diesel_store::types::*;
+
+    mcp_spent_tokens (refresh_hash) {
+        refresh_hash -> Text,
+        grant_id -> DbUuid,
+    }
+}

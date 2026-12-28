@@ -2,8 +2,9 @@ use std::collections::HashSet;
 
 use async_trait::async_trait;
 use chrono::NaiveDate;
-use diesel::dsl::exists;
+use diesel::dsl::{exists, sql};
 use diesel::prelude::*;
+use diesel::sql_types::{BigInt, Bool, Text};
 use uuid::Uuid;
 
 use super::connection::DbConnection;
@@ -12,7 +13,9 @@ use super::schema::{accounts, bank_transactions, journal_entries, ledgers, trans
 use super::types::{Id, MinorUnits, Timestamp};
 use crate::models::currency::Money;
 use crate::models::transaction::{EntryType, JournalEntry, JournalEntryInput, Transaction};
-use crate::storage::transactions::{TransactionDraft, TransactionRepository};
+use crate::storage::transactions::{
+    Order, Position, PostedSearch, Sort, TransactionDraft, TransactionRepository,
+};
 use crate::storage::{StorageError, StorageResult};
 
 super::store!(TransactionStore);
@@ -211,6 +214,127 @@ fn unlink_bank_transactions(
     Ok(())
 }
 
+fn search_transactions(
+    conn: &mut DbConnection,
+    q: PostedSearch,
+) -> StorageResult<(Vec<Transaction>, bool)> {
+    let ledger = Id(q.ledger_id);
+    let total = || {
+        sql::<BigInt>("(SELECT CAST(SUM(amount) AS BIGINT) FROM journal_entries WHERE transaction_id = transactions.id AND ledger_id = transactions.ledger_id AND amount > 0)")
+    };
+    let mut query = transactions::table
+        .filter(transactions::ledger_id.eq(ledger))
+        .select(transactions::id)
+        .into_boxed();
+    if let Some(ids) = q.transaction_ids {
+        query = query.filter(transactions::id.eq_any(ids.into_iter().map(Id)));
+    }
+    let matches = journal_entries::table
+        .inner_join(accounts::table)
+        .filter(journal_entries::ledger_id.eq(ledger))
+        .filter(accounts::ledger_id.eq(ledger))
+        .select(journal_entries::transaction_id);
+    query = match (q.account_ids, q.account_types) {
+        (Some(ids), Some(types)) => query.filter(
+            transactions::id.eq_any(
+                matches
+                    .filter(journal_entries::account_id.eq_any(ids.into_iter().map(Id)))
+                    .filter(accounts::account_type.eq_any(types)),
+            ),
+        ),
+        (Some(ids), None) => {
+            query.filter(transactions::id.eq_any(
+                matches.filter(journal_entries::account_id.eq_any(ids.into_iter().map(Id))),
+            ))
+        }
+        (None, Some(types)) => query
+            .filter(transactions::id.eq_any(matches.filter(accounts::account_type.eq_any(types)))),
+        _ => query,
+    };
+    if let Some(from) = q.from {
+        query = query.filter(transactions::date.ge(from));
+    }
+    if let Some(to) = q.to {
+        query = query.filter(transactions::date.le(to));
+    }
+    if let Some(min) = q.min {
+        query = query.filter(total().ge(min));
+    }
+    if let Some(max) = q.max {
+        query = query.filter(total().le(max));
+    }
+    if let Some(text) = q.text {
+        let pattern = format!(
+            "%{}%",
+            text.replace('!', "!!")
+                .replace('%', "!%")
+                .replace('_', "!_")
+        );
+        query = query.filter(
+            sql::<Bool>("(lower(transactions.description) LIKE lower(")
+                .bind::<Text, _>(pattern.clone())
+                .sql(") ESCAPE '!' OR lower(transactions.reference) LIKE lower(")
+                .bind::<Text, _>(pattern.clone())
+                .sql(
+                    ") ESCAPE '!' OR EXISTS (
+                    SELECT 1 FROM journal_entries
+                    JOIN accounts ON accounts.id = journal_entries.account_id
+                        AND accounts.ledger_id = journal_entries.ledger_id
+                    WHERE journal_entries.transaction_id = transactions.id
+                        AND journal_entries.ledger_id = transactions.ledger_id
+                        AND (lower(journal_entries.memo) LIKE lower(",
+                )
+                .bind::<Text, _>(pattern.clone())
+                .sql(") ESCAPE '!' OR lower(accounts.name) LIKE lower(")
+                .bind::<Text, _>(pattern)
+                .sql(") ESCAPE '!')))"),
+        );
+    }
+    match (q.order, q.after) {
+        (Order::Asc, Some(Position::Date(date, id))) => {
+            query = query.filter(
+                transactions::date
+                    .gt(date)
+                    .or(transactions::date.eq(date).and(transactions::id.gt(Id(id)))),
+            )
+        }
+        (Order::Desc, Some(Position::Date(date, id))) => {
+            query = query.filter(
+                transactions::date
+                    .lt(date)
+                    .or(transactions::date.eq(date).and(transactions::id.lt(Id(id)))),
+            )
+        }
+        (Order::Asc, Some(Position::Amount(n, id))) => {
+            query = query.filter(
+                total()
+                    .gt(n)
+                    .or(total().eq(n).and(transactions::id.gt(Id(id)))),
+            )
+        }
+        (Order::Desc, Some(Position::Amount(n, id))) => {
+            query = query.filter(
+                total()
+                    .lt(n)
+                    .or(total().eq(n).and(transactions::id.lt(Id(id)))),
+            )
+        }
+        (_, None) => {}
+    }
+    query = match (q.sort, q.order) {
+        (Sort::Date, Order::Asc) => query.order((transactions::date.asc(), transactions::id.asc())),
+        (Sort::Date, Order::Desc) => {
+            query.order((transactions::date.desc(), transactions::id.desc()))
+        }
+        (Sort::Amount, Order::Asc) => query.order((total().asc(), transactions::id.asc())),
+        (Sort::Amount, Order::Desc) => query.order((total().desc(), transactions::id.desc())),
+    };
+    let mut ids = query.limit(q.limit + 1).load::<Id>(conn)?;
+    let more = ids.len() > q.limit as usize;
+    ids.truncate(q.limit as usize);
+    Ok((load_page(conn, ledger, &ids)?, more))
+}
+
 #[async_trait]
 impl TransactionRepository for TransactionStore {
     async fn list(&self, ledger_id: Uuid) -> StorageResult<Vec<Transaction>> {
@@ -238,6 +362,12 @@ impl TransactionRepository for TransactionStore {
                 }
                 Ok(transactions)
             })
+            .await
+    }
+
+    async fn search(&self, query: PostedSearch) -> StorageResult<(Vec<Transaction>, bool)> {
+        self.db
+            .run(move |conn| search_transactions(conn, query))
             .await
     }
 
@@ -353,4 +483,36 @@ impl TransactionRepository for TransactionStore {
             })
             .await
     }
+}
+
+fn load_page(conn: &mut DbConnection, ledger: Id, ids: &[Id]) -> StorageResult<Vec<Transaction>> {
+    let rows = transactions::table
+        .inner_join(ledgers::table)
+        .inner_join(journal_entries::table.inner_join(accounts::table))
+        .filter(transactions::ledger_id.eq(ledger))
+        .filter(journal_entries::ledger_id.eq(ledger))
+        .filter(accounts::ledger_id.eq(ledger))
+        .filter(transactions::id.eq_any(ids))
+        .select((
+            TransactionRow::as_select(),
+            EntryRow::as_select(),
+            accounts::name,
+            accounts::code,
+            ledgers::base_currency,
+        ))
+        .order((
+            transactions::id,
+            journal_entries::created_at,
+            journal_entries::id,
+        ))
+        .limit(2001)
+        .load::<JoinedRow>(conn)?;
+    if rows.len() > 2000 {
+        return Err(StorageError::Conflict(
+            "Too many journal entries. Reduce the page size.".into(),
+        ));
+    }
+    let mut page = group_by_transaction(rows);
+    page.sort_by_key(|t| ids.iter().position(|id| id.0 == t.id));
+    Ok(page)
 }

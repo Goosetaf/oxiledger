@@ -2552,3 +2552,4 @@ async fn bank_assignments_enforce_rules_and_preserve_historical_isolation() {
     })
     .await;
 }
+mod mcp;
