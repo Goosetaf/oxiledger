@@ -1,21 +1,36 @@
 use super::{
     detail::{disconnect_bank_account, BankAccountDetail},
-    list::{delete_bank_account, list_bank_accounts, sync_bank_account, BankAccounts},
+    list::{
+        delete_bank_account, lazy_sync_bank_account, list_bank_accounts, sync_bank_account,
+        BankAccounts,
+    },
 };
 use crate::{
     components::ui::{ListDetail, Page, Tone},
-    models::bank_sync::BankAccountSummary,
+    models::bank_sync::{BankAccountSummary, LazySyncOutcome},
     Route,
 };
 use dioxus::{fullstack::Loader, prelude::*};
 use std::collections::HashMap;
 use uuid::Uuid;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SyncTrigger {
+    Manual,
+    Lazy,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
-    Sync,
+    Sync(SyncTrigger),
     Disconnect,
     Remove,
+}
+
+impl Action {
+    pub(super) fn is_sync(self) -> bool {
+        matches!(self, Self::Sync(_))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -30,6 +45,10 @@ impl BankAccountsContext {
     pub(super) fn action(&self, id: Uuid) -> Option<Action> {
         self.running.read().get(&id).copied()
     }
+
+    pub(super) fn is_syncing(&self, id: Uuid) -> bool {
+        self.action(id).is_some_and(Action::is_sync)
+    }
 }
 
 #[component]
@@ -42,33 +61,62 @@ pub fn BankAccountsLayout() -> Element {
         if running.peek().contains_key(&id) {
             return;
         }
-        notices.write().remove(&id);
+        if action != Action::Sync(SyncTrigger::Lazy) {
+            notices.write().remove(&id);
+        }
         running.write().insert(id, action);
         spawn(async move {
-            let result = match action {
-                Action::Sync => sync_bank_account(id, Some(true)).await.map(|result| {
-                    let tone = if result.rejected_count > 0 {
-                        Tone::Warning
-                    } else {
-                        Tone::Success
-                    };
-                    Some((tone, result.summary_message()))
-                }),
-                Action::Disconnect => disconnect_bank_account(id).await.map(|_| {
-                    let message = "Bank connection disconnected. The account is now manual.";
-                    Some((Tone::Success, message.to_string()))
-                }),
-                Action::Remove => delete_bank_account(id).await.map(|_| {
-                    if router().current::<Route>() == (Route::BankAccountDetail { id }) {
-                        nav.replace(Route::BankAccounts {});
+            let (refresh, notice) = match action {
+                Action::Sync(SyncTrigger::Manual) => match sync_bank_account(id, Some(true)).await {
+                    Ok(result) => {
+                        let tone = if result.rejected_count > 0 {
+                            Tone::Warning
+                        } else {
+                            Tone::Success
+                        };
+                        (true, Some((tone, result.summary_message())))
                     }
-                    None
-                }),
+                    Err(err) => (false, Some((Tone::Error, err.to_string()))),
+                },
+                Action::Sync(SyncTrigger::Lazy) => match lazy_sync_bank_account(id).await {
+                    Ok(LazySyncOutcome::Synced(result)) => {
+                        let notice = (result.rejected_count > 0)
+                            .then(|| (Tone::Warning, result.summary_message()));
+                        (true, notice)
+                    }
+                    Ok(LazySyncOutcome::RefreshedElsewhere) => (true, None),
+                    Ok(LazySyncOutcome::Skipped) => (false, None),
+                    Err(err) => (
+                        false,
+                        Some((
+                            Tone::Warning,
+                            format!("Could not reload latest data from bank: {err}"),
+                        )),
+                    ),
+                },
+                Action::Disconnect => match disconnect_bank_account(id).await {
+                    Ok(_) => (
+                        true,
+                        Some((
+                            Tone::Success,
+                            "Bank connection disconnected. The account is now manual.".to_string(),
+                        )),
+                    ),
+                    Err(err) => (false, Some((Tone::Error, err.to_string()))),
+                },
+                Action::Remove => match delete_bank_account(id).await {
+                    Ok(_) => {
+                        if router().current::<Route>() == (Route::BankAccountDetail { id }) {
+                            nav.replace(Route::BankAccounts {});
+                        }
+                        (true, None)
+                    }
+                    Err(err) => (false, Some((Tone::Error, err.to_string()))),
+                },
             };
-            if result.is_ok() {
+            if refresh {
                 accounts.restart();
             }
-            let notice = result.unwrap_or_else(|err| Some((Tone::Error, err.to_string())));
             if let Some(notice) = notice {
                 notices.write().insert(id, notice);
             }

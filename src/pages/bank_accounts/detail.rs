@@ -1,4 +1,4 @@
-use super::layout::{Action, BankAccountsContext};
+use super::layout::{Action, BankAccountsContext, SyncTrigger};
 use crate::components::{
     currency::figure::AmountFigure,
     ui::{
@@ -7,7 +7,8 @@ use crate::components::{
     },
 };
 use crate::models::bank_sync::{
-    BankAccountBalanceComparison, BankAccountSummary, BankTransaction, BankTransactionOverview,
+    BankAccountBalanceComparison, BankAccountBalanceView, BankAccountSummary, BankTransaction,
+    BankTransactionOverview,
 };
 use crate::models::currency::Money;
 use crate::Route;
@@ -36,14 +37,12 @@ pub async fn get_bank_account_detail(id: Uuid) -> Result<BankAccountSummary, Ser
 #[get("/api/bank-accounts/:id/balance")]
 pub async fn get_bank_account_balance(
     id: Uuid,
-) -> Result<BankAccountBalanceComparison, ServerFnError> {
+) -> Result<BankAccountBalanceView, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        let (storage, user_id) = crate::server::auth::auth_context().await?;
+        use crate::models::bank_sync::LazySyncState;
 
-        crate::server::bank_sync_cache::maybe_lazy_sync_for_user(&storage, user_id, id)
-            .await
-            .map_err(ServerFnError::new)?;
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         let account = storage
             .bank_accounts
@@ -63,24 +62,36 @@ pub async fn get_bank_account_balance(
         let internal_balance = Money::new(internal_amount, account.currency.clone());
 
         if account.is_manual {
-            return Ok(BankAccountBalanceComparison {
-                bank_account_id: id,
-                internal_balance,
-                bank_balance: None,
-                difference: None,
+            return Ok(BankAccountBalanceView {
+                comparison: BankAccountBalanceComparison {
+                    bank_account_id: id,
+                    internal_balance,
+                    bank_balance: None,
+                    difference: None,
+                },
+                last_synced_at: account.last_synced_at,
+                lazy_sync: LazySyncState::Idle,
             });
         }
+
+        let lazy_sync = crate::server::bank_sync_cache::lazy_sync_state(&storage, user_id, id)
+            .await
+            .map_err(ServerFnError::new)?;
 
         let difference = match (&account.balance, &account.assignment) {
             (Some(bank), Some(_)) => bank.checked_sub(&internal_balance),
             _ => None,
         };
 
-        return Ok(BankAccountBalanceComparison {
-            bank_account_id: id,
-            internal_balance,
-            bank_balance: account.balance,
-            difference,
+        return Ok(BankAccountBalanceView {
+            comparison: BankAccountBalanceComparison {
+                bank_account_id: id,
+                internal_balance,
+                bank_balance: account.balance,
+                difference,
+            },
+            last_synced_at: account.last_synced_at,
+            lazy_sync,
         });
     }
 
@@ -93,10 +104,6 @@ pub async fn list_bank_transactions(id: Uuid) -> Result<Vec<BankTransaction>, Se
     #[cfg(feature = "server")]
     {
         let (storage, user_id) = crate::server::auth::auth_context().await?;
-
-        crate::server::bank_sync_cache::maybe_lazy_sync_for_user(&storage, user_id, id)
-            .await
-            .map_err(ServerFnError::new)?;
 
         return Ok(storage.bank_transactions.list_pending(user_id, id).await?);
     }
@@ -112,10 +119,6 @@ pub async fn list_all_bank_transactions(
     #[cfg(feature = "server")]
     {
         let (storage, user_id) = crate::server::auth::auth_context().await?;
-
-        crate::server::bank_sync_cache::maybe_lazy_sync_for_user(&storage, user_id, id)
-            .await
-            .map_err(ServerFnError::new)?;
 
         return Ok(storage.bank_transactions.list_overview(user_id, id).await?);
     }
@@ -278,10 +281,15 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
     } = context;
     let balance_resource = use_resource(move || {
         accounts.read();
-        async move {
-            let comparison = get_bank_account_balance(id).await?;
-            let latest = get_bank_account_detail(id).await.ok();
-            Ok::<_, ServerFnError>((comparison, latest))
+        get_bank_account_balance(id)
+    });
+    use_effect(move || {
+        let should_sync = matches!(
+            &*balance_resource.read(),
+            Some(Ok(view)) if view.lazy_sync.should_refresh()
+        );
+        if should_sync {
+            run((id, Action::Sync(SyncTrigger::Lazy)));
         }
     });
     let mut confirm_disconnect = use_signal(|| false);
@@ -300,9 +308,9 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
     let bank = account.aspsp_name.as_deref().unwrap_or("Unknown bank");
     let action = context.action(id);
     let busy = action.is_some();
-    let syncing = action == Some(Action::Sync);
+    let syncing = action.is_some_and(Action::is_sync);
     let last_synced_at = match &*balance_resource.read() {
-        Some(Ok((_, Some(latest)))) => latest.last_synced_at,
+        Some(Ok(view)) => view.last_synced_at,
         _ => account.last_synced_at,
     };
     let label = match account.aspsp_country.as_deref() {
@@ -323,7 +331,7 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                     IconButton {
                         label: if syncing { "Syncing..." } else { "Sync now" },
                         disabled: busy,
-                        onclick: move |_| run((id, Action::Sync)),
+                        onclick: move |_| run((id, Action::Sync(SyncTrigger::Manual))),
                         Icon {
                             kind: icon::Kind::Sync,
                             class: if syncing { "size-5.5 animate-spin" } else { "size-5.5" },
@@ -334,6 +342,15 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                     Icon { kind: icon::Kind::Edit }
                 }
             },
+
+            if syncing {
+                Notice { tone: Tone::Info, class: "items-center",
+                    Icon { kind: icon::Kind::Sync, class: "size-4.5 animate-spin" }
+                    span { role: "status", aria_live: "polite",
+                        "Reloading latest data from {bank}..."
+                    }
+                }
+            }
 
             if !assigned {
                 Notice {
@@ -365,11 +382,11 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                     Some(Err(err)) => rsx! {
                         Notice { tone: Tone::Warning, "Could not load bank balance: {err}" }
                     },
-                    Some(Ok((comparison, _))) => rsx! {
+                    Some(Ok(view)) => rsx! {
                         Balance {
                             bank: (!account.is_manual).then(|| bank.to_string()),
                             assigned,
-                            comparison: comparison.clone(),
+                            comparison: view.comparison.clone(),
                         }
                     },
                 }
@@ -651,31 +668,40 @@ fn BankTransactions(account: BankAccountSummary) -> Element {
                 }
             }
 
-            if transactions.read().is_none() {
-                Notice { class: "mt-4", "Loading transactions..." }
-            } else if matching(filter()).next().is_none() {
-                div { class: "mt-5",
-                    p { class: "font-medium", "No {filter().status()} transactions" }
-                    p { class: "mt-1 text-sm text-t2", {filter().empty_message()} }
-                }
-            } else {
-                ul {
-                    class: "mt-3 @max-lg:divide-y @max-lg:divide-line",
-                    role: "list",
-                    for txn in matching(filter()) {
-                        TransactionRow {
-                            key: "{txn.id}",
-                            txn: txn.clone(),
-                            filter: filter(),
-                            multi_ledger,
-                            assigned_ledger_id,
-                            confirming,
-                            working: working.read().contains(&txn.id),
-                            ondismiss: handle_dismiss,
-                            onrestore: handle_restore,
+            match &*transactions.read() {
+                None => rsx! {
+                    Notice { class: "mt-4", "Loading transactions..." }
+                },
+                Some(Err(err)) => rsx! {
+                    Notice { tone: Tone::Warning, class: "mt-4",
+                        "Could not load transactions: {err}"
+                    }
+                },
+                Some(Ok(_)) if matching(filter()).next().is_none() => rsx! {
+                    div { class: "mt-5",
+                        p { class: "font-medium", "No {filter().status()} transactions" }
+                        p { class: "mt-1 text-sm text-t2", {filter().empty_message()} }
+                    }
+                },
+                Some(Ok(_)) => rsx! {
+                    ul {
+                        class: "mt-3 @max-lg:divide-y @max-lg:divide-line",
+                        role: "list",
+                        for txn in matching(filter()) {
+                            TransactionRow {
+                                key: "{txn.id}",
+                                txn: txn.clone(),
+                                filter: filter(),
+                                multi_ledger,
+                                assigned_ledger_id,
+                                confirming,
+                                working: working.read().contains(&txn.id),
+                                ondismiss: handle_dismiss,
+                                onrestore: handle_restore,
+                            }
                         }
                     }
-                }
+                },
             }
         }
     }
