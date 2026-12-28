@@ -334,7 +334,7 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                         onclick: move |_| run((id, Action::Sync(SyncTrigger::Manual))),
                         Icon {
                             kind: icon::Kind::Sync,
-                            class: if syncing { "size-5.5 animate-spin" } else { "size-5.5" },
+                            class: if syncing { "size-5.5 animate-[spin_1s_linear_infinite_reverse]" } else { "size-5.5" },
                         }
                     }
                 }
@@ -342,15 +342,6 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                     Icon { kind: icon::Kind::Edit }
                 }
             },
-
-            if syncing {
-                Notice { tone: Tone::Info, class: "items-center",
-                    Icon { kind: icon::Kind::Sync, class: "size-4.5 animate-spin" }
-                    span { role: "status", aria_live: "polite",
-                        "Reloading latest data from {bank}..."
-                    }
-                }
-            }
 
             if !assigned {
                 Notice {
@@ -587,6 +578,14 @@ fn BankTransactions(account: BankAccountSummary) -> Element {
         accounts.read();
         list_all_bank_transactions(id)
     });
+    let mut cached_transactions = use_signal(|| None::<Vec<BankTransactionOverview>>);
+    use_effect(move || {
+        if let Some(Ok(list)) = transactions.read().as_ref() {
+            if cached_transactions.peek().as_deref() != Some(list.as_slice()) {
+                cached_transactions.set(Some(list.clone()));
+            }
+        }
+    });
     let mut filter = use_signal(|| TransactionFilter::Pending);
     let mut adding = use_signal(|| false);
     let mut confirming = use_signal(|| None::<Uuid>);
@@ -621,9 +620,19 @@ fn BankTransactions(account: BankAccountSummary) -> Element {
         working.write().remove(&txn_id);
     };
 
-    let all: Vec<BankTransactionOverview> = transactions().and_then(Result::ok).unwrap_or_default();
-    let matching =
-        |wanted: TransactionFilter| all.iter().filter(move |txn| txn.status == wanted.status());
+    let current = transactions.read();
+    let cached = cached_transactions.read();
+    let (load_error, items) = match &*current {
+        Some(Ok(list)) => (None, Some(list.as_slice())),
+        Some(Err(err)) => (Some(err), cached.as_deref()),
+        None => (None, cached.as_deref()),
+    };
+    let matching = |wanted: TransactionFilter| {
+        items
+            .into_iter()
+            .flat_map(|list| list.iter())
+            .filter(move |txn| txn.status == wanted.status())
+    };
 
     rsx! {
         DetailSection { title: "Transactions",
@@ -637,8 +646,10 @@ fn BankTransactions(account: BankAccountSummary) -> Element {
                             aria_pressed: filter() == option,
                             onclick: move |_| filter.set(option),
                             {option.label()}
-                            span { class: "font-figures tabular-nums opacity-75",
-                                {matching(option).count().to_string()}
+                            if items.is_some() {
+                                span { class: "font-figures tabular-nums opacity-75",
+                                    {matching(option).count().to_string()}
+                                }
                             }
                         }
                     }
@@ -668,22 +679,24 @@ fn BankTransactions(account: BankAccountSummary) -> Element {
                 }
             }
 
-            match &*transactions.read() {
+            if let Some(err) = load_error {
+                Notice { tone: Tone::Warning, class: "mt-4",
+                    "Could not load transactions: {err}"
+                }
+            }
+
+            match items {
+                None if load_error.is_some() => rsx! {},
                 None => rsx! {
                     Notice { class: "mt-4", "Loading transactions..." }
                 },
-                Some(Err(err)) => rsx! {
-                    Notice { tone: Tone::Warning, class: "mt-4",
-                        "Could not load transactions: {err}"
-                    }
-                },
-                Some(Ok(_)) if matching(filter()).next().is_none() => rsx! {
+                Some(_) if matching(filter()).next().is_none() => rsx! {
                     div { class: "mt-5",
                         p { class: "font-medium", "No {filter().status()} transactions" }
                         p { class: "mt-1 text-sm text-t2", {filter().empty_message()} }
                     }
                 },
-                Some(Ok(_)) => rsx! {
+                Some(_) => rsx! {
                     ul {
                         class: "mt-3 @max-lg:divide-y @max-lg:divide-line",
                         role: "list",
