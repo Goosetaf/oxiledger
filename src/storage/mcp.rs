@@ -32,8 +32,13 @@ pub trait McpRepository: Send + Sync {
     ) -> StorageResult<()>;
     async fn callbacks(&self, client: Uuid, resource: String)
         -> StorageResult<Option<Vec<String>>>;
-    async fn issue(&self, resource: String, grant: Grant, tokens: TokenHashes)
-        -> StorageResult<()>;
+    async fn issue(
+        &self,
+        resource: String,
+        grant: Grant,
+        callbacks: Vec<String>,
+        tokens: TokenHashes,
+    ) -> StorageResult<()>;
     async fn rotate(
         &self,
         client: Uuid,

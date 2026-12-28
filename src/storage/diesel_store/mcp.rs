@@ -4,6 +4,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{
+    connection::{on_backend, DbConnection},
     schema::{mcp_clients, mcp_grants, mcp_spent_tokens},
     types::{Id, Json, Timestamp},
 };
@@ -30,6 +31,27 @@ fn grant(
     })
 }
 
+fn save_client(
+    conn: &mut DbConnection,
+    client: Uuid,
+    resource: &str,
+    callbacks: Vec<String>,
+) -> StorageResult<()> {
+    let now = Timestamp::now();
+    on_backend!(conn, |c| diesel::insert_into(mcp_clients::table)
+        .values((
+            mcp_clients::id.eq(Id(client)),
+            mcp_clients::resource.eq(resource),
+            mcp_clients::registered_at.eq(now),
+            mcp_clients::redirect_uris.eq(Json(json!(callbacks))),
+        ))
+        .on_conflict(mcp_clients::id)
+        .do_update()
+        .set(mcp_clients::registered_at.eq(now))
+        .execute(c))?;
+    Ok(())
+}
+
 #[async_trait]
 impl McpRepository for McpStore {
     async fn register(
@@ -47,14 +69,7 @@ impl McpRepository for McpStore {
                     ORDER BY registered_at DESC, id DESC LIMIT 100 OFFSET 4095
                 )"
             ).execute(conn)?;
-            diesel::insert_into(mcp_clients::table)
-                .values((
-                    mcp_clients::id.eq(Id(client)),
-                    mcp_clients::resource.eq(resource),
-                    mcp_clients::registered_at.eq(Timestamp::now()),
-                    mcp_clients::redirect_uris.eq(Json(json!(callbacks))),
-                ))
-                .execute(conn)?;
+            save_client(conn, client, &resource, callbacks)?;
             Ok(())
         }).await
     }
@@ -82,10 +97,12 @@ impl McpRepository for McpStore {
         &self,
         resource: String,
         grant: Grant,
+        callbacks: Vec<String>,
         tokens: TokenHashes,
     ) -> StorageResult<()> {
         self.db
-            .run(move |conn| {
+            .transaction(move |conn| {
+                save_client(conn, grant.client, &resource, callbacks)?;
                 diesel::insert_into(mcp_grants::table)
                     .values((
                         mcp_grants::id.eq(Id(grant.id)),

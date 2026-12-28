@@ -103,7 +103,11 @@ impl Server {
             .unwrap();
         assert_eq!(page.headers()["referrer-policy"], "strict-origin");
         let page = page.text().await.unwrap();
-        let nonce = field(&page, "request");
+        self.approve(&page, ledger).await
+    }
+
+    async fn approve(&self, page: &str, ledger: Uuid) -> String {
+        let nonce = field(page, "request");
         let consent = |origin: &str| {
             self.http
                 .post(self.url("/oauth/authorize"))
@@ -368,16 +372,46 @@ async fn oauth_consent_denials_discovery_and_revocation() {
         .text()
         .await
         .unwrap();
-    let response = s
-        .http
-        .post(s.url("/oauth/connections"))
-        .header("Cookie", &s.cookie)
-        .header("Origin", &s.origin)
-        .form(&[("revoke", field(&page, "revoke"))])
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), 303);
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+    };
+    let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"list_ledgers","arguments":{}}})
+    .to_string();
+    let host = s.origin.strip_prefix("http://").unwrap();
+    let headers = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\n\
+         Accept: application/json, text/event-stream\r\nMCP-Protocol-Version: 2025-11-25\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nExpect: 100-continue\r\n\
+         Connection: close\r\n\r\n",
+        body.len()
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut socket = TcpStream::connect(host).await.unwrap();
+        socket.write_all(headers.as_bytes()).await.unwrap();
+        let mut interim = [0; 25];
+        socket.read_exact(&mut interim).await.unwrap();
+        assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+        let response = s
+            .http
+            .post(s.url("/oauth/connections"))
+            .header("Cookie", &s.cookie)
+            .header("Origin", &s.origin)
+            .form(&[("revoke", field(&page, "revoke"))])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 303);
+        socket.write_all(body.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        socket.read_to_string(&mut response).await.unwrap();
+        assert!(!response.contains(&ledger.to_string()));
+        assert!(response.starts_with("HTTP/1.1 401 "));
+    })
+    .await
+    .unwrap();
+
     assert_eq!(
         s.refresh(&client, tokens["refresh_token"].as_str().unwrap())
             .send()
@@ -929,6 +963,7 @@ async fn oauth_refresh_respects_expiry_and_only_one_exchange_can_win() {
                         ledgers: [ledger].into(),
                         redirect: CALLBACK.into(),
                     },
+                    vec![CALLBACK.into()],
                     TokenHashes {
                         access: digest(access),
                         access_expires_at: Utc::now() - Duration::days(2),
@@ -1114,6 +1149,53 @@ async fn discovery_explains_account_selection_and_search_pagination() {
         assert!(
             tool["outputSchema"]["properties"]["next_cursor"]["description"].is_string(),
             "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn registration_pressure_preserves_pending_consent_and_codes() {
+    use diesel::{connection::SimpleConnection, Connection, SqliteConnection};
+    let path = std::env::temp_dir().join(format!("oxiledger-{}.db", Uuid::new_v4()));
+    let _cleanup = test_support::Cleanup::SqliteFile(path.clone());
+    let db = Storage::connect(path.to_str().unwrap()).await.unwrap();
+    let (owner, ledger) = user_ledger(&db, "pending").await;
+    let s = Server::start(&db, owner).await;
+    let registration = s.register(CALLBACK).await.json::<Value>().await.unwrap();
+    let client = registration["client_id"].as_str().unwrap();
+    let page = s
+        .authorize(client)
+        .header("Cookie", &s.cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let second = s.register(CALLBACK).await.json::<Value>().await.unwrap();
+    let approved = second["client_id"].as_str().unwrap();
+    let code = s.code(approved, ledger).await;
+    SqliteConnection::establish(path.to_str().unwrap())
+        .unwrap()
+        .batch_execute(
+            "WITH RECURSIVE clients(n) AS (
+                VALUES(1) UNION ALL SELECT n+1 FROM clients WHERE n < 4094
+            )
+            INSERT INTO mcp_clients (id, resource, registered_at, redirect_uris)
+            SELECT printf('00000000-0000-0000-0000-%012d', n), 'https://ledger.example.org/mcp',
+                   '2099-01-01T00:00:00.000000Z', '[]' FROM clients",
+        )
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(s.register(CALLBACK).await.status(), 201);
+    }
+    let pending = s.approve(&page, ledger).await;
+    for (id, code) in [(client, pending), (approved, code)] {
+        assert_eq!(
+            s.exchange(id, &code, VERIFIER, &s.url("/mcp"))
+                .await
+                .status(),
+            200
         );
     }
 }

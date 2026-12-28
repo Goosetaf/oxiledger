@@ -41,7 +41,7 @@ fn eur(value: &str) -> Money {
     Money::parse(value, "EUR").unwrap()
 }
 
-fn day(day: u32) -> NaiveDate {
+pub(super) fn day(day: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(2026, 3, day).unwrap()
 }
 
@@ -70,7 +70,7 @@ async fn personal_ledger(storage: &Storage, user_id: Uuid) -> Uuid {
         .id
 }
 
-async fn user_ledger(storage: &Storage, name: &str) -> (Uuid, Uuid) {
+pub(super) async fn user_ledger(storage: &Storage, name: &str) -> (Uuid, Uuid) {
     let id = user(storage, name).await;
     (id, personal_ledger(storage, id).await)
 }
@@ -116,7 +116,7 @@ fn account_draft(name: &str, code: Option<&str>, account_type: AccountType) -> A
     }
 }
 
-async fn account(storage: &Storage, ledger_id: Uuid, name: &str, kind: AccountType) -> Uuid {
+pub(super) async fn account(storage: &Storage, ledger_id: Uuid, name: &str, kind: AccountType) -> Uuid {
     storage
         .accounts
         .create(ledger_id, account_draft(name, None, kind))
@@ -125,7 +125,7 @@ async fn account(storage: &Storage, ledger_id: Uuid, name: &str, kind: AccountTy
         .id
 }
 
-fn entry(account_id: Uuid, entry_type: EntryType, amount: &str) -> JournalEntryInput {
+pub(super) fn entry(account_id: Uuid, entry_type: EntryType, amount: &str) -> JournalEntryInput {
     JournalEntryInput {
         account_id,
         entry_type,
@@ -148,7 +148,7 @@ fn linked_entry(
     }
 }
 
-fn draft(date: NaiveDate, description: &str, entries: Vec<JournalEntryInput>) -> TransactionDraft {
+pub(super) fn draft(date: NaiveDate, description: &str, entries: Vec<JournalEntryInput>) -> TransactionDraft {
     TransactionDraft {
         date,
         description: description.to_string(),

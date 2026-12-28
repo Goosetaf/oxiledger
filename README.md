@@ -53,6 +53,8 @@ Set `MCP_ORIGIN` to the public HTTPS origin, or a loopback origin for local deve
 
 Clients can read balances, account activity, posted transactions and your stored bank imports. Approved connections survive restarts. Access tokens last one hour. Clients that support refresh can renew automatically until you revoke access or 90 days pass without a refresh. Each renewal replaces both tokens. Use one server process for the browser sign-in flow.
 
+Restoring a backup can reactivate revoked connections. Before re-enabling MCP on a restored database, run `DELETE FROM mcp_grants` with foreign keys enabled. All clients will need to reconnect.
+
 Behind a proxy, forward `/.well-known/*`, `/oauth/*` and `/mcp`, preserve Host and Authorization, rate-limit registration and keep headers, query strings and bodies out of logs.
 
 ### Bank sync

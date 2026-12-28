@@ -5,6 +5,7 @@ mod tools;
 use std::sync::Arc;
 
 use axum::{
+    body::{to_bytes, Body},
     extract::{DefaultBodyLimit, Request, State},
     http::{header, HeaderValue, StatusCode},
     middleware::{self, Next},
@@ -90,34 +91,41 @@ async fn protect(request: Request, next: Next) -> Response {
 async fn mcp(
     State(issuer): State<Arc<Issuer>>,
     Extension(storage): Extension<Storage>,
-    mut request: Request,
+    request: Request,
 ) -> Response {
     if request.headers().contains_key(header::ORIGIN)
         && issuer.same_origin(request.headers()).is_err()
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let grant = match Issuer::bearer(request.headers()) {
-        Some(hash) => match storage.mcp.authenticate(issuer.resource(), hash).await {
-            Ok(grant) => grant,
-            Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-        },
-        None => None,
-    };
-    let Some(grant) = grant else {
-        return (
+    const BODY_LIMIT: usize = 64 * 1024;
+    let unauthorized = || {
+        (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, issuer.challenge())],
         )
-            .into_response();
+            .into_response()
     };
-    request.headers_mut().remove(header::AUTHORIZATION);
-    request.headers_mut().remove(header::COOKIE);
+    let Some(hash) = Issuer::bearer(request.headers()) else {
+        return unauthorized();
+    };
+    let (mut parts, body) = request.into_parts();
+    let Ok(bytes) = to_bytes(body, BODY_LIMIT).await else {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    };
+    let grant = match storage.mcp.authenticate(issuer.resource(), hash).await {
+        Ok(Some(grant)) => grant,
+        Ok(None) => return unauthorized(),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    parts.headers.remove(header::AUTHORIZATION);
+    parts.headers.remove(header::COOKIE);
+    let request = Request::from_parts(parts, Body::from(bytes));
     let config = StreamableHttpServerConfig::default()
         .with_allowed_hosts([issuer.authority.clone()])
         .with_legacy_session_mode(false)
         .with_json_response(true)
-        .with_max_request_body_bytes(64 * 1024);
+        .with_max_request_body_bytes(BODY_LIMIT);
     let service = StreamableHttpService::new(
         move || Ok(tools::Tools::new(storage.clone(), grant.clone())),
         Arc::new(NeverSessionManager::default()),

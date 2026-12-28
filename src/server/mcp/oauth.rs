@@ -52,6 +52,7 @@ fn server_error(_: StorageError) -> Error {
 
 #[derive(Clone)]
 struct Code {
+    callbacks: Vec<String>,
     grant: Grant,
     challenge: String,
 }
@@ -234,6 +235,7 @@ pub(super) struct Authorization {
 
 #[derive(Clone)]
 struct Approval {
+    callbacks: Vec<String>,
     client_id: Uuid,
     redirect_uri: String,
     state: Option<String>,
@@ -309,6 +311,7 @@ pub(super) async fn authorize(
         None
     };
     let approval = Approval {
+        callbacks,
         client_id: q.client_id,
         redirect_uri: callback,
         state: q.state,
@@ -425,6 +428,7 @@ pub(super) async fn consent(
                 client: q.client_id,
                 redirect: q.redirect_uri,
             },
+            callbacks: q.callbacks,
             challenge: q.code_challenge,
         },
     );
@@ -494,7 +498,7 @@ pub(super) async fn token(
                 return Err(invalid("invalid_grant"));
             }
             db.mcp
-                .issue(q.resource, code.grant, tokens)
+                .issue(q.resource, code.grant, code.callbacks, tokens)
                 .await
                 .map_err(server_error)?;
         }
@@ -607,6 +611,7 @@ async fn expired_code_is_rejected_without_cache_maintenance() {
                 id: Uuid::new_v4(),
                 redirect: "https://client.example.org".into(),
             },
+            callbacks: vec!["https://client.example.org".into()],
             challenge: digest(&verifier),
         },
     );

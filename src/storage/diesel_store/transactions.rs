@@ -218,6 +218,19 @@ fn search_transactions(
     conn: &mut DbConnection,
     q: PostedSearch,
 ) -> StorageResult<(Vec<Transaction>, bool)> {
+    conn.transaction(|conn| {
+        if let DbConnection::Postgres(pg) = conn {
+            diesel::sql_query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                .execute(pg)?;
+        }
+        select_page(conn, q)
+    })
+}
+
+fn select_page(
+    conn: &mut DbConnection,
+    q: PostedSearch,
+) -> StorageResult<(Vec<Transaction>, bool)> {
     let ledger = Id(q.ledger_id);
     let total = || {
         sql::<BigInt>("(SELECT CAST(SUM(amount) AS BIGINT) FROM journal_entries WHERE transaction_id = transactions.id AND ledger_id = transactions.ledger_id AND amount > 0)")
@@ -515,4 +528,75 @@ fn load_page(conn: &mut DbConnection, ledger: Id, ids: &[Id]) -> StorageResult<V
     let mut page = group_by_transaction(rows);
     page.sort_by_key(|t| ids.iter().position(|id| id.0 == t.id));
     Ok(page)
+}
+
+#[tokio::test]
+async fn posted_page_uses_one_snapshot_during_edits() {
+    use super::test_support::{postgres_schema, Cleanup};
+    use crate::models::account::AccountType;
+    use crate::storage::{
+        tests::{account, day, draft, entry, user_ledger},
+        Storage,
+    };
+    use diesel::connection::InstrumentationEvent;
+
+    let path = std::env::temp_dir().join(format!("oxiledger-{}.db", Uuid::new_v4()));
+    let sqlite = (path.display().to_string(), Cleanup::SqliteFile(path));
+    for (url, _cleanup) in std::iter::once(sqlite).chain(postgres_schema()) {
+        let db = Storage::connect(&url).await.unwrap();
+        let (owner, ledger_id) = user_ledger(&db, "editor").await;
+        let cash = account(&db, ledger_id, "Cash", AccountType::Asset).await;
+        let food = account(&db, ledger_id, "Food", AccountType::Expense).await;
+        for d in [2, 3] {
+            let entries = vec![
+                entry(cash, EntryType::Credit, "1"),
+                entry(food, EntryType::Debit, "1"),
+            ];
+            db.transactions
+                .create(ledger_id, owner, draft(day(d), "Lunch", entries))
+                .await
+                .unwrap();
+        }
+        let connect = || {
+            if url.starts_with("postgres") {
+                DbConnection::Postgres(diesel::PgConnection::establish(&url).unwrap())
+            } else {
+                DbConnection::Sqlite(diesel::SqliteConnection::establish(&url).unwrap())
+            }
+        };
+        let mut reader = connect();
+        let mut editor = connect();
+        reader.set_instrumentation(move |event: InstrumentationEvent<'_>| {
+            if let InstrumentationEvent::StartQuery { query, .. } = event {
+                if query.to_string().contains("JOIN") {
+                    diesel::update(transactions::table.filter(transactions::date.eq(day(3))))
+                        .set(transactions::date.eq(day(1)))
+                        .execute(&mut editor)
+                        .unwrap();
+                }
+            }
+        });
+        let query = PostedSearch {
+            ledger_id,
+            transaction_ids: None,
+            account_ids: None,
+            account_types: None,
+            from: None,
+            to: None,
+            text: None,
+            min: None,
+            max: None,
+            sort: Sort::Date,
+            order: Order::Desc,
+            after: None,
+            limit: 1,
+        };
+        let (page, more) = search_transactions(&mut reader, query).unwrap();
+        assert!(more);
+        assert_eq!(
+            db.transactions.list(ledger_id).await.unwrap()[0].date,
+            day(2)
+        );
+        assert_eq!(page[0].date, day(3));
+    }
 }
