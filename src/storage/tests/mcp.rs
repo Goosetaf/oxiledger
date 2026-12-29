@@ -1025,6 +1025,7 @@ async fn oauth_refresh_respects_expiry_and_only_one_exchange_can_win() {
                 .issue(
                     s.url("/mcp"),
                     Grant {
+                        version: 0,
                         client,
                         id: Uuid::new_v4(),
                         user,
@@ -1462,7 +1463,7 @@ async fn permission_matrix_matches_discovery_in_consent_and_customize() {
     assert_eq!(consent.matches(">None<").count(), 4);
     assert!(consent.contains("It cannot make changes."));
     assert!(consent.contains(">All read<") && !consent.contains(">All write<"));
-    assert!(page.contains("revoke access and reconnect"));
+    assert!(page.contains(">Edit access<"));
     assert_eq!(consent.matches("role=\"radiogroup\"").count(), 4);
     assert!(!page.contains("role=\"radiogroup\""));
 }
@@ -1645,4 +1646,5 @@ async fn registration_pressure_preserves_pending_consent_and_codes() {
     }
 }
 
+mod access;
 mod writes;

@@ -57,7 +57,7 @@ struct Code {
     challenge: String,
 }
 
-pub(super) struct Issuer {
+pub(crate) struct Issuer {
     pub origin: String,
     pub authority: String,
     pending: Cache<Uuid, (Uuid, Approval)>,
@@ -145,7 +145,7 @@ impl Issuer {
         Some(digest(token))
     }
 
-    pub(super) fn same_origin(&self, headers: &HeaderMap) -> Result<(), StatusCode> {
+    pub(crate) fn same_origin(&self, headers: &HeaderMap) -> Result<(), StatusCode> {
         if headers.get_all(header::ORIGIN).iter().count() == 1
             && headers
                 .get(header::ORIGIN)
@@ -451,6 +451,7 @@ pub(super) async fn consent(
         digest(&code),
         Code {
             grant: Grant {
+                version: 0,
                 user,
                 ledgers,
                 scopes,
@@ -611,6 +612,7 @@ async fn expired_code_is_rejected_without_cache_maintenance() {
         digest(&code),
         Code {
             grant: Grant {
+                version: 0,
                 user: Uuid::new_v4(),
                 client,
                 ledgers: HashSet::new(),

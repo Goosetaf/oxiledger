@@ -1,6 +1,10 @@
 use super::ui::{icon, Icon};
-use crate::models::mcp::{Scope, Scopes};
+use crate::models::{
+    ledger::LedgerSummary,
+    mcp::{AccessChange, Scope, Scopes},
+};
 use dioxus::prelude::*;
+use uuid::Uuid;
 
 #[derive(Clone, PartialEq)]
 pub enum Permissions {
@@ -9,12 +13,18 @@ pub enum Permissions {
         requested: Scopes,
         selected: Option<Scopes>,
     },
+    Edit(Signal<AccessChange>),
     Granted(Scopes),
 }
 
 #[component]
 pub fn AreaPermissions(permissions: Permissions) -> Element {
+    let editor = match permissions {
+        Permissions::Edit(draft) => Some(draft),
+        _ => None,
+    };
     let (scopes, granted) = match &permissions {
+        Permissions::Edit(_) => (&Scopes::all(), false),
         #[cfg(feature = "server")]
         Permissions::Choose { requested, .. } => (requested, false),
         Permissions::Granted(scopes) => (scopes, true),
@@ -47,6 +57,10 @@ pub fn AreaPermissions(permissions: Permissions) -> Element {
                                     group-not-has-[.mcp-none:checked,.mcp-write:checked]:text-pos \
                                     group-not-has-[.mcp-none:checked,.mcp-write:checked]:inset-ring-[1.5px]",
                             name: "decision", value: "all_read", formaction: "/oauth/authorize#permissions",
+                            r#type: if editor.is_some() { "button" } else { "submit" },
+                            onclick: move |_| if let Some(mut draft) = editor {
+                                draft.write().scopes = Scopes::read_only();
+                            },
                             Icon { kind: icon::Kind::Check, class: "hidden size-4 group-not-has-[.mcp-none:checked,.mcp-write:checked]:block" }
                             "All read"
                         }
@@ -57,6 +71,10 @@ pub fn AreaPermissions(permissions: Permissions) -> Element {
                                         group-not-has-[.mcp-none:checked,.mcp-writable_.mcp-read:checked]:text-sun \
                                         group-not-has-[.mcp-none:checked,.mcp-writable_.mcp-read:checked]:inset-ring-[1.5px]",
                                 name: "decision", value: "all_write", formaction: "/oauth/authorize#permissions",
+                                r#type: if editor.is_some() { "button" } else { "submit" },
+                                onclick: move |_| if let Some(mut draft) = editor {
+                                    draft.write().scopes = Scopes::all();
+                                },
                                 Icon { kind: icon::Kind::Check, class: "hidden size-4 group-not-has-[.mcp-none:checked,.mcp-writable_.mcp-read:checked]:block" }
                                 "All write"
                             }
@@ -73,7 +91,7 @@ pub fn AreaPermissions(permissions: Permissions) -> Element {
                                 Icon { kind, class: "hidden size-5 text-t3 @min-[26rem]:block" }
                                 "{label}"
                             }
-                            {access(area, label, write, &permissions)}
+                            {access(area, label, write, &permissions, scopes.can_write())}
                         }
                     }
                 }
@@ -115,52 +133,98 @@ pub fn AreaPermissions(permissions: Permissions) -> Element {
     }
 }
 
-fn access(area: Scope, _label: &str, write: Option<Scope>, permissions: &Permissions) -> Element {
-    match permissions {
+fn access(
+    area: Scope,
+    label: &str,
+    write: Option<Scope>,
+    permissions: &Permissions,
+    writable: bool,
+) -> Element {
+    let (reading, writing, editor) = match permissions {
+        Permissions::Granted(_) if write.is_some() => {
+            return rsx! {
+                span { class: "font-semibold text-sun", "Write" }
+            }
+        }
+        Permissions::Granted(scopes) if scopes.contains(area) => {
+            return rsx! {
+                span { class: "font-semibold text-pos", "Read" }
+            }
+        }
+        Permissions::Granted(_) => return rsx! { span { class: "text-t3", "None" } },
         #[cfg(feature = "server")]
-        Permissions::Choose {
-            requested,
-            selected,
-        } => {
+        Permissions::Choose { selected, .. } => {
             let chosen = |scope| selected.as_ref().is_some_and(|set| set.contains(scope));
-            let reading = chosen(area);
-            let writing = write.is_some_and(chosen);
-            let segment = "flex min-h-9 cursor-pointer items-center justify-center rounded-[10px] text-t2 \
+            (chosen(area), write.is_some_and(chosen), None)
+        }
+        Permissions::Edit(draft) => {
+            let chosen = |scope| draft.read().scopes.contains(scope);
+            (chosen(area), write.is_some_and(chosen), Some(*draft))
+        }
+    };
+    let choose = move |level| {
+        if let Some(mut draft) = editor {
+            draft.write().scopes.set_access(area, level);
+        }
+    };
+    let segment = "flex min-h-9 cursor-pointer items-center justify-center rounded-[10px] text-t2 \
                 not-has-checked:hover:bg-s3 not-has-checked:hover:text-t1 has-checked:font-semibold \
                 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-t1";
-            rsx! {
-                div {
-                    class: "grid grid-flow-col auto-cols-(--segment) gap-0.5 rounded-md bg-page p-1 text-[13px] font-medium \
-                            [--segment:clamp(3.4rem,17cqw,4.6rem)] @max-[18.5rem]:[--segment:calc((100cqw-12px)/3)]",
-                    class: if write.is_some() { "mcp-writable" } else if requested.can_write() { "mr-[calc(var(--segment)+2px)]" },
-                    role: "radiogroup", aria_label: "{_label} access",
-                    label { class: "{segment} has-checked:bg-s3 has-checked:text-t1",
-                        input { r#type: "radio", name: area.scope(), value: "", checked: !reading, class: "sr-only mcp-none" }
-                        "None"
+    rsx! {
+        div {
+            class: "grid grid-flow-col auto-cols-(--segment) gap-0.5 rounded-md bg-page p-1 text-[13px] font-medium \
+                    [--segment:clamp(3.4rem,17cqw,4.6rem)] @max-[18.5rem]:[--segment:calc((100cqw-12px)/3)]",
+            class: if write.is_some() { "mcp-writable" } else if writable { "mr-[calc(var(--segment)+2px)]" },
+            role: "radiogroup", aria_label: "{label} access",
+            label { class: "{segment} has-checked:bg-s3 has-checked:text-t1",
+                input { r#type: "radio", name: area.scope(), value: "", checked: !reading, onchange: move |_| choose(None), class: "sr-only mcp-none" }
+                "None"
+            }
+            label { class: "{segment} has-checked:bg-pos has-checked:text-dk",
+                input { r#type: "radio", name: area.scope(), value: area.scope(), checked: reading && !writing, onchange: move |_| choose(Some(area)), class: "sr-only mcp-read" }
+                "Read"
+            }
+            if let Some(scope) = write {
+                label { class: "{segment} has-checked:bg-sun has-checked:text-dk",
+                    input {
+                        r#type: "radio", name: area.scope(), value: "{area.scope()} {scope.scope()}", checked: writing, onchange: move |_| choose(Some(scope)),
+                        class: "sr-only mcp-write",
+                        class: if scope == Scope::LinkImports { "link-imports" } else if scope == Scope::WriteTransactions { "post-transactions" },
                     }
-                    label { class: "{segment} has-checked:bg-pos has-checked:text-dk",
-                        input { r#type: "radio", name: area.scope(), value: area.scope(), checked: reading && !writing, class: "sr-only mcp-read" }
-                        "Read"
+                    "Write"
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn LedgerChoices(
+    ledgers: Vec<LedgerSummary>,
+    selected: std::collections::BTreeSet<Uuid>,
+    ontoggle: Option<EventHandler<Uuid>>,
+) -> Element {
+    rsx! {
+        div { class: "flex flex-col gap-2",
+            for ledger in ledgers {
+                label { key: "{ledger.id}", class: "flex cursor-pointer items-center gap-3 rounded-md border-2 border-line bg-page p-3 hover:border-line-hover has-checked:border-sun has-checked:bg-selected",
+                    input {
+                        class: "size-5 shrink-0", r#type: "checkbox", name: "ledger", value: "{ledger.id}",
+                        checked: selected.contains(&ledger.id),
+                        onchange: move |_| if let Some(handler) = ontoggle { handler.call(ledger.id); },
                     }
-                    if let Some(scope) = write {
-                        label { class: "{segment} has-checked:bg-sun has-checked:text-dk",
-                            input {
-                                r#type: "radio", name: area.scope(), value: "{area.scope()} {scope.scope()}", checked: writing,
-                                class: "sr-only mcp-write",
-                                class: if scope == Scope::LinkImports { "link-imports" } else if scope == Scope::WriteTransactions { "post-transactions" },
+                    span { class: "min-w-0 flex-1 wrap-anywhere",
+                        span { class: "flex items-baseline justify-between gap-2 font-medium",
+                            bdi { "{ledger.name}" }
+                            if !ledger.can_write() {
+                                span { class: "shrink-0 text-sm text-t3", "Read only" }
                             }
-                            "Write"
+                            span { class: "shrink-0 text-sm text-t2", "{ledger.base_currency}" }
                         }
+                        small { class: "block font-figures text-xs text-t3", "{ledger.id}" }
                     }
                 }
             }
         }
-        Permissions::Granted(_) if write.is_some() => rsx! {
-            span { class: "font-semibold text-sun", "Write" }
-        },
-        Permissions::Granted(scopes) if scopes.contains(area) => rsx! {
-            span { class: "font-semibold text-pos", "Read" }
-        },
-        Permissions::Granted(_) => rsx! { span { class: "text-t3", "None" } },
     }
 }

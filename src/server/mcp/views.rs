@@ -7,7 +7,7 @@ use super::oauth::REFRESH_DAYS;
 use crate::{
     components::{
         auth::panel::AuthPanel,
-        mcp::{AreaPermissions, Permissions},
+        mcp::{AreaPermissions, LedgerChoices, Permissions},
         ui::{
             button::{button_classes, Kind, Size},
             icon, Heading, Icon, Notice, Tone,
@@ -138,22 +138,9 @@ pub(super) fn consent(
                     if invalid_ledgers {
                         Notice { tone: Tone::Error, class: "mb-2", "Select between 1 and 64 ledgers." }
                     }
-                    div { class: "flex flex-col gap-2",
-                        for ledger in current.ledgers {
-                            label { class: "flex cursor-pointer items-center gap-3 rounded-md border-2 border-line bg-page p-3 hover:border-line-hover has-checked:border-sun has-checked:bg-selected",
-                                input { class: "size-5 shrink-0", r#type: "checkbox", name: "ledger", value: "{ledger.id}", checked: retry.as_ref().is_some_and(|s| s.ledgers.contains(&ledger.id)) }
-                                span { class: "min-w-0 flex-1 wrap-anywhere",
-                                    span { class: "flex items-baseline justify-between gap-2 font-medium",
-                                        bdi { "{ledger.name}" }
-                                        if !ledger.can_write() {
-                                            span { class: "shrink-0 text-sm text-t3", "Read only" }
-                                        }
-                                        span { class: "shrink-0 text-sm text-t2", "{ledger.base_currency}" }
-                                    }
-                                    small { class: "block font-figures text-xs text-t3", "{ledger.id}" }
-                                }
-                            }
-                        }
+                    LedgerChoices {
+                        ledgers: current.ledgers,
+                        selected: retry.map(|s| s.ledgers.into_iter().collect()).unwrap_or_default(),
                     }
                 }
                 p { class: "text-sm text-t3", "Access ends when you revoke it or the agent goes {REFRESH_DAYS} days without renewing." }

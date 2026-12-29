@@ -36,15 +36,14 @@ pub fn init_logging() {
     let _ = dioxus::logger::tracing::subscriber::set_global_default(subscriber);
 }
 
-#[derive(Clone)]
-pub(crate) struct Endpoint(pub String);
+pub(crate) type Endpoint = Arc<Issuer>;
 
 pub(crate) fn mount(app: Router, origin: &str) -> Router {
     let Some(issuer) = Issuer::new(origin) else {
         eprintln!("MCP disabled. Set MCP_ORIGIN to an HTTPS origin or a loopback origin.");
         return app;
     };
-    let endpoint = Endpoint(issuer.resource());
+    let endpoint = Arc::new(issuer);
     let routes = Router::new()
         .route(
             "/.well-known/oauth-protected-resource/mcp",
@@ -68,7 +67,7 @@ pub(crate) fn mount(app: Router, origin: &str) -> Router {
         .route("/mcp", any(mcp))
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn(protect))
-        .with_state(Arc::new(issuer));
+        .with_state(endpoint.clone());
     app.merge(routes).layer(Extension(endpoint))
 }
 

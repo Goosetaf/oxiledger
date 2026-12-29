@@ -21,7 +21,6 @@ impl Scope {
         Self::BankImports,
     ];
 
-    #[cfg(feature = "server")]
     pub const ALL: [Self; 7] = [
         Self::Ledgers,
         Self::Accounts,
@@ -100,14 +99,44 @@ impl Scopes {
     pub fn can_write(&self) -> bool {
         self.contains(Scope::WriteAccounts) || self.contains(Scope::WriteTransactions)
     }
+
+    pub fn all() -> Self {
+        Self(Scope::ALL.into())
+    }
+
+    pub fn set_access(&mut self, area: Scope, level: Option<Scope>) {
+        self.0.remove(&area);
+        if let Some(write) = area.write() {
+            self.0.remove(&write);
+        }
+        if let Some(scope) = level {
+            self.0.extend([area, scope]);
+        }
+    }
+
+    pub fn validation_error(&self) -> Option<&'static str> {
+        if self.0.is_empty() {
+            return Some("Select at least one area.");
+        }
+        if Scope::READ
+            .into_iter()
+            .any(|area| area.write().is_some_and(|w| self.contains(w)) && !self.contains(area))
+        {
+            return Some("Write access requires read access to the same area.");
+        }
+        if self.contains(Scope::LinkImports) && !self.contains(Scope::WriteTransactions) {
+            return Some("To link imports, set Transactions to Write.");
+        }
+        None
+    }
+
+    pub fn read_only() -> Self {
+        Self(Scope::READ.into())
+    }
 }
 
 #[cfg(feature = "server")]
 impl Scopes {
-    pub fn read_only() -> Self {
-        Self(Scope::READ.into())
-    }
-
     pub fn requested_reads(&self) -> Self {
         Self(
             Scope::READ
@@ -128,12 +157,7 @@ impl Scopes {
     pub fn from_names<'a>(names: impl Iterator<Item = &'a str>) -> Option<Self> {
         let areas = names.map(Scope::named).collect::<Option<BTreeSet<_>>>()?;
         let scopes = Self(areas);
-        let valid = !scopes.0.is_empty()
-            && Scope::READ.into_iter().all(|read| {
-                !read.write().is_some_and(|w| scopes.contains(w)) || scopes.contains(read)
-            })
-            && (!scopes.contains(Scope::LinkImports) || scopes.contains(Scope::WriteTransactions));
-        valid.then_some(scopes)
+        scopes.validation_error().is_none().then_some(scopes)
     }
 
     pub fn is_subset(&self, other: &Self) -> bool {
@@ -152,5 +176,22 @@ impl Scopes {
             .map(|area| area.scope())
             .collect::<Vec<_>>()
             .join(" ")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessChange {
+    pub id: uuid::Uuid,
+    pub version: i32,
+    pub ledgers: BTreeSet<uuid::Uuid>,
+    pub scopes: Scopes,
+}
+
+impl AccessChange {
+    pub fn validation_error(&self) -> Option<&'static str> {
+        if !(1..=64).contains(&self.ledgers.len()) {
+            return Some("Select between 1 and 64 ledgers.");
+        }
+        self.scopes.validation_error()
     }
 }
