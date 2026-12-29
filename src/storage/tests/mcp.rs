@@ -1189,8 +1189,8 @@ async fn check_area_access(db: Storage) {
         }
         if scope == "ledgers:read" {
             let page = s.customize(&s.cookie).await;
-            assert_eq!(page.matches(">Yes<").count(), 1);
-            assert_eq!(page.matches(">No<").count(), 3);
+            assert_eq!(page.matches(">Read<").count(), 1);
+            assert_eq!(page.matches(">None<").count(), 3);
         }
     }
 }
@@ -1308,7 +1308,9 @@ async fn permission_matrix_matches_discovery_in_consent_and_customize() {
             .split_once("</table>")
             .unwrap()
             .0;
-        assert!(table.contains(">Area<") && table.contains(">Read<") && !table.contains(">Write<"));
+        assert!(table.contains(">Area<") && table.contains(">Access<"));
+        assert_eq!(table.matches("scope=\"col\"").count(), 2);
+        assert!(table.contains(">Read<") && !table.contains(">Write<"));
         assert_eq!(table.matches("<details").count(), 4);
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
@@ -1320,6 +1322,9 @@ async fn permission_matrix_matches_discovery_in_consent_and_customize() {
             .unwrap();
         assert!(accounts.contains("list_accounts") && accounts.contains("get_account_activity"));
     }
+    assert_eq!(consent.matches(">None<").count(), 4);
+    assert!(consent.contains("It cannot make changes."));
+    assert!(page.contains("revoke access and reconnect"));
     assert_eq!(consent.matches("name=\"scope\"").count(), 4);
     assert!(!page.contains("name=\"scope\""));
 }

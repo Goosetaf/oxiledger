@@ -114,6 +114,7 @@ pub(super) fn Agents() -> Element {
                         }
                     }
                     AreaPermissions { permissions: Permissions::Granted(connection.scopes) }
+                    p { class: "text-sm text-t2", "To change permissions, revoke access and reconnect the agent." }
                 }
             }
         }

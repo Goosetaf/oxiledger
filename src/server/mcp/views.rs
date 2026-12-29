@@ -87,7 +87,7 @@ pub(super) fn consent(
     requested: ReadScopes,
     retry: Option<Selection>,
 ) -> Response {
-    let title = "Allow read access?";
+    let title = "Allow access?";
     let invalid_areas = retry.as_ref().is_some_and(|s| s.scopes.is_none());
     let invalid_ledgers = retry
         .as_ref()
@@ -141,10 +141,10 @@ pub(super) fn consent(
                 p { class: "text-sm text-t3", "Access ends when you revoke it or the agent goes {REFRESH_DAYS} days without renewing." }
                 div { class: "flex gap-3",
                     button { class: button_classes(Kind::Neutral, Size::Regular, ""), name: "decision", value: "deny", "Deny" }
-                    button { class: button_classes(Kind::Primary, Size::Regular, "flex-1"), name: "decision", value: "allow", "Allow read access" }
+                    button { class: button_classes(Kind::Primary, Size::Regular, "flex-1"), name: "decision", value: "allow", "Allow access" }
                 }
             }
-            a { class: "self-center text-sm font-bold text-sun", href: "/customize#agents", target: "_blank", rel: "noopener", "Manage agents in Customize" }
+            a { class: "self-center text-sm font-bold text-sun", href: "/customize#agents", target: "_blank", rel: "noopener", "Review or revoke access in Customize → Agents" }
         },
     )
 }

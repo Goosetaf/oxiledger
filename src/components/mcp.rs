@@ -20,7 +20,7 @@ pub fn AreaPermissions(permissions: Permissions) -> Element {
                 thead {
                     tr { class: "text-t2",
                         th { scope: "col", class: "px-3 py-2 text-left font-medium", "Area" }
-                        th { scope: "col", class: "w-20 py-2 font-medium", "Read" }
+                        th { scope: "col", class: "w-28 py-2 font-medium", "Access" }
                     }
                 }
                 tbody {
@@ -50,19 +50,21 @@ fn area_row(area: ReadArea, permissions: &Permissions) -> Element {
                 return rsx! {};
             }
             rsx! {
-                label { class: "grid min-h-11 cursor-pointer place-items-center",
+                label { class: "flex min-h-11 cursor-pointer items-center justify-center gap-2",
                     input {
-                        class: "size-5 cursor-pointer", r#type: "checkbox", name: "scope",
-                        aria_label: "Read {label}", value: area.scope(),
+                        class: "peer size-5 cursor-pointer", r#type: "checkbox", name: "scope",
+                        aria_label: "Allow read access to {label}", value: area.scope(),
                         checked: selected.as_ref().is_some_and(|set| set.contains(area)),
                     }
+                    span { class: "w-10 text-left text-t3 peer-checked:hidden", "None" }
+                    span { class: "hidden w-10 text-left font-semibold text-pos peer-checked:inline", "Read" }
                 }
             }
         }
         Permissions::Granted(scopes) if scopes.contains(area) => rsx! {
-            span { class: "font-semibold text-pos", "Yes" }
+            span { class: "font-semibold text-pos", "Read" }
         },
-        Permissions::Granted(_) => rsx! { span { class: "text-t3", "No" } },
+        Permissions::Granted(_) => rsx! { span { class: "text-t3", "None" } },
     };
     rsx! {
         tr { key: "{area.scope()}", class: "border-t border-line align-top",
