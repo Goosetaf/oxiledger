@@ -1,6 +1,6 @@
 use super::*;
 use crate::server::{auth, mcp};
-use crate::{models::mcp::ReadScopes, storage::mcp::ClientMetadata};
+use crate::{models::mcp::Scopes, storage::mcp::ClientMetadata};
 use axum::Extension;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use reqwest::{Client, Response, Url};
@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use tower_cookies::CookieManagerLayer;
 
 const ALL_SCOPES: &str = "ledgers:read accounts:read transactions:read bank_imports:read";
+const WRITE_SCOPES: &str = "ledgers:read accounts:read transactions:read bank_imports:read accounts:write transactions:write bank_imports:write";
 const CALLBACK: &str = "http://127.0.0.1:8001/callback";
 const VERIFIER: &str = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
@@ -281,7 +282,7 @@ async fn oauth_consent_denials_discovery_and_revocation() {
         .await
         .unwrap();
     assert_eq!(metadata["resource"], s.url("/mcp"));
-    let supported = json!(ALL_SCOPES.split(' ').collect::<Vec<_>>());
+    let supported = json!(WRITE_SCOPES.split(' ').collect::<Vec<_>>());
     assert_eq!(metadata["scopes_supported"], supported);
     let metadata = s
         .http
@@ -1000,7 +1001,7 @@ async fn oauth_refresh_respects_expiry_and_only_one_exchange_can_win() {
         let client = Uuid::new_v4();
         let metadata = ClientMetadata {
             callbacks: vec![CALLBACK.into()],
-            scopes: ReadScopes::all(),
+            scopes: Scopes::read_only(),
         };
         db.mcp
             .register(client, s.url("/mcp"), metadata.clone())
@@ -1016,7 +1017,7 @@ async fn oauth_refresh_respects_expiry_and_only_one_exchange_can_win() {
                         id: Uuid::new_v4(),
                         user,
                         ledgers: [ledger].into(),
-                        scopes: ReadScopes::all(),
+                        scopes: Scopes::read_only(),
                         redirect: CALLBACK.into(),
                     },
                     metadata.clone(),
@@ -1538,3 +1539,5 @@ async fn registration_pressure_preserves_pending_consent_and_codes() {
         );
     }
 }
+
+mod writes;

@@ -14,7 +14,7 @@ use crate::{
         },
     },
     layouts::auth::AuthFrame,
-    models::{mcp::ReadScopes, user::CurrentUser},
+    models::{mcp::Scopes, user::CurrentUser},
     FAVICON, STYLING,
 };
 
@@ -77,14 +77,14 @@ pub(super) fn outcome(url: &Url, error: Option<&str>) -> Response {
 
 pub(super) struct Selection {
     pub ledgers: std::collections::HashSet<Uuid>,
-    pub scopes: Option<ReadScopes>,
+    pub scopes: Option<Scopes>,
 }
 
 pub(super) fn consent(
     current: CurrentUser,
     redirect: &Url,
     nonce: Uuid,
-    requested: ReadScopes,
+    requested: Scopes,
     retry: Option<Selection>,
 ) -> Response {
     let title = "Allow access?";
@@ -99,7 +99,12 @@ pub(super) fn consent(
             div { class: "flex flex-col gap-2",
                 p { class: "text-sm text-t2 wrap-anywhere", "Signed in as " strong { class: "text-t1", "{current.username}" } }
                 Heading { "{title}" }
-                p { class: "text-t2", "Choose what the agent can read in each shared ledger. It cannot make changes." }
+                if requested.can_write() {
+                    p { class: "text-t2", "Write lets the agent change every selected ledger without asking you again. Select only ledgers you can edit." }
+                    p { class: "text-sm text-t2", "Check Read for each Write choice. Writing bank imports only links them to entries and also requires Transactions read and write." }
+                } else {
+                    p { class: "text-t2", "Choose what the agent can read in each shared ledger. It cannot make changes." }
+                }
             }
             div { class: "flex gap-3 rounded-md bg-s2 p-3",
                 Icon { kind: icon::Kind::Link, class: "size-5 text-lilac" }
@@ -113,7 +118,7 @@ pub(super) fn consent(
                 fieldset { class: "min-w-0",
                     legend { class: "mb-2 font-semibold", "Permissions" }
                     if invalid_areas {
-                        Notice { tone: Tone::Error, class: "mb-2", "Select at least one area." }
+                        Notice { tone: Tone::Error, class: "mb-2", "Select at least one area. Include the required read and write permissions." }
                     }
                     AreaPermissions { permissions: Permissions::Choose { requested, selected } }
                     p { class: "mt-2 text-sm text-t3", "Without Ledgers, you’ll need to give the agent the ledger ID." }
@@ -130,6 +135,9 @@ pub(super) fn consent(
                                 span { class: "min-w-0 flex-1 wrap-anywhere",
                                     span { class: "flex items-baseline justify-between gap-2 font-medium",
                                         bdi { "{ledger.name}" }
+                                        if !ledger.can_write() {
+                                            span { class: "text-sm text-t3", "Read only" }
+                                        }
                                         span { class: "text-sm text-t2", "{ledger.base_currency}" }
                                     }
                                     small { class: "block font-figures text-xs text-t3", "{ledger.id}" }

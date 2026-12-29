@@ -109,7 +109,11 @@ async fn mcp(
     let Ok(bytes) = to_bytes(body, BODY_LIMIT).await else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
-    let grant = match storage.mcp.authenticate(issuer.resource(), hash).await {
+    let grant = match storage
+        .mcp
+        .authenticate(issuer.resource(), hash.clone())
+        .await
+    {
         Ok(Some(grant)) => grant,
         Ok(None) => return unauthorized(),
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -123,7 +127,14 @@ async fn mcp(
         .with_json_response(true)
         .with_max_request_body_bytes(BODY_LIMIT);
     let service = StreamableHttpService::new(
-        move || Ok(tools::Tools::new(storage.clone(), grant.clone())),
+        move || {
+            Ok(tools::Tools::new(
+                storage.clone(),
+                grant.clone(),
+                hash.clone(),
+                issuer.resource(),
+            ))
+        },
         Arc::new(NeverSessionManager::default()),
         config,
     );

@@ -1,6 +1,6 @@
 use crate::components::mcp::{AreaPermissions, Permissions};
 use crate::components::ui::{button, icon, Button, Card, Heading, Icon, Notice, Tone};
-use crate::models::mcp::ReadScopes;
+use crate::models::mcp::Scopes;
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -15,7 +15,7 @@ struct Settings {
 struct Connection {
     id: Uuid,
     client: Uuid,
-    scopes: ReadScopes,
+    scopes: Scopes,
     callback: String,
     ledgers: Vec<(Uuid, String)>,
 }
@@ -44,7 +44,14 @@ async fn settings() -> Result<Option<Settings>, ServerFnError> {
                         let name = ledgers
                             .iter()
                             .find(|l| l.id == id)
-                            .map(|l| format!("{} · {}", l.name, l.base_currency))
+                            .map(|l| {
+                                let effective = if grant.scopes.can_write() && l.can_write() {
+                                    "Writes enabled"
+                                } else {
+                                    "Read only"
+                                };
+                                format!("{} · {} · {effective}", l.name, l.base_currency)
+                            })
                             .unwrap_or_else(|| "Ledger unavailable".into());
                         (id, name)
                     })
@@ -82,7 +89,7 @@ pub(super) fn Agents() -> Element {
         Card {
             div { id: "agents", class: "flex scroll-mt-8 flex-col gap-2",
                 Heading { "Agents" }
-                p { class: "text-t2", "Add this address to your agent’s MCP settings, then choose which ledgers and areas it can read." }
+                p { class: "text-t2", "Add this address to your agent’s MCP settings, then choose which ledgers and areas to share. Write access lets an agent make changes without further approval." }
                 code { class: "self-start select-all rounded-sm bg-page px-3 py-2 text-sm text-lilac wrap-anywhere max-w-full", "{settings.endpoint}" }
             }
             if settings.connections.is_empty() {

@@ -1,3 +1,5 @@
+mod writes;
+
 use async_trait::async_trait;
 use diesel::prelude::*;
 use serde_json::json;
@@ -8,9 +10,12 @@ use super::{
     schema::{mcp_clients, mcp_grants, mcp_spent_tokens},
     types::{Id, Json, Timestamp},
 };
-use crate::models::mcp::ReadScopes;
+use crate::models::mcp::Scopes;
 use crate::storage::{
-    mcp::{ClientMetadata, Grant, McpRepository, TokenHashes},
+    mcp::{
+        writes::{Receipt, Write},
+        ClientMetadata, Grant, McpRepository, TokenHashes,
+    },
     StorageError, StorageResult,
 };
 
@@ -20,8 +25,8 @@ fn decode<T: serde::de::DeserializeOwned>(data: Json) -> StorageResult<T> {
     serde_json::from_value(data.0).map_err(|_| StorageError::Other("Invalid MCP grant data".into()))
 }
 
-fn scopes(value: &str) -> StorageResult<ReadScopes> {
-    ReadScopes::parse(value).ok_or_else(|| StorageError::Other("Invalid stored MCP scope".into()))
+fn scopes(value: &str) -> StorageResult<Scopes> {
+    Scopes::parse(value).ok_or_else(|| StorageError::Other("Invalid stored MCP scope".into()))
 }
 
 #[derive(Queryable, Selectable)]
@@ -74,6 +79,21 @@ fn save_client(
 
 #[async_trait]
 impl McpRepository for McpStore {
+    async fn write(
+        &self,
+        access_hash: String,
+        resource: String,
+        write: Write,
+    ) -> StorageResult<Receipt> {
+        self.db
+            .run(move |conn| {
+                super::connection::run_transaction(conn, write.key.is_some(), |conn| {
+                    writes::execute(conn, access_hash, resource, write)
+                })
+            })
+            .await
+    }
+
     async fn register(
         &self,
         client: Uuid,
@@ -153,9 +173,9 @@ impl McpRepository for McpStore {
         client: Uuid,
         resource: String,
         previous: String,
-        requested: Option<ReadScopes>,
+        requested: Option<Scopes>,
         tokens: TokenHashes,
-    ) -> StorageResult<Option<ReadScopes>> {
+    ) -> StorageResult<Option<Scopes>> {
         self.db
             .transaction(move |conn| {
                 let matching = || {
@@ -274,7 +294,7 @@ async fn newly_registered_clients_survive_capacity_pressure() {
     let resource = "https://ledger.example.org/mcp";
     let metadata = ClientMetadata {
         callbacks: vec!["https://client.example.org".to_string()],
-        scopes: ReadScopes::all(),
+        scopes: Scopes::read_only(),
     };
     let newest = Uuid::new_v4();
     store

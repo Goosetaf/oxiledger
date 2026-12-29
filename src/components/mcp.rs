@@ -1,15 +1,15 @@
 use super::ui::{icon, Icon};
-use crate::models::mcp::{ReadArea, ReadScopes};
+use crate::models::mcp::{Scope, Scopes};
 use dioxus::prelude::*;
 
 #[derive(Clone, PartialEq)]
 pub enum Permissions {
     #[cfg(feature = "server")]
     Choose {
-        requested: ReadScopes,
-        selected: Option<ReadScopes>,
+        requested: Scopes,
+        selected: Option<Scopes>,
     },
-    Granted(ReadScopes),
+    Granted(Scopes),
 }
 
 #[component]
@@ -24,7 +24,7 @@ pub fn AreaPermissions(permissions: Permissions) -> Element {
                     }
                 }
                 tbody {
-                    for area in ReadArea::ALL {
+                    for area in Scope::READ {
                         {area_row(area, &permissions)}
                     }
                 }
@@ -33,12 +33,18 @@ pub fn AreaPermissions(permissions: Permissions) -> Element {
     }
 }
 
-fn area_row(area: ReadArea, permissions: &Permissions) -> Element {
+fn area_row(area: Scope, permissions: &Permissions) -> Element {
+    let writes = area.write().filter(|write| match permissions {
+        #[cfg(feature = "server")]
+        Permissions::Choose { requested, .. } => requested.contains(*write),
+        Permissions::Granted(scopes) => scopes.contains(*write),
+    });
     let label = match area {
-        ReadArea::Ledgers => "Ledgers",
-        ReadArea::Accounts => "Accounts",
-        ReadArea::Transactions => "Transactions",
-        ReadArea::BankImports => "Bank imports",
+        Scope::Ledgers => "Ledgers",
+        Scope::Accounts => "Accounts",
+        Scope::Transactions => "Transactions",
+        Scope::BankImports => "Bank imports",
+        _ => return rsx! {},
     };
     let access = match permissions {
         #[cfg(feature = "server")]
@@ -48,6 +54,24 @@ fn area_row(area: ReadArea, permissions: &Permissions) -> Element {
         } => {
             if !requested.contains(area) {
                 return rsx! {};
+            }
+            if let Some(write) = writes {
+                return permission_row(
+                    area,
+                    label,
+                    writes,
+                    rsx! {
+                        for (scope, action) in [(area, "Read"), (write, "Write")] {
+                            label { class: "flex min-h-11 cursor-pointer items-center justify-center gap-2",
+                                input { class: "size-5 cursor-pointer", r#type: "checkbox", name: "scope",
+                                    aria_label: "Allow {action} access to {label}", value: scope.scope(),
+                                    checked: selected.as_ref().is_some_and(|set| set.contains(scope)),
+                                }
+                                span { class: "w-10 text-left", "{action}" }
+                            }
+                        }
+                    },
+                );
             }
             rsx! {
                 label { class: "flex min-h-11 cursor-pointer items-center justify-center gap-2",
@@ -61,11 +85,18 @@ fn area_row(area: ReadArea, permissions: &Permissions) -> Element {
                 }
             }
         }
+        Permissions::Granted(_) if writes.is_some() => rsx! {
+            span { class: "font-semibold text-sun", "Read + Write" }
+        },
         Permissions::Granted(scopes) if scopes.contains(area) => rsx! {
             span { class: "font-semibold text-pos", "Read" }
         },
         Permissions::Granted(_) => rsx! { span { class: "text-t3", "None" } },
     };
+    permission_row(area, label, writes, access)
+}
+
+fn permission_row(area: Scope, label: &str, writes: Option<Scope>, access: Element) -> Element {
     rsx! {
         tr { key: "{area.scope()}", class: "border-t border-line align-top",
             th { scope: "row", class: "text-left font-medium wrap-anywhere",
@@ -75,7 +106,7 @@ fn area_row(area: ReadArea, permissions: &Permissions) -> Element {
                         "{label}"
                     }
                     ul { class: "flex flex-col gap-2 pb-3 pl-9 pr-1 font-normal text-t2",
-                        for (name, description) in area.tools() {
+                        for (name, description) in area.tools().iter().chain(writes.into_iter().flat_map(Scope::tools)) {
                             li {
                                 "{description}"
                                 code { class: "block text-xs text-t3", "{name}" }

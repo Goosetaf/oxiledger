@@ -1,3 +1,5 @@
+pub mod writes;
+
 use std::collections::HashSet;
 
 use async_trait::async_trait;
@@ -5,12 +7,12 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::StorageResult;
-use crate::models::mcp::ReadScopes;
+use crate::models::mcp::Scopes;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClientMetadata {
     pub callbacks: Vec<String>,
-    pub scopes: ReadScopes,
+    pub scopes: Scopes,
 }
 
 #[derive(Clone)]
@@ -19,7 +21,7 @@ pub struct Grant {
     pub user: Uuid,
     pub client: Uuid,
     pub ledgers: HashSet<Uuid>,
-    pub scopes: ReadScopes,
+    pub scopes: Scopes,
     pub redirect: String,
 }
 
@@ -32,6 +34,12 @@ pub struct TokenHashes {
 
 #[async_trait]
 pub trait McpRepository: Send + Sync {
+    async fn write(
+        &self,
+        access_hash: String,
+        resource: String,
+        write: writes::Write,
+    ) -> StorageResult<writes::Receipt>;
     async fn register(
         &self,
         client: Uuid,
@@ -52,9 +60,9 @@ pub trait McpRepository: Send + Sync {
         client: Uuid,
         resource: String,
         previous: String,
-        requested: Option<ReadScopes>,
+        requested: Option<Scopes>,
         tokens: TokenHashes,
-    ) -> StorageResult<Option<ReadScopes>>;
+    ) -> StorageResult<Option<Scopes>>;
     async fn authenticate(&self, resource: String, access: String) -> StorageResult<Option<Grant>>;
     async fn connections(&self, user: Uuid) -> StorageResult<Vec<Grant>>;
     async fn revoke(&self, user: Uuid, grant: Uuid) -> StorageResult<()>;

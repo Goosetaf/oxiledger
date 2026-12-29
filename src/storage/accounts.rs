@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::StorageResult;
 use crate::models::{
-    account::{Account, AccountType, NormalBalance},
+    account::{Account, AccountType, CreateAccountRequest, NormalBalance},
     transaction::AccountBalance,
 };
 
@@ -19,12 +19,54 @@ pub struct AccountDraft {
     pub description: Option<String>,
 }
 
+impl TryFrom<CreateAccountRequest> for AccountDraft {
+    type Error = String;
+
+    fn try_from(req: CreateAccountRequest) -> Result<Self, String> {
+        let name = req.name.trim();
+        if name.is_empty() {
+            return Err("Account name cannot be empty".into());
+        }
+
+        if name.chars().count() > 255
+            || req
+                .code
+                .as_ref()
+                .is_some_and(|s| s.trim().chars().count() > 20)
+        {
+            return Err(
+                "Use at most 255 characters for the account name and 20 for its code".into(),
+            );
+        }
+        if name.contains('\0')
+            || req
+                .code
+                .iter()
+                .chain(&req.description)
+                .any(|s| s.contains('\0'))
+        {
+            return Err("Remove null characters from the account details".into());
+        }
+        let non_empty = |value: Option<String>| {
+            value
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+
+        Ok(AccountDraft {
+            name: name.to_string(),
+            code: non_empty(req.code),
+            account_type: req.account_type,
+            normal_balance: req.account_type.default_normal_balance(),
+            description: non_empty(req.description),
+        })
+    }
+}
+
 pub struct AccountWithBalance {
-    pub id: Uuid,
-    pub name: String,
-    pub code: Option<String>,
-    pub account_type: AccountType,
-    pub active: bool,
+    pub account: Account,
     pub amount: i64,
 }
 

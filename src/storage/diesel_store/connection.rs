@@ -154,6 +154,14 @@ pub(super) fn write_transaction<T>(
     conn: &mut DbConnection,
     work: impl FnOnce(&mut DbConnection) -> StorageResult<T>,
 ) -> StorageResult<T> {
+    run_transaction(conn, true, work)
+}
+
+pub(super) fn run_transaction<T>(
+    conn: &mut DbConnection,
+    commit: bool,
+    work: impl FnOnce(&mut DbConnection) -> StorageResult<T>,
+) -> StorageResult<T> {
     match conn {
         DbConnection::Postgres(pg) => AnsiTransactionManager::begin_transaction(pg)?,
         DbConnection::Sqlite(sqlite) => {
@@ -163,7 +171,11 @@ pub(super) fn write_transaction<T>(
 
     match work(conn) {
         Ok(value) => {
-            <DbConnection as Connection>::TransactionManager::commit_transaction(conn)?;
+            if commit {
+                <DbConnection as Connection>::TransactionManager::commit_transaction(conn)?;
+            } else {
+                <DbConnection as Connection>::TransactionManager::rollback_transaction(conn)?;
+            }
             Ok(value)
         }
         Err(err) => {
