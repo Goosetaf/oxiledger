@@ -119,7 +119,7 @@ pub(super) fn consent(
             }
             form { class: "flex flex-col gap-4", method: "post", action: "/oauth/authorize",
                 input { r#type: "hidden", name: "request", value: "{nonce}" }
-                fieldset { class: "min-w-0 scroll-mt-4", id: "permissions",
+                fieldset { class: "group/permissions min-w-0 scroll-mt-4", id: "permissions",
                     legend { class: "sr-only", "Permissions for each shared ledger" }
                     if invalid_areas {
                         Notice { tone: Tone::Error, class: "mb-2",
@@ -131,7 +131,7 @@ pub(super) fn consent(
                         }
                     }
                     AreaPermissions { permissions: Permissions::Choose { requested, selected } }
-                    p { class: "mcp-ledger-hint mt-2 text-sm text-t3", "Without Ledgers, you’ll need to give the agent the ledger ID." }
+                    p { class: "mt-2 text-sm text-t3 group-has-[[value='ledgers:read']:checked]/permissions:hidden", "Without Ledgers, you’ll need to give the agent the ledger ID." }
                 }
                 fieldset { class: "min-w-0",
                     legend { class: "mb-2 font-semibold", "Ledgers to share" }
