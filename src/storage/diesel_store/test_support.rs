@@ -1,7 +1,7 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use diesel::connection::SimpleConnection;
-use diesel::{Connection, PgConnection};
+use diesel::{Connection, PgConnection, SqliteConnection};
 use uuid::Uuid;
 
 use crate::storage::Storage;
@@ -79,4 +79,41 @@ pub fn postgres_schema() -> Option<(String, Cleanup)> {
     let scoped_url = format!("{url}{separator}options=-c%20search_path%3D{schema}");
 
     Some((scoped_url, Cleanup::PostgresSchema { url, schema }))
+}
+
+fn execute_sqlite(path: &Path, sql: &str) {
+    SqliteConnection::establish(&path.to_string_lossy())
+        .expect("failed to connect to the SQLite test database")
+        .batch_execute(sql)
+        .expect("failed to prepare the SQLite test database");
+}
+
+pub fn seed_mcp_clients(sqlite_path: &Path, count: u32) {
+    execute_sqlite(
+        sqlite_path,
+        &format!(
+            "WITH RECURSIVE clients(n) AS (
+                VALUES(1) UNION ALL SELECT n+1 FROM clients WHERE n < {count}
+            )
+            INSERT INTO mcp_clients (id, resource, scope, registered_at, redirect_uris)
+            SELECT printf('00000000-0000-0000-0000-%012d', n), 'https://ledger.example.org/mcp', 'ledgers:read',
+                   '2099-01-01T00:00:00.000000Z', '[]' FROM clients"
+        ),
+    );
+}
+
+pub fn remap_bank_accounts(sqlite_path: &Path, internal_account_id: Uuid) {
+    execute_sqlite(
+        sqlite_path,
+        &format!(
+            "UPDATE bank_account_assignments SET internal_account_id = '{internal_account_id}'"
+        ),
+    );
+}
+
+pub fn clear_bank_transaction_assignments(sqlite_path: &Path) {
+    execute_sqlite(
+        sqlite_path,
+        "UPDATE bank_transactions SET assignment_id = NULL",
+    );
 }

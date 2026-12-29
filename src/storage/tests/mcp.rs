@@ -1507,7 +1507,6 @@ async fn discovery_explains_account_selection_and_search_pagination() {
 
 #[tokio::test]
 async fn registration_pressure_preserves_pending_consent_and_codes() {
-    use diesel::{connection::SimpleConnection, Connection, SqliteConnection};
     let path = std::env::temp_dir().join(format!("oxiledger-{}.db", Uuid::new_v4()));
     let _cleanup = test_support::Cleanup::SqliteFile(path.clone());
     let db = Storage::connect(path.to_str().unwrap()).await.unwrap();
@@ -1527,17 +1526,7 @@ async fn registration_pressure_preserves_pending_consent_and_codes() {
     let second = s.register(CALLBACK).await.json::<Value>().await.unwrap();
     let approved = second["client_id"].as_str().unwrap();
     let code = s.code(approved, ledger).await;
-    SqliteConnection::establish(path.to_str().unwrap())
-        .unwrap()
-        .batch_execute(
-            "WITH RECURSIVE clients(n) AS (
-                VALUES(1) UNION ALL SELECT n+1 FROM clients WHERE n < 4094
-            )
-            INSERT INTO mcp_clients (id, resource, scope, registered_at, redirect_uris)
-            SELECT printf('00000000-0000-0000-0000-%012d', n), 'https://ledger.example.org/mcp', 'ledgers:read',
-                   '2099-01-01T00:00:00.000000Z', '[]' FROM clients",
-        )
-        .unwrap();
+    test_support::seed_mcp_clients(&path, 4094);
     for _ in 0..2 {
         assert_eq!(s.register(CALLBACK).await.status(), 201);
     }

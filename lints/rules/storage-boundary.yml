@@ -1,0 +1,19 @@
+id: diesel-boundary
+language: Rust
+severity: error
+ignores: ['src/storage/diesel_store/**']
+message: Database crates can only be used in src/storage/diesel_store. Go through a repository trait in src/storage instead.
+rule:
+  kind: identifier
+  regex: '^(?:r#)?(?:diesel|diesel_migrations|pq_sys|libsqlite3_sys)$'
+---
+id: sql-boundary
+language: Rust
+severity: error
+ignores: ['src/storage/diesel_store/**']
+message: SQL can only be written in src/storage/diesel_store. Go through a repository trait in src/storage instead.
+rule:
+  any:
+    - kind: string_literal
+    - kind: raw_string_literal
+  regex: '\b(?:SELECT\s|INSERT\s+(?:OR\s+\w+\s+)?INTO\s|UPDATE\s+\S+\s+SET\s|DELETE\s+FROM\s|TRUNCATE\s|PRAGMA\s|LOCK\s+TABLE\s|(?:CREATE|ALTER|DROP)\s+(?:\w+\s+)*(?:TABLE|INDEX|VIEW|SCHEMA|TRIGGER|TYPE|FUNCTION|EXTENSION)\s)'
