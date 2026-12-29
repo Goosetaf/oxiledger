@@ -1,0 +1,8 @@
+*
+!Cargo.toml
+!Cargo.lock
+!Dioxus.toml
+!src
+!assets
+!migrations
+assets/styling/main.css
