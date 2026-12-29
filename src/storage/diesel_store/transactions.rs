@@ -383,6 +383,29 @@ pub(super) fn create(
     Ok(id)
 }
 
+pub(super) fn update_header(
+    conn: &mut DbConnection,
+    ledger_id: Uuid,
+    id: Uuid,
+    draft: &TransactionDraft,
+    now: Timestamp,
+) -> StorageResult<bool> {
+    let updated = diesel::update(
+        transactions::table
+            .filter(transactions::id.eq(Id(id)))
+            .filter(transactions::ledger_id.eq(Id(ledger_id))),
+    )
+    .set((
+        transactions::date.eq(draft.date),
+        transactions::description.eq(&draft.description),
+        transactions::reference.eq(&draft.reference),
+        transactions::updated_at.eq(now),
+    ))
+    .execute(conn)?;
+
+    Ok(updated != 0)
+}
+
 pub(super) fn update(
     conn: &mut DbConnection,
     ledger_id: Uuid,
@@ -392,20 +415,7 @@ pub(super) fn update(
     let ledger_currency = ledger_currency_for_posting(conn, ledger_id)?;
     let now = Timestamp::now();
 
-    let updated = diesel::update(
-        transactions::table
-            .filter(transactions::id.eq(Id(id)))
-            .filter(transactions::ledger_id.eq(Id(ledger_id))),
-    )
-    .set((
-        transactions::date.eq(draft.date),
-        transactions::description.eq(draft.description),
-        transactions::reference.eq(draft.reference),
-        transactions::updated_at.eq(now),
-    ))
-    .execute(conn)?;
-
-    if updated == 0 {
+    if !update_header(conn, ledger_id, id, &draft, now)? {
         return Ok(false);
     }
 

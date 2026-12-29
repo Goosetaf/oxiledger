@@ -137,6 +137,7 @@ pub trait AccountRepository: Send + Sync {
         &self,
         ledger_id: Uuid,
         limit: i64,
+        after: Option<(String, Uuid)>,
     ) -> StorageResult<Vec<AccountWithBalance>>;
 
     async fn activity(&self, query: Activity) -> StorageResult<Vec<ActivityBucket>>;

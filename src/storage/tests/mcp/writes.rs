@@ -445,7 +445,8 @@ async fn check_invalid_inputs(db: Storage) {
     let cash = account(&db, ledger, "Cash", AccountType::Asset).await;
     let food = account(&db, ledger, "Food", AccountType::Expense).await;
     let post = posting(cash, food);
-    let args = batch(ledger, "check", json!([post]));
+    let mut args = batch(ledger, "check", json!([post]));
+    args["items"][0]["entries"][1]["original"] = Value::Null;
     for (path, value) in [
         ("/dry_run", Value::Null),
         ("/idempotency_key", json!("  ")),
@@ -487,4 +488,211 @@ async fn check_invalid_inputs(db: Storage) {
         records[0].entries[0].original,
         Some(Money::new(2000, "JPY"))
     );
+}
+
+async fn edit_description(s: &Server, token: &str, ledger: Uuid) -> Value {
+    let found = s
+        .call(token, "search_transactions", json!({"ledger_id":ledger}))
+        .await;
+    let t = &found["items"][0];
+    assert!(t["version"].is_string());
+    let edit = json!({"transaction_id":t["transaction_id"],"version":t["version"],"description":"Corrected"});
+    s.call(token, UPDATE, batch(ledger, "fix", json!([edit])))
+        .await
+}
+
+#[tokio::test]
+async fn historical_edits_retain_inactive_lines() {
+    on_each_database(|db| async move {
+        let (owner, ledger) = user_ledger(&db, "owner").await;
+        let cash = account(&db, ledger, "Cash", AccountType::Asset).await;
+        let food = account(&db, ledger, "Food", AccountType::Expense).await;
+        let s = Server::start(&db, owner).await;
+        let token = s.write_token(ledger).await;
+        s.call(
+            &token,
+            CREATE,
+            batch(ledger, "create", json!([posting(cash, food)])),
+        )
+        .await;
+        let before = db.transactions.list(ledger).await.unwrap().pop().unwrap();
+        db.accounts.toggle_active(ledger, food).await.unwrap();
+        let result = edit_description(&s, &token, ledger).await;
+        assert_eq!(result["results"][0]["transaction_id"], json!(before.id));
+        let after = db.transactions.list(ledger).await.unwrap().pop().unwrap();
+        assert_eq!(after.entries, before.entries);
+        assert_eq!(after.description, "Corrected");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn migrated_owned_import_without_assignment_keeps_its_link() {
+    use diesel::{connection::SimpleConnection, Connection, SqliteConnection};
+    let path = std::env::temp_dir().join(format!("oxiledger-{}.db", Uuid::new_v4()));
+    let _cleanup = test_support::Cleanup::SqliteFile(path.clone());
+    let url = path.to_str().unwrap();
+    let db = Storage::connect(url).await.unwrap();
+    let (owner, ledger) = user_ledger(&db, "owner").await;
+    let cash = account(&db, ledger, "Cash", AccountType::Asset).await;
+    let food = account(&db, ledger, "Food", AccountType::Expense).await;
+    let (bank, id) =
+        pending_bank_transaction(&db, owner, Some(assign(ledger, cash)), "-12.5").await;
+    let entries = vec![
+        linked_entry(cash, EntryType::Credit, "12.5", id),
+        entry(food, EntryType::Debit, "12.5"),
+    ];
+    let transaction = db
+        .transactions
+        .create(ledger, owner, draft(day(5), "Market", entries))
+        .await
+        .unwrap();
+    SqliteConnection::establish(url)
+        .unwrap()
+        .batch_execute("UPDATE bank_transactions SET assignment_id = NULL")
+        .unwrap();
+    let s = Server::start(&db, owner).await;
+    let token = s.write_token(ledger).await;
+    let result = edit_description(&s, &token, ledger).await;
+    assert_eq!(result["results"][0]["transaction_id"], json!(transaction));
+    assert_eq!(status_of(&db, owner, bank, id).await, "linked");
+}
+
+#[tokio::test]
+async fn sqlite_legacy_reference_survives_web_and_agent_edits() {
+    use crate::{
+        models::transaction::CreateTransactionRequest, pages::transactions::new::transaction_draft,
+    };
+    let db = Storage::connect(":memory:").await.unwrap();
+    let (owner, ledger) = user_ledger(&db, "owner").await;
+    let cash = account(&db, ledger, "Cash", AccountType::Asset).await;
+    let food = account(&db, ledger, "Food", AccountType::Expense).await;
+    let mut old = draft(
+        day(1),
+        "Market",
+        vec![
+            entry(cash, EntryType::Credit, "1"),
+            entry(food, EntryType::Debit, "1"),
+        ],
+    );
+    old.reference = Some("R".repeat(101));
+    let id = db
+        .transactions
+        .create(ledger, owner, old.clone())
+        .await
+        .unwrap();
+    let access = LedgerAccess::test_access(owner, ledger, LedgerRole::Owner, "EUR");
+    let request = CreateTransactionRequest {
+        date: old.date,
+        description: "Updated".into(),
+        reference: old.reference.clone(),
+        entries: old.entries,
+    };
+    let updated = transaction_draft(&db, request, &access, Some(id))
+        .await
+        .unwrap();
+    db.transactions.update(ledger, id, updated).await.unwrap();
+    let s = Server::start(&db, owner).await;
+    let result = edit_description(&s, &s.write_token(ledger).await, ledger).await;
+    assert_eq!(result["results"][0]["transaction_id"], json!(id));
+    assert_eq!(
+        db.transactions
+            .find(ledger, id)
+            .await
+            .unwrap()
+            .unwrap()
+            .reference,
+        old.reference
+    );
+}
+
+#[tokio::test]
+async fn account_balance_overflow_rolls_back() {
+    on_each_database(|db| async move {
+        let (owner, ledger) = user_ledger(&db, "owner").await;
+        let cash = account(&db, ledger, "Cash", AccountType::Asset).await;
+        let food = account(&db, ledger, "Food", AccountType::Expense).await;
+        let s = Server::start(&db, owner).await;
+        let token = s.write_token(ledger).await;
+        let items: Vec<_> = ["92233720368547758.07", "0.01"]
+            .into_iter()
+            .map(|amount| {
+                let mut item = posting(cash, food);
+                for line in item["entries"].as_array_mut().unwrap() {
+                    line["amount"] = json!(amount);
+                }
+                item
+            })
+            .collect();
+        let mut args = batch(ledger, "overflow", json!(items));
+        args["dry_run"] = json!(true);
+        let preview = s.call(&token, CREATE, args.clone()).await;
+        args["dry_run"] = json!(false);
+        let saved = s.call(&token, CREATE, args).await;
+        let accounts = s
+            .call(&token, "list_accounts", json!({"ledger_id":ledger}))
+            .await;
+        assert!(
+            preview.is_null() && saved.is_null() && accounts["rows"].is_array(),
+            "{preview} {saved} {accounts}"
+        );
+        assert!(db.transactions.list(ledger).await.unwrap().is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn account_versions_are_available_past_the_first_thousand() {
+    let db = Storage::connect(":memory:").await.unwrap();
+    let (owner, ledger) = user_ledger(&db, "owner").await;
+    for _ in 0..1000 {
+        account(&db, ledger, "Account", AccountType::Expense).await;
+    }
+    let s = Server::start(&db, owner).await;
+    let token = s.write_token(ledger).await;
+    let create = json!({"action":"create","account":{"name":"Zebra","account_type":"Expense"}});
+    let saved = s
+        .call(&token, MANAGE, batch(ledger, "create", json!([create])))
+        .await;
+    let id = &saved["results"][0]["account_id"];
+    assert!(id.is_string());
+    let page = s
+        .call(&token, "list_accounts", json!({"ledger_id":ledger}))
+        .await;
+    assert!(page["next_cursor"].is_string());
+    let next = s
+        .call(
+            &token,
+            "list_accounts",
+            json!({"ledger_id":ledger,"cursor":page["next_cursor"]}),
+        )
+        .await;
+    assert_eq!(&next["rows"][0]["account_id"], id);
+    assert!(next["rows"][0]["version"].is_string());
+}
+
+#[tokio::test]
+async fn metadata_edits_do_not_repost_large_journals() {
+    let db = Storage::connect(":memory:").await.unwrap();
+    let (owner, ledger) = user_ledger(&db, "owner").await;
+    let cash = account(&db, ledger, "Cash", AccountType::Asset).await;
+    let food = account(&db, ledger, "Food", AccountType::Expense).await;
+    let mut lines = vec![entry(food, EntryType::Debit, "0.01"); 100];
+    lines.push(entry(cash, EntryType::Credit, "1"));
+    let id = db
+        .transactions
+        .create(ledger, owner, draft(day(1), "Split", lines))
+        .await
+        .unwrap();
+    let before = db.transactions.find(ledger, id).await.unwrap().unwrap();
+    let s = Server::start(&db, owner).await;
+    let result = edit_description(&s, &s.write_token(ledger).await, ledger).await;
+    assert_eq!(result["results"][0]["transaction_id"], json!(id));
+    let after = db.transactions.find(ledger, id).await.unwrap().unwrap();
+    assert_eq!(after.description, "Corrected");
+    assert!(before
+        .entries
+        .iter()
+        .map(|e| e.id)
+        .eq(after.entries.iter().map(|e| e.id)));
 }

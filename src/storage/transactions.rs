@@ -27,14 +27,9 @@ impl TransactionDraft {
                 "Use a date between 0001-01-01 and 9999-12-31".into(),
             ));
         }
-        if req.description.trim().is_empty()
-            || req
-                .reference
-                .as_ref()
-                .is_some_and(|s| s.trim().chars().count() > 100)
-        {
+        if req.description.trim().is_empty() {
             return Err(StorageError::Conflict(
-                "Provide a description and limit the reference to 100 characters".into(),
+                "Provide a transaction description".into(),
             ));
         }
         if req.description.contains('\0')

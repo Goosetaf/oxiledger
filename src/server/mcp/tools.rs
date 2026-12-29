@@ -123,14 +123,17 @@ struct Ledger {
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct LedgerQuery {
+struct AccountQuery {
     ledger_id: Uuid,
+    cursor: Option<String>,
 }
 #[derive(Serialize, JsonSchema)]
 struct LedgerRows<T> {
     ledger_id: Uuid,
     currency: String,
     rows: Vec<T>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_cursor: Option<String>,
 }
 #[derive(Serialize, JsonSchema)]
 struct Account {
@@ -336,24 +339,41 @@ impl Tools {
     }
 
     #[tool(
-        description = "All accounts including inactive, with current posted balances. Decimal strings in ledger currency, debit positive, credit negative (liabilities normally negative). If names repeat, ask which account code or ID the user means before choosing.",
+        description = "Accounts including inactive, with current posted balances. Up to 1000 per page. Pass next_cursor as cursor until absent. Decimal strings in ledger currency, debit positive, credit negative (liabilities normally negative). If names repeat, ask which account code or ID the user means before choosing.",
         annotations(read_only_hint = true)
     )]
     async fn list_accounts(
         &self,
-        Parameters(q): Parameters<LedgerQuery>,
+        Parameters(q): Parameters<AccountQuery>,
     ) -> Result<Json<LedgerRows<Account>>, String> {
         let access = self.access(q.ledger_id).await?;
         const MAX_ACCOUNTS: usize = 1000;
-        let accounts = self
+        let after = q
+            .cursor
+            .map(|c| {
+                URL_SAFE_NO_PAD
+                    .decode(c)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                    .ok_or(CURSOR)
+            })
+            .transpose()?;
+        let mut accounts = self
             .db
             .accounts
-            .list_with_balances(access.ledger_id(), (MAX_ACCOUNTS + 1) as i64)
+            .list_with_balances(access.ledger_id(), (MAX_ACCOUNTS + 1) as i64, after)
             .await
             .map_err(failed)?;
-        if accounts.len() > MAX_ACCOUNTS {
-            return Err("Over 1000 accounts. Use get_account_activity with filters.".into());
-        }
+        let next_cursor = if accounts.len() > MAX_ACCOUNTS {
+            accounts.truncate(MAX_ACCOUNTS);
+            let last = &accounts.last().ok_or(CURSOR)?.account;
+            Some(
+                URL_SAFE_NO_PAD
+                    .encode(serde_json::to_vec(&(&last.name, last.id)).map_err(|_| CURSOR)?),
+            )
+        } else {
+            None
+        };
         let rows = accounts
             .into_iter()
             .map(|a| {
@@ -370,6 +390,7 @@ impl Tools {
             })
             .collect::<Result<Vec<_>, String>>()?;
         Ok(Json(LedgerRows {
+            next_cursor,
             ledger_id: q.ledger_id,
             currency: access.base_currency().into(),
             rows,
@@ -392,6 +413,7 @@ impl Tools {
         let buckets = self.db.accounts.activity(q).await.map_err(failed)?;
         let rows = activity::rows(buckets, from, to, interval, access.base_currency())?;
         Ok(Json(LedgerRows {
+            next_cursor: None,
             ledger_id: access.ledger_id(),
             currency: access.base_currency().into(),
             rows,

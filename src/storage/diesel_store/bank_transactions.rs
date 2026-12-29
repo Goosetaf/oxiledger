@@ -682,12 +682,15 @@ pub(super) fn link_info(
             .filter(
                 bank_account_assignments::ledger_id
                     .nullable()
-                    .eq(Some(Id(ledger_id))),
-            )
-            .filter(
-                bank_account_assignments::bank_account_id
-                    .nullable()
-                    .eq(bank_transactions::bank_account_id.nullable()),
+                    .eq(Some(Id(ledger_id)))
+                    .and(
+                        bank_account_assignments::bank_account_id
+                            .nullable()
+                            .eq(bank_transactions::bank_account_id.nullable()),
+                    )
+                    .or(bank_transactions::assignment_id
+                        .is_null()
+                        .and(journal_entries::transaction_id.is_not_null())),
             );
     }
     let rows = query.load::<Row>(conn)?;

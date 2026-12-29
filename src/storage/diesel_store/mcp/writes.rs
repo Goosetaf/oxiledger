@@ -8,9 +8,12 @@ use super::super::{
     accounts, bank_transactions,
     connection::DbConnection,
     ledgers::{lock_ledger_state, LockMode},
-    schema::{accounts as account_rows, currencies, ledger_members, mcp_grants, mcp_writes},
+    schema::{
+        accounts as account_rows, currencies, journal_entries, ledger_members, mcp_grants,
+        mcp_writes,
+    },
     transactions,
-    types::{Id, Json, Timestamp},
+    types::{DbMinorSum, Id, Json, MinorSum, Timestamp},
 };
 use crate::{
     models::{
@@ -99,12 +102,14 @@ pub(super) fn execute(
         ledger,
         currency,
         dry_run,
+        affected: HashSet::new(),
     };
     let results = match write.changes {
         Changes::Accounts(items) => apply(items, |item| batch.account(item)),
-        Changes::Create(items) => apply(items, |item| batch.post(item.request()?, None)),
+        Changes::Create(items) => apply(items, |item| batch.post(item.request()?, Save::Create)),
         Changes::Update(items) => apply(items, |item| batch.edit(item)),
     }?;
+    batch.check_totals()?;
     let receipt = Receipt {
         ledger_id: ledger,
         dry_run,
@@ -152,6 +157,23 @@ struct Bookkeeping<'a> {
     ledger: Uuid,
     currency: String,
     dry_run: bool,
+    affected: HashSet<Id>,
+}
+
+#[derive(Clone, Copy)]
+enum Save {
+    Create,
+    Replace(Uuid),
+    Header(Uuid),
+}
+
+impl Save {
+    fn current(self) -> Option<Uuid> {
+        match self {
+            Self::Create => None,
+            Self::Replace(id) | Self::Header(id) => Some(id),
+        }
+    }
 }
 
 fn check_version(value: &impl serde::Serialize, expected: &str) -> StorageResult<()> {
@@ -164,6 +186,26 @@ fn check_version(value: &impl serde::Serialize, expected: &str) -> StorageResult
 }
 
 impl Bookkeeping<'_> {
+    fn check_totals(&mut self) -> StorageResult<()> {
+        if self.affected.is_empty() {
+            return Ok(());
+        }
+        use diesel::dsl::sql;
+        journal_entries::table
+            .filter(journal_entries::ledger_id.eq(Id(self.ledger)))
+            .filter(journal_entries::account_id.eq_any(&self.affected))
+            .group_by(journal_entries::account_id)
+            .select((
+                sql::<DbMinorSum>("SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END)"),
+                sql::<DbMinorSum>("SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END)"),
+            ))
+            .load::<(MinorSum, MinorSum)>(self.conn)
+            .map_err(|_| {
+                conflict("Account totals exceed the supported range. No changes saved.")
+            })?;
+        Ok(())
+    }
+
     fn account(&mut self, action: AccountChange) -> StorageResult<ChangeResult> {
         let ledger = self.ledger;
         match action {
@@ -218,21 +260,23 @@ impl Bookkeeping<'_> {
             .pop()
             .ok_or_else(|| conflict("Transaction unavailable in this ledger"))?;
         check_version(&old, &edit.version)?;
-        let links: Vec<_> = old
-            .entries
-            .iter()
-            .filter_map(|e| e.bank_transaction_id)
-            .collect();
+        let save = if edit.entries.is_some() {
+            Save::Replace(id)
+        } else {
+            Save::Header(id)
+        };
         let entries = match edit.entries {
             Some(lines) => {
                 if lines.len() > 100
-                    || links
-                        .iter()
-                        .any(|id| !lines.iter().any(|l| l.bank_transaction_id == Some(*id)))
+                    || old.entries.iter().any(|e| {
+                        e.bank_transaction_id.is_some()
+                            && !lines.iter().any(|line| {
+                                line.bank_transaction_id == e.bank_transaction_id
+                                    && line.account_id == e.account_id
+                            })
+                    })
                 {
-                    return Err(conflict(
-                        "Supply at most 100 entries and preserve all existing links",
-                    ));
+                    return Err(conflict("Supply at most 100 entries and preserve all existing links on their original accounts"));
                 }
                 lines
                     .into_iter()
@@ -259,14 +303,14 @@ impl Bookkeeping<'_> {
                 reference: edit.reference.or(old.reference),
                 entries,
             },
-            Some(id),
+            save,
         )
     }
 
     fn post(
         &mut self,
         request: CreateTransactionRequest,
-        current: Option<Uuid>,
+        save: Save,
     ) -> StorageResult<ChangeResult> {
         let draft = TransactionDraft::prepare(request, &self.currency)?;
         let ids = draft.bank_ids();
@@ -277,27 +321,30 @@ impl Bookkeeping<'_> {
             }
             let rows =
                 bank_transactions::link_info(self.conn, self.ledger, ids, Some(self.grant.user))?;
-            draft.validate_links(rows, current)?;
+            draft.validate_links(rows, save.current())?;
         }
-        let accounts: HashSet<_> = draft.entries.iter().map(|e| Id(e.account_id)).collect();
-        let active = account_rows::table
-            .filter(account_rows::ledger_id.eq(Id(self.ledger)))
-            .filter(account_rows::id.eq_any(&accounts))
-            .filter(account_rows::is_active.eq(true))
-            .count()
-            .get_result::<i64>(self.conn)?;
-        if active as usize != accounts.len() {
-            return Err(conflict("Use active accounts in this ledger"));
-        }
-        for original in draft.entries.iter().filter_map(|e| e.original.as_ref()) {
-            if currencies::table
-                .find(&original.currency)
+        if !matches!(save, Save::Header(_)) {
+            let accounts: HashSet<_> = draft.entries.iter().map(|e| Id(e.account_id)).collect();
+            let active = account_rows::table
+                .filter(account_rows::ledger_id.eq(Id(self.ledger)))
+                .filter(account_rows::id.eq_any(&accounts))
+                .filter(account_rows::is_active.eq(true))
                 .count()
-                .get_result::<i64>(self.conn)?
-                == 0
-            {
-                return Err(conflict("Unsupported original currency"));
+                .get_result::<i64>(self.conn)?;
+            if active as usize != accounts.len() {
+                return Err(conflict("Use active accounts in this ledger"));
             }
+            for original in draft.entries.iter().filter_map(|e| e.original.as_ref()) {
+                if currencies::table
+                    .find(&original.currency)
+                    .count()
+                    .get_result::<i64>(self.conn)?
+                    == 0
+                {
+                    return Err(conflict("Unsupported original currency"));
+                }
+            }
+            self.affected.extend(accounts);
         }
         let currency = self.currency.clone();
         let total = crate::models::currency::Money::new(
@@ -310,8 +357,18 @@ impl Bookkeeping<'_> {
             &currency,
         )
         .input_amount();
-        if let Some(transaction_id) = current {
-            transactions::update(self.conn, self.ledger, transaction_id, draft)?;
+        if let Some(transaction_id) = save.current() {
+            if matches!(save, Save::Header(_)) {
+                transactions::update_header(
+                    self.conn,
+                    self.ledger,
+                    transaction_id,
+                    &draft,
+                    Timestamp::now(),
+                )?;
+            } else {
+                transactions::update(self.conn, self.ledger, transaction_id, draft)?;
+            }
             Ok(ChangeResult::Edit {
                 transaction_id,
                 total,

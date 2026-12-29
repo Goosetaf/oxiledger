@@ -81,7 +81,10 @@ fn load_accounts(
 
 enum BalanceSelection {
     Active,
-    All { limit: i64 },
+    All {
+        limit: i64,
+        after: Option<(String, Uuid)>,
+    },
     One(Id),
 }
 
@@ -107,7 +110,17 @@ fn load_balances(
         BalanceSelection::Active => query
             .filter(accounts::is_active.eq(true))
             .order((coalesce(accounts::code, ""), accounts::name)),
-        BalanceSelection::All { limit } => query.order((accounts::name, accounts::id)).limit(limit),
+        BalanceSelection::All { limit, after } => {
+            let mut query = query.order((accounts::name, accounts::id)).limit(limit);
+            if let Some((name, id)) = after {
+                query = query.filter(
+                    accounts::name
+                        .gt(name.clone())
+                        .or(accounts::name.eq(name).and(accounts::id.gt(Id(id)))),
+                );
+            }
+            query
+        }
         BalanceSelection::One(id) => query.filter(accounts::id.eq(id)),
     };
     let rows = query.load::<(AccountRow, Option<MinorSum>)>(conn)?;
@@ -375,13 +388,14 @@ impl AccountRepository for AccountStore {
         &self,
         ledger_id: Uuid,
         limit: i64,
+        after: Option<(String, Uuid)>,
     ) -> StorageResult<Vec<AccountWithBalance>> {
         self.db
             .run(move |conn| {
                 Ok(load_balances(
                     conn,
                     ledger_id,
-                    BalanceSelection::All { limit },
+                    BalanceSelection::All { limit, after },
                 )?)
             })
             .await
