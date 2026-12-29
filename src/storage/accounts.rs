@@ -28,16 +28,6 @@ impl TryFrom<CreateAccountRequest> for AccountDraft {
             return Err("Account name cannot be empty".into());
         }
 
-        if name.chars().count() > 255
-            || req
-                .code
-                .as_ref()
-                .is_some_and(|s| s.trim().chars().count() > 20)
-        {
-            return Err(
-                "Use at most 255 characters for the account name and 20 for its code".into(),
-            );
-        }
         if name.contains('\0')
             || req
                 .code

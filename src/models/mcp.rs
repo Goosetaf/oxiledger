@@ -88,10 +88,6 @@ impl Scope {
 pub struct Scopes(BTreeSet<Scope>);
 
 impl Scopes {
-    pub fn can_write(&self) -> bool {
-        self.contains(Scope::WriteAccounts) || self.contains(Scope::WriteTransactions)
-    }
-
     pub fn contains(&self, area: Scope) -> bool {
         self.0.contains(&area)
     }
@@ -99,6 +95,10 @@ impl Scopes {
 
 #[cfg(feature = "server")]
 impl Scopes {
+    pub fn can_write(&self) -> bool {
+        self.contains(Scope::WriteAccounts) || self.contains(Scope::WriteTransactions)
+    }
+
     pub fn read_only() -> Self {
         Self(Scope::READ.into())
     }

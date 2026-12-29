@@ -649,6 +649,7 @@ pub(super) fn link_info(
         String,
         Option<Id>,
         Option<Id>,
+        Option<Id>,
     );
 
     let mut query = bank_transactions::table
@@ -667,6 +668,7 @@ pub(super) fn link_info(
             bank_transactions::status,
             bank_account_assignments::internal_account_id.nullable(),
             journal_entries::transaction_id.nullable(),
+            journal_entries::account_id.nullable(),
         ))
         .into_boxed();
     if let Some(user) = owner {
@@ -698,13 +700,22 @@ pub(super) fn link_info(
     Ok(rows
         .into_iter()
         .map(
-            |(id, date, amount, currency, status, internal_account_id, linked_transaction_id)| {
+            |(
+                id,
+                date,
+                amount,
+                currency,
+                status,
+                internal_account_id,
+                linked_transaction_id,
+                linked_account_id,
+            )| {
                 BankTransactionLinkInfo {
                     id: id.0,
                     date,
                     amount: Money::new(amount.0, currency),
                     status,
-                    internal_account_id: internal_account_id.map(|id| id.0),
+                    internal_account_id: linked_account_id.or(internal_account_id).map(|id| id.0),
                     linked_transaction_id: linked_transaction_id.map(|id| id.0),
                 }
             },

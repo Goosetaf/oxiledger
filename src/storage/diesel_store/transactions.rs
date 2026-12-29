@@ -536,7 +536,7 @@ fn load_transactions(
     if matches!(selection, TransactionSelection::Page(_)) && rows.len() > MAX_PAGE_ENTRIES as usize
     {
         return Err(StorageError::Conflict(
-            "Too many journal entries. Reduce the page size.".into(),
+            "MCP can read at most 2,000 journal entries per page. Reduce the page size or use the app for larger individual transactions.".into(),
         ));
     }
     let mut transactions = group_by_transaction(rows);

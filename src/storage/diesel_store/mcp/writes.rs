@@ -17,6 +17,7 @@ use super::super::{
 };
 use crate::{
     models::{
+        account::{Account, CreateAccountRequest},
         ledger::LedgerRole,
         mcp::Scope,
         transaction::{CreateTransactionRequest, JournalEntryInput},
@@ -106,7 +107,10 @@ pub(super) fn execute(
     };
     let results = match write.changes {
         Changes::Accounts(items) => apply(items, |item| batch.account(item)),
-        Changes::Create(items) => apply(items, |item| batch.post(item.request()?, Save::Create)),
+        Changes::Create(items) => apply(items, |item| {
+            check_reference(item.reference.as_deref())?;
+            batch.post(item.request()?, Save::Create)
+        }),
         Changes::Update(items) => apply(items, |item| batch.edit(item)),
     }?;
     batch.check_totals()?;
@@ -160,20 +164,42 @@ struct Bookkeeping<'a> {
     affected: HashSet<Id>,
 }
 
-#[derive(Clone, Copy)]
 enum Save {
     Create,
-    Replace(Uuid),
+    Replace(Uuid, Vec<JournalEntryInput>),
     Header(Uuid),
 }
 
 impl Save {
-    fn current(self) -> Option<Uuid> {
+    fn current(&self) -> Option<Uuid> {
         match self {
             Self::Create => None,
-            Self::Replace(id) | Self::Header(id) => Some(id),
+            Self::Replace(id, _) | Self::Header(id) => Some(*id),
         }
     }
+}
+
+fn check_reference(reference: Option<&str>) -> StorageResult<()> {
+    if reference.is_some_and(|s| s.trim().chars().count() > 100) {
+        return Err(conflict("Use at most 100 characters for the reference"));
+    }
+    Ok(())
+}
+
+fn account_draft(
+    request: CreateAccountRequest,
+    previous: Option<&Account>,
+) -> StorageResult<AccountDraft> {
+    let draft = AccountDraft::try_from(request).map_err(StorageError::Conflict)?;
+    if draft.name.chars().count() > 255 && previous.is_none_or(|a| a.name != draft.name) {
+        return Err(conflict("Use at most 255 characters for the account name"));
+    }
+    if draft.code.as_ref().is_some_and(|s| s.chars().count() > 20)
+        && previous.is_none_or(|a| a.code != draft.code)
+    {
+        return Err(conflict("Use at most 20 characters for the account code"));
+    }
+    Ok(draft)
 }
 
 fn check_version(value: &impl serde::Serialize, expected: &str) -> StorageResult<()> {
@@ -210,7 +236,7 @@ impl Bookkeeping<'_> {
         let ledger = self.ledger;
         match action {
             AccountChange::Create { account } => {
-                let draft = AccountDraft::try_from(account).map_err(StorageError::Conflict)?;
+                let draft = account_draft(account, None)?;
                 let saved = accounts::create(self.conn, ledger, draft)?;
                 Ok(ChangeResult::Create {
                     account_id: (!self.dry_run).then_some(saved.id),
@@ -222,8 +248,8 @@ impl Bookkeeping<'_> {
                 version,
                 account,
             } => {
-                self.check_account(account_id, &version)?;
-                let draft = AccountDraft::try_from(account).map_err(StorageError::Conflict)?;
+                let previous = self.check_account(account_id, &version)?;
+                let draft = account_draft(account, Some(&previous))?;
                 let name = draft.name.clone();
                 accounts::update(self.conn, ledger, account_id, draft)?;
                 Ok(ChangeResult::Update { account_id, name })
@@ -232,7 +258,7 @@ impl Bookkeeping<'_> {
                 account_id,
                 version,
             } => {
-                if self.check_account(account_id, &version)? {
+                if self.check_account(account_id, &version)?.is_active {
                     accounts::toggle_active(self.conn, ledger, account_id)?;
                 }
                 Ok(ChangeResult::Archive { account_id })
@@ -240,11 +266,11 @@ impl Bookkeeping<'_> {
         }
     }
 
-    fn check_account(&mut self, id: Uuid, version: &str) -> StorageResult<bool> {
+    fn check_account(&mut self, id: Uuid, version: &str) -> StorageResult<Account> {
         let account = accounts::find(self.conn, self.ledger, id)?
             .ok_or_else(|| conflict("Account unavailable in this ledger"))?;
         check_version(&account, version)?;
-        Ok(account.is_active)
+        Ok(account)
     }
 
     fn edit(&mut self, edit: Edit) -> StorageResult<ChangeResult> {
@@ -260,41 +286,40 @@ impl Bookkeeping<'_> {
             .pop()
             .ok_or_else(|| conflict("Transaction unavailable in this ledger"))?;
         check_version(&old, &edit.version)?;
-        let save = if edit.entries.is_some() {
-            Save::Replace(id)
-        } else {
-            Save::Header(id)
-        };
-        let entries = match edit.entries {
+        if edit.reference != old.reference {
+            check_reference(edit.reference.as_deref())?;
+        }
+        let previous: Vec<_> = old
+            .entries
+            .into_iter()
+            .map(|e| JournalEntryInput {
+                account_id: e.account_id,
+                entry_type: e.entry_type,
+                amount: e.amount,
+                original: e.original,
+                memo: e.memo,
+                bank_transaction_id: e.bank_transaction_id,
+            })
+            .collect();
+        let (entries, save) = match edit.entries {
             Some(lines) => {
                 if lines.len() > 100
-                    || old.entries.iter().any(|e| {
+                    || previous.iter().any(|e| {
                         e.bank_transaction_id.is_some()
-                            && !lines.iter().any(|line| {
-                                line.bank_transaction_id == e.bank_transaction_id
-                                    && line.account_id == e.account_id
-                            })
+                            && !lines
+                                .iter()
+                                .any(|line| line.bank_transaction_id == e.bank_transaction_id)
                     })
                 {
                     return Err(conflict("Supply at most 100 entries and preserve all existing links on their original accounts"));
                 }
-                lines
+                let entries = lines
                     .into_iter()
                     .map(|line| line.parse(&self.currency))
-                    .collect::<StorageResult<_>>()?
+                    .collect::<StorageResult<_>>()?;
+                (entries, Save::Replace(id, previous))
             }
-            None => old
-                .entries
-                .into_iter()
-                .map(|e| JournalEntryInput {
-                    account_id: e.account_id,
-                    entry_type: e.entry_type,
-                    amount: e.amount,
-                    original: e.original,
-                    memo: e.memo,
-                    bank_transaction_id: e.bank_transaction_id,
-                })
-                .collect(),
+            None => (previous, Save::Header(id)),
         };
         self.post(
             CreateTransactionRequest {
@@ -310,7 +335,7 @@ impl Bookkeeping<'_> {
     fn post(
         &mut self,
         request: CreateTransactionRequest,
-        save: Save,
+        mut save: Save,
     ) -> StorageResult<ChangeResult> {
         let draft = TransactionDraft::prepare(request, &self.currency)?;
         let ids = draft.bank_ids();
@@ -329,10 +354,21 @@ impl Bookkeeping<'_> {
                 .filter(account_rows::ledger_id.eq(Id(self.ledger)))
                 .filter(account_rows::id.eq_any(&accounts))
                 .filter(account_rows::is_active.eq(true))
-                .count()
-                .get_result::<i64>(self.conn)?;
-            if active as usize != accounts.len() {
-                return Err(conflict("Use active accounts in this ledger"));
+                .select(account_rows::id)
+                .load::<Id>(self.conn)?;
+            for entry in &draft.entries {
+                if active.contains(&Id(entry.account_id)) {
+                    continue;
+                }
+                if let Save::Replace(_, previous) = &mut save {
+                    if let Some(index) = previous.iter().position(|old| old == entry) {
+                        previous.swap_remove(index);
+                        continue;
+                    }
+                }
+                return Err(conflict(
+                    "Use active accounts in this ledger for new or changed entries",
+                ));
             }
             for original in draft.entries.iter().filter_map(|e| e.original.as_ref()) {
                 if currencies::table

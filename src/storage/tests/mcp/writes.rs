@@ -528,6 +528,15 @@ async fn historical_edits_retain_inactive_lines() {
 
 #[tokio::test]
 async fn migrated_owned_import_without_assignment_keeps_its_link() {
+    migrated_link(false).await;
+}
+
+#[tokio::test]
+async fn migrated_link_keeps_its_original_line_after_remapping() {
+    migrated_link(true).await;
+}
+
+async fn migrated_link(remapped: bool) {
     use diesel::{connection::SimpleConnection, Connection, SqliteConnection};
     let path = std::env::temp_dir().join(format!("oxiledger-{}.db", Uuid::new_v4()));
     let _cleanup = test_support::Cleanup::SqliteFile(path.clone());
@@ -547,9 +556,15 @@ async fn migrated_owned_import_without_assignment_keeps_its_link() {
         .create(ledger, owner, draft(day(5), "Market", entries))
         .await
         .unwrap();
+    let setup = if remapped {
+        let savings = account(&db, ledger, "Savings", AccountType::Asset).await;
+        format!("UPDATE bank_account_assignments SET internal_account_id = '{savings}'")
+    } else {
+        "UPDATE bank_transactions SET assignment_id = NULL".into()
+    };
     SqliteConnection::establish(url)
         .unwrap()
-        .batch_execute("UPDATE bank_transactions SET assignment_id = NULL")
+        .batch_execute(&setup)
         .unwrap();
     let s = Server::start(&db, owner).await;
     let token = s.write_token(ledger).await;
@@ -695,4 +710,139 @@ async fn metadata_edits_do_not_repost_large_journals() {
         .iter()
         .map(|e| e.id)
         .eq(after.entries.iter().map(|e| e.id)));
+}
+
+#[tokio::test]
+async fn reclassify_without_changing_the_archived_line() {
+    on_each_database(reclassify_archived).await;
+}
+
+async fn reclassify_archived(db: Storage) {
+    let (owner, ledger) = user_ledger(&db, "owner").await;
+    let cash = account(&db, ledger, "Closed", AccountType::Asset).await;
+    let food = account(&db, ledger, "Food", AccountType::Expense).await;
+    let books = account(&db, ledger, "Books", AccountType::Expense).await;
+    let s = Server::start(&db, owner).await;
+    let token = s.write_token(ledger).await;
+    s.call(
+        &token,
+        CREATE,
+        batch(ledger, "add", json!([posting(cash, food)])),
+    )
+    .await;
+    db.accounts.toggle_active(ledger, cash).await.unwrap();
+    let data = s
+        .call(&token, "search_transactions", json!({"ledger_id":ledger}))
+        .await;
+    let t = &data["items"][0];
+    let fix = json!({"transaction_id":t["transaction_id"],"version":t["version"],"entries":posting(cash,books)["entries"]});
+    let mut invalid = fix.clone();
+    for line in invalid["entries"].as_array_mut().unwrap() {
+        line["amount"] = json!("13");
+    }
+    assert!(s
+        .call(&token, UPDATE, batch(ledger, "invalid", json!([invalid])))
+        .await
+        .is_null());
+    let saved = s
+        .call(&token, UPDATE, batch(ledger, "replace", json!([fix])))
+        .await;
+    assert_eq!(saved["results"][0]["action"], "edit");
+    assert_eq!(db.accounts.balance(ledger, books).await.unwrap(), 1250);
+}
+
+#[tokio::test]
+async fn long_legacy_account_fields_survive_description_changes() {
+    let db = Storage::connect(":memory:").await.unwrap();
+    let (owner, ledger) = user_ledger(&db, "owner").await;
+    let code = "x".repeat(21);
+    let account = db
+        .accounts
+        .create(
+            ledger,
+            account_draft("Wallet", Some(&code), AccountType::Asset),
+        )
+        .await
+        .unwrap();
+    let s = Server::start(&db, owner).await;
+    let token = s.write_token(ledger).await;
+    let result = s
+        .call(&token, "list_accounts", json!({"ledger_id":ledger}))
+        .await;
+    let change = json!({"action":"update","account_id":account.id,"version":result["rows"][0]["version"],
+        "account":{"name":"Wallet","code":code,"account_type":"Asset","description":"Personal cash"}});
+    let edited = s
+        .call(&token, MANAGE, batch(ledger, "edit", json!([change])))
+        .await;
+    assert_eq!(edited["results"][0]["action"], "update");
+    let after = db.accounts.find(ledger, account.id).await.unwrap().unwrap();
+    assert_eq!(after.code, Some(code));
+    assert_eq!(after.description.as_deref(), Some("Personal cash"));
+}
+
+#[tokio::test]
+async fn oversized_new_references_return_a_field_error() {
+    on_each_database(|db| async move {
+        let (owner, ledger) = user_ledger(&db, "owner").await;
+        let cash = account(&db, ledger, "Cash", AccountType::Asset).await;
+        let food = account(&db, ledger, "Food", AccountType::Expense).await;
+        let s = Server::start(&db, owner).await;
+        let token = s.write_token(ledger).await;
+        let mut item = posting(cash, food);
+        item["reference"] = json!("R".repeat(101));
+        let mut args = batch(ledger, "long", json!([item]));
+        for preview in [true, false] {
+            args["dry_run"] = json!(preview);
+            let response = s
+                .rpc(
+                    &token,
+                    "tools/call",
+                    json!({"name":CREATE,"arguments":args}),
+                )
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap();
+            assert!(
+                response.contains("reference") && response.contains("100"),
+                "{response}"
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn oversized_transactions_return_an_explicit_limit_instead_of_a_partial_version() {
+    let db = Storage::connect(":memory:").await.unwrap();
+    let (owner, ledger) = user_ledger(&db, "owner").await;
+    let cash = account(&db, ledger, "Cash", AccountType::Asset).await;
+    let food = account(&db, ledger, "Food", AccountType::Expense).await;
+    let mut entries = vec![entry(food, EntryType::Debit, "0.01"); 2000];
+    entries.push(entry(cash, EntryType::Credit, "20"));
+    db.transactions
+        .create(ledger, owner, draft(day(1), "Many", entries))
+        .await
+        .unwrap();
+    let s = Server::start(&db, owner).await;
+    let token = s.write_token(ledger).await;
+    let response = s
+        .rpc(
+            &token,
+            "tools/call",
+            json!({"name":"search_transactions","arguments":{"ledger_id":ledger,"limit":1}}),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(response["result"]["isError"], true);
+    assert!(response["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("2,000"));
 }
