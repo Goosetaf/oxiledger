@@ -23,6 +23,7 @@ OxiLedger uses environment variables for configuration. They are defined as foll
 | `DISABLE_PASSWORD_LOGIN`    | If set to `true` or `1`, disables password-based login and registration.                                  | `false`                         |
 | `ALLOW_REGISTRATION`        | If set to `true` or `1`, anyone can create an account with a username and password.                       | `false`                         |
 | `BASE_URL`                  | The base URL for the application, used in OIDC and bank sync redirect URIs. Leave off the trailing slash. | _null_                          |
+| `MCP_ORIGIN`                | Public origin for read-only MCP and OAuth, for example `https://ledger.example.org`.                       | _disabled_                      |
 | `IP`                        | The address the server listens on. The Docker image sets it to `0.0.0.0`.                                 | `127.0.0.1`                     |
 | `PORT`                      | The port the server listens on.                                                                           | `8080`                          |
 
@@ -45,6 +46,18 @@ Set `DATABASE_URL` to use another SQLite file or a PostgreSQL database:
 For an absolute SQLite path, write three slashes: `sqlite:///var/lib/oxiledger/oxiledger.db`.
 
 SQLite keeps recent changes in `-wal` and `-shm` files next to the database file. To back up, stop OxiLedger and copy the whole folder.
+
+### Read-only MCP
+
+Set `MCP_ORIGIN` to the public HTTPS origin, or a loopback origin for local development. Connect to `<MCP_ORIGIN>/mcp` with a Streamable HTTP client supporting OAuth dynamic registration, resource indicators and S256 PKCE. Sign in normally, verify the callback and select the ledgers and areas the agent may read. The same areas apply to each selected ledger. Review permissions or revoke access under **Customize → Agents**. To change permissions, revoke and reconnect.
+
+**Ledgers** (`ledgers:read`) lets the agent discover shared ledger IDs, names and currencies. Without it, give the agent a shared ledger ID from **Customize → Agents**. **Accounts** (`accounts:read`) includes balances and activity. **Transactions** (`transactions:read`) includes complete posted entries with account names. **Bank imports** (`bank_imports:read`) covers your stored imports, including pending items.
+
+Approved connections survive restarts. Access tokens last one hour. Clients that support refresh can renew automatically until you revoke access or 90 days pass without a refresh. Each renewal replaces both tokens. Omit `scope` on renewal or repeat the granted scopes. Use one server process for the browser sign-in flow.
+
+Restoring a backup can reactivate revoked connections. Before re-enabling MCP on a restored database, run `DELETE FROM mcp_grants` with foreign keys enabled. All clients will need to reconnect.
+
+Behind a proxy, forward `/.well-known/*`, `/oauth/*` and `/mcp`, preserve Host and Authorization, rate-limit registration and keep headers, query strings and bodies out of logs.
 
 ### Bank sync
 

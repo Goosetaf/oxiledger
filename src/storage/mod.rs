@@ -5,6 +5,7 @@ pub mod currencies;
 mod diesel_store;
 mod error;
 pub mod ledgers;
+pub mod mcp;
 pub mod sessions;
 pub mod transactions;
 pub mod users;
@@ -20,6 +21,7 @@ pub struct Storage {
     pub currencies: Arc<dyn currencies::CurrencyRepository>,
     pub users: Arc<dyn users::UserRepository>,
     pub sessions: Arc<dyn sessions::SessionRepository>,
+    pub mcp: Arc<dyn mcp::McpRepository>,
     pub ledgers: Arc<dyn ledgers::LedgerRepository>,
     pub accounts: Arc<dyn accounts::AccountRepository>,
     pub transactions: Arc<dyn transactions::TransactionRepository>,

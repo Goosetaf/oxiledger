@@ -1,3 +1,5 @@
+mod mcp;
+
 use crate::{
     components::ui::{button, Button, Card, Heading, Notice, Page, PageHeader, Tone},
     navigation::{Destination, NavPreferences, SHORTCUT_SLOTS},
@@ -78,6 +80,8 @@ pub fn Customize() -> Element {
                     }
                 }
             }
+
+            mcp::Agents {}
         }
     }
 }

@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, strum::EnumString)]
+#[cfg_attr(feature = "server", derive(schemars::JsonSchema))]
 pub enum AccountType {
     Asset,
     Liability,

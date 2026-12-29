@@ -1,5 +1,7 @@
 use async_trait::async_trait;
 use chrono::NaiveDate;
+use schemars::JsonSchema;
+use serde::Deserialize;
 use uuid::Uuid;
 
 use super::StorageResult;
@@ -28,6 +30,36 @@ pub struct BankTransactionLinkInfo {
     pub linked_transaction_id: Option<Uuid>,
 }
 
+#[derive(Deserialize, JsonSchema, strum::Display)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum BankStatus {
+    Pending,
+    Linked,
+    Dismissed,
+}
+
+pub struct BankSearch {
+    pub user_id: Uuid,
+    pub ledger_id: Uuid,
+    pub bank_account_id: Option<Uuid>,
+    pub from: Option<NaiveDate>,
+    pub to: Option<NaiveDate>,
+    pub status: Option<BankStatus>,
+    pub after: Option<(NaiveDate, Uuid)>,
+    pub limit: i64,
+}
+
+pub struct BankTransactionSummary {
+    pub id: Uuid,
+    pub bank_account_id: Uuid,
+    pub bank_account_name: Option<String>,
+    pub date: NaiveDate,
+    pub amount: Money,
+    pub description: String,
+    pub status: String,
+}
+
 #[async_trait]
 pub trait BankTransactionRepository: Send + Sync {
     async fn list_pending(
@@ -41,6 +73,8 @@ pub trait BankTransactionRepository: Send + Sync {
         user_id: Uuid,
         bank_account_id: Uuid,
     ) -> StorageResult<Vec<BankTransactionOverview>>;
+
+    async fn search(&self, query: BankSearch) -> StorageResult<Vec<BankTransactionSummary>>;
 
     async fn create(
         &self,
