@@ -33,10 +33,41 @@ impl Action {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NoticeSource {
+    LazySyncFailure,
+    Other,
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) struct AccountNotice {
+    pub(super) source: NoticeSource,
+    pub(super) tone: Tone,
+    pub(super) message: String,
+}
+
+impl AccountNotice {
+    pub(super) fn other(tone: Tone, message: impl Into<String>) -> Self {
+        Self {
+            source: NoticeSource::Other,
+            tone,
+            message: message.into(),
+        }
+    }
+
+    fn lazy_sync_failure(message: String) -> Self {
+        Self {
+            source: NoticeSource::LazySyncFailure,
+            tone: Tone::Warning,
+            message,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct BankAccountsContext {
     pub(super) accounts: Loader<Vec<BankAccountSummary>>,
-    pub(super) notices: Signal<HashMap<Uuid, (Tone, String)>>,
+    pub(super) notices: Signal<HashMap<Uuid, AccountNotice>>,
     pub(super) run: Callback<(Uuid, Action)>,
     running: Signal<HashMap<Uuid, Action>>,
 }
@@ -49,6 +80,34 @@ impl BankAccountsContext {
     pub(super) fn is_syncing(&self, id: Uuid) -> bool {
         self.action(id).is_some_and(Action::is_sync)
     }
+}
+
+fn apply_notice(
+    notices: &mut Signal<HashMap<Uuid, AccountNotice>>,
+    id: Uuid,
+    update: NoticeUpdate,
+) {
+    let mut map = notices.write();
+    match update {
+        NoticeUpdate::ClearFailure => {
+            if map
+                .get(&id)
+                .is_some_and(|n| n.source == NoticeSource::LazySyncFailure)
+            {
+                map.remove(&id);
+            }
+        }
+        NoticeUpdate::Set(notice) => {
+            map.insert(id, notice);
+        }
+        NoticeUpdate::Keep => {}
+    }
+}
+
+enum NoticeUpdate {
+    ClearFailure,
+    Set(AccountNotice),
+    Keep,
 }
 
 #[component]
@@ -66,7 +125,7 @@ pub fn BankAccountsLayout() -> Element {
         }
         running.write().insert(id, action);
         spawn(async move {
-            let (refresh, notice) = match action {
+            let (refresh, notice_update) = match action {
                 Action::Sync(SyncTrigger::Manual) => match sync_bank_account(id, Some(true)).await {
                     Ok(result) => {
                         let tone = if result.rejected_count > 0 {
@@ -74,52 +133,68 @@ pub fn BankAccountsLayout() -> Element {
                         } else {
                             Tone::Success
                         };
-                        (true, Some((tone, result.summary_message())))
+                        (
+                            true,
+                            NoticeUpdate::Set(AccountNotice::other(tone, result.summary_message())),
+                        )
                     }
-                    Err(err) => (false, Some((Tone::Error, err.to_string()))),
+                    Err(err) => (
+                        false,
+                        NoticeUpdate::Set(AccountNotice::other(Tone::Error, err.to_string())),
+                    ),
                 },
                 Action::Sync(SyncTrigger::Lazy) => match lazy_sync_bank_account(id).await {
                     Ok(LazySyncOutcome::Synced(result)) => {
-                        let notice = (result.rejected_count > 0)
-                            .then(|| (Tone::Warning, result.summary_message()));
-                        (true, notice)
+                        let update = if result.rejected_count > 0 {
+                            NoticeUpdate::Set(AccountNotice::other(
+                                Tone::Warning,
+                                result.summary_message(),
+                            ))
+                        } else {
+                            NoticeUpdate::ClearFailure
+                        };
+                        (true, update)
                     }
-                    Ok(LazySyncOutcome::RefreshedElsewhere) => (true, None),
-                    Ok(LazySyncOutcome::Skipped) => (false, None),
+                    Ok(LazySyncOutcome::RefreshedElsewhere | LazySyncOutcome::Skipped) => {
+                        (true, NoticeUpdate::Keep)
+                    }
                     Err(err) => (
                         false,
-                        Some((
-                            Tone::Warning,
-                            format!("Could not reload latest data from bank: {err}"),
-                        )),
+                        NoticeUpdate::Set(AccountNotice::lazy_sync_failure(format!(
+                            "Could not reload latest data from bank: {err}"
+                        ))),
                     ),
                 },
                 Action::Disconnect => match disconnect_bank_account(id).await {
                     Ok(_) => (
                         true,
-                        Some((
+                        NoticeUpdate::Set(AccountNotice::other(
                             Tone::Success,
-                            "Bank connection disconnected. The account is now manual.".to_string(),
+                            "Bank connection disconnected. The account is now manual.",
                         )),
                     ),
-                    Err(err) => (false, Some((Tone::Error, err.to_string()))),
+                    Err(err) => (
+                        false,
+                        NoticeUpdate::Set(AccountNotice::other(Tone::Error, err.to_string())),
+                    ),
                 },
                 Action::Remove => match delete_bank_account(id).await {
                     Ok(_) => {
                         if router().current::<Route>() == (Route::BankAccountDetail { id }) {
                             nav.replace(Route::BankAccounts {});
                         }
-                        (true, None)
+                        (true, NoticeUpdate::Keep)
                     }
-                    Err(err) => (false, Some((Tone::Error, err.to_string()))),
+                    Err(err) => (
+                        false,
+                        NoticeUpdate::Set(AccountNotice::other(Tone::Error, err.to_string())),
+                    ),
                 },
             };
             if refresh {
                 accounts.restart();
             }
-            if let Some(notice) = notice {
-                notices.write().insert(id, notice);
-            }
+            apply_notice(&mut notices, id, notice_update);
             running.write().remove(&id);
         });
     });

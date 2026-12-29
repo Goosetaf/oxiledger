@@ -44,6 +44,10 @@ pub async fn get_bank_account_balance(
 
         let (storage, user_id) = crate::server::auth::auth_context().await?;
 
+        let lazy_sync = crate::server::bank_sync_cache::lazy_sync_state(&storage, user_id, id)
+            .await
+            .map_err(ServerFnError::new)?;
+
         let account = storage
             .bank_accounts
             .find(user_id, id)
@@ -73,10 +77,6 @@ pub async fn get_bank_account_balance(
                 lazy_sync: LazySyncState::Idle,
             });
         }
-
-        let lazy_sync = crate::server::bank_sync_cache::lazy_sync_state(&storage, user_id, id)
-            .await
-            .map_err(ServerFnError::new)?;
 
         let difference = match (&account.balance, &account.assignment) {
             (Some(bank), Some(_)) => bank.checked_sub(&internal_balance),
@@ -359,8 +359,8 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                 }
             }
 
-            if let Some((tone, message)) = notices.read().get(&id) {
-                Notice { tone: *tone, "{message}" }
+            if let Some(notice) = notices.read().get(&id) {
+                Notice { tone: notice.tone, "{notice.message}" }
             }
 
             div { class: "grid items-start gap-8 @3xl:grid-cols-2",
@@ -599,7 +599,7 @@ fn BankTransactions(account: BankAccountSummary) -> Element {
         match dismiss_bank_transaction(txn_id).await {
             Ok(_) => transactions.restart(),
             Err(err) => {
-                notices.write().insert(id, (Tone::Error, err.to_string()));
+                notices.write().insert(id, super::layout::AccountNotice::other(Tone::Error, err.to_string()));
             }
         }
         working.write().remove(&txn_id);
@@ -614,7 +614,7 @@ fn BankTransactions(account: BankAccountSummary) -> Element {
         match restore_bank_transaction(txn_id).await {
             Ok(_) => transactions.restart(),
             Err(err) => {
-                notices.write().insert(id, (Tone::Error, err.to_string()));
+                notices.write().insert(id, super::layout::AccountNotice::other(Tone::Error, err.to_string()));
             }
         }
         working.write().remove(&txn_id);
