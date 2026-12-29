@@ -1,3 +1,5 @@
+mod mcp;
+
 use crate::{
     components::ui::{button, Button, Card, Heading, Notice, Page, PageHeader, Tone},
     navigation::{Destination, NavPreferences, SHORTCUT_SLOTS},
@@ -22,6 +24,8 @@ pub fn Customize() -> Element {
             if let Some(err) = store.save_error() {
                 Notice { tone: Tone::Error, "Not saved, so the change was undone: {err}" }
             }
+
+            mcp::McpConnections {}
 
             Card {
                 div { class: "flex items-center justify-between gap-3",

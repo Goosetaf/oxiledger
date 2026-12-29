@@ -1,0 +1,130 @@
+use axum::response::{Html, IntoResponse, Response};
+use dioxus::prelude::*;
+use reqwest::Url;
+use uuid::Uuid;
+
+use super::oauth::REFRESH_DAYS;
+use crate::{
+    components::{
+        auth::panel::AuthPanel,
+        ui::{
+            button::{button_classes, Kind, Size},
+            icon, Heading, Icon, Notice, Tone,
+        },
+    },
+    layouts::auth::AuthFrame,
+    models::user::CurrentUser,
+    FAVICON, STYLING,
+};
+
+fn page(title: &str, content: Element) -> Response {
+    let html = dioxus::ssr::render_element(rsx! {
+        head {
+            meta { charset: "utf-8" }
+            meta { name: "viewport", content: "width=device-width, initial-scale=1" }
+            title { "{title} · OxiLedger" }
+            link { rel: "icon", href: FAVICON }
+            link { rel: "stylesheet", href: "{STYLING}/main.css" }
+        }
+        body {
+            AuthFrame {
+                AuthPanel { subtitle: "MCP connection",
+                    {content}
+                }
+            }
+        }
+    });
+    Html(format!(r#"<!doctype html><html lang="en">{html}</html>"#)).into_response()
+}
+
+pub(super) fn login() -> Response {
+    let title = "Connect to OxiLedger";
+    page(
+        title,
+        rsx! {
+            Heading { "{title}" }
+            p { class: "text-t2", "Open the sign-in page in a new tab, then return here to choose which ledgers to share." }
+            a { class: button_classes(Kind::Primary, Size::Regular, ""), href: "/login", target: "_blank", rel: "noopener", "Sign in" }
+            p { class: "text-sm text-t3",
+                "Already signed in? "
+                a { class: "font-bold text-sun", href: "", "Continue" }
+            }
+        },
+    )
+}
+
+pub(super) fn outcome(url: &Url, error: Option<&str>) -> Response {
+    let title = if error.is_some() {
+        "Connection could not be approved"
+    } else {
+        "Access denied"
+    };
+    let origin = url.origin().ascii_serialization();
+    page(
+        title,
+        rsx! {
+            Heading { "{title}" }
+            if let Some(error) = error {
+                Notice { tone: Tone::Error, "The client sent an invalid request ({error}). No access was granted." }
+            } else {
+                p { class: "text-t2", "No data was shared. You can close this tab or return to the client." }
+            }
+            a { class: button_classes(Kind::Neutral, Size::Regular, "wrap-anywhere"), href: url.as_str(), "Return to {origin}" }
+        },
+    )
+}
+
+pub(super) fn consent(
+    current: CurrentUser,
+    redirect: &Url,
+    nonce: Uuid,
+    invalid_selection: bool,
+) -> Response {
+    let title = "Allow read access?";
+    page(
+        title,
+        rsx! {
+            div { class: "flex flex-col gap-2",
+                p { class: "text-sm text-t2 wrap-anywhere", "Signed in as " strong { class: "text-t1", "{current.username}" } }
+                Heading { "{title}" }
+                p { class: "text-t2", "This client can read accounts, balances, posted entries and bank imports from the ledgers you select. It cannot change them." }
+            }
+            div { class: "flex gap-3 rounded-md bg-s2 p-3",
+                Icon { kind: icon::Kind::Link, class: "size-5 text-lilac" }
+                div { class: "min-w-0",
+                    p { class: "text-sm text-t2", "Only approve a callback address you trust." }
+                    p { class: "mt-1 text-sm font-medium wrap-anywhere", dir: "ltr", "{redirect}" }
+                }
+            }
+            form { class: "flex flex-col gap-4", method: "post", action: "/oauth/authorize",
+                input { r#type: "hidden", name: "request", value: "{nonce}" }
+                fieldset { class: "min-w-0",
+                    legend { class: "mb-2 font-semibold", "Ledgers to share" }
+                    if invalid_selection {
+                        Notice { tone: Tone::Error, class: "mb-2", "Select between 1 and 64 ledgers." }
+                    }
+                    div { class: "flex flex-col gap-2",
+                        for ledger in current.ledgers {
+                            label { class: "flex cursor-pointer items-center gap-3 rounded-md border-2 border-line bg-page p-3 hover:border-line-hover has-checked:border-sun has-checked:bg-selected",
+                                input { class: "size-5 shrink-0", r#type: "checkbox", name: "ledger", value: "{ledger.id}" }
+                                span { class: "min-w-0 flex-1 wrap-anywhere",
+                                    span { class: "flex items-baseline justify-between gap-2 font-medium",
+                                        bdi { "{ledger.name}" }
+                                        span { class: "text-sm text-t2", "{ledger.base_currency}" }
+                                    }
+                                    small { class: "block font-figures text-xs text-t3", "{ledger.id}" }
+                                }
+                            }
+                        }
+                    }
+                }
+                p { class: "text-sm text-t3", "Access renews until you revoke it or the client goes {REFRESH_DAYS} days without renewing." }
+                div { class: "flex gap-3",
+                    button { class: button_classes(Kind::Neutral, Size::Regular, ""), name: "decision", value: "deny", "Deny" }
+                    button { class: button_classes(Kind::Primary, Size::Regular, "flex-1"), name: "decision", value: "allow", "Allow read access" }
+                }
+            }
+            a { class: "self-center text-sm font-bold text-sun", href: "/customize", target: "_blank", rel: "noopener", "Manage connections in Customize" }
+        },
+    )
+}

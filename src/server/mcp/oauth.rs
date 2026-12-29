@@ -1,13 +1,13 @@
 use std::{collections::HashSet, sync::Arc, time::Duration};
 
+use super::views;
 use axum::{
     extract::{rejection::FormRejection, Query, State},
     http::{header, HeaderMap, StatusCode},
-    response::{Html, IntoResponse, Redirect, Response},
+    response::{IntoResponse, Redirect, Response},
     Extension, Form, Json,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use maud::{html, Markup, DOCTYPE};
 use moka::sync::Cache;
 use reqwest::Url;
 use serde::Deserialize;
@@ -26,7 +26,7 @@ use crate::{
 
 const SCOPE: &str = "ledger:read";
 const ACCESS_SECONDS: i64 = 3600;
-const REFRESH_DAYS: i64 = 90;
+pub(super) const REFRESH_DAYS: i64 = 90;
 const GRANT_TYPES: [&str; 2] = ["authorization_code", "refresh_token"];
 type Error = (StatusCode, Json<Value>);
 type Server = State<Arc<Issuer>>;
@@ -255,29 +255,6 @@ impl Approval {
     }
 }
 
-fn page(body: Markup) -> Response {
-    Html(html!{
-        (DOCTYPE)
-        html lang="en" {
-            head {
-                meta charset="utf-8";
-                meta name="viewport" content="width=device-width, initial-scale=1";
-                title { "Oxiledger · MCP access" }
-                style { "body{font:1rem/1.6 system-ui;max-width:34rem;margin:8vh auto;padding:1rem;color:#291c36}small{display:block;overflow-wrap:anywhere}label,code{display:block;overflow-wrap:anywhere;padding:.6rem;background:#f6f3fa;margin:.5rem 0}button{font:inherit;border:0;border-radius:.5rem;padding:.5rem 1rem;margin:.75rem .4rem 0 0;cursor:pointer}button[value=allow]{background:#452967;color:white}" }
-            }
-            body { strong { "Oxiledger" } (body) }
-        }
-    }.into_string()).into_response()
-}
-
-fn login() -> Response {
-    page(html! {
-        h1 {"Connect to Oxiledger"}
-        p {"If you’re already signed in, continue. Otherwise, " a href="/login" target="_blank" rel="noopener" {"sign in using a new tab"} " and return here."}
-        a href="" {"Continue"}
-    })
-}
-
 pub(super) async fn authorize(
     State(s): Server,
     Extension(db): Extension<Storage>,
@@ -321,18 +298,10 @@ pub(super) async fn authorize(
         let url = approval
             .callback(&s, "error", error)
             .map_err(|_| invalid("invalid_request"))?;
-        return Ok((
-            StatusCode::BAD_REQUEST,
-            page(html! {
-                h1 {"Connection could not be approved"}
-                p {"The client sent an invalid request (" (error) "). No access was granted."}
-                a href=(url.as_str()) {"Return to " (url.origin().ascii_serialization())}
-            }),
-        )
-            .into_response());
+        return Ok((StatusCode::BAD_REQUEST, views::outcome(&url, Some(error))).into_response());
     }
     let Ok(user) = auth::require_auth(&db, &cookies).await else {
-        return Ok(login());
+        return Ok(views::login());
     };
     let current = db
         .users
@@ -344,22 +313,7 @@ pub(super) async fn authorize(
     let nonce = Uuid::new_v4();
     let redirect = web_url(&approval.redirect_uri).ok_or_else(|| invalid("invalid_request"))?;
     s.pending.insert(nonce, (user, approval));
-    Ok(page(html! {
-        h1 {"Allow read access?"}
-        p {"Signed in as " strong {(current.username)} ". Only approve a client you trust. Check its callback address."}
-        code {(redirect.as_str())}
-        p {"This client can read accounts, balances, posted entries and your bank imports from the ledgers you select. It cannot change them."}
-        p {"Access renews automatically until you revoke it or the client goes " (REFRESH_DAYS) " days without renewing."}
-        form method="post" action="/oauth/authorize" {
-            input type="hidden" name="request" value=(nonce);
-            @for ledger in current.ledgers {
-                label { input type="checkbox" name="ledger" value=(ledger.id); " " (ledger.name) " · " (ledger.base_currency) small {(ledger.id)} }
-            }
-            button name="decision" value="deny" {"Deny"}
-            button name="decision" value="allow" {"Allow read access"}
-        }
-        p {a href="/oauth/connections" {"Review or revoke connections"}}
-    }))
+    Ok(views::consent(current, &redirect, nonce, false))
 }
 
 pub(super) async fn consent(
@@ -390,9 +344,20 @@ pub(super) async fn consent(
         .collect::<Result<HashSet<Uuid>, _>>()
         .map_err(|_| StatusCode::BAD_REQUEST)?;
     if allow && !(1..=64).contains(&ledgers.len()) {
+        let (owner, pending) = s.pending.get(&nonce).ok_or(StatusCode::BAD_REQUEST)?;
+        if owner != user {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let current = db
+            .users
+            .find_current(user)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+        let redirect = web_url(&pending.redirect_uri).ok_or(StatusCode::BAD_REQUEST)?;
         return Ok((
             StatusCode::BAD_REQUEST,
-            "Go back and select between 1 and 64 ledgers.",
+            views::consent(current, &redirect, nonce, true),
         )
             .into_response());
     }
@@ -402,11 +367,7 @@ pub(super) async fn consent(
     }
     if !allow {
         let url = q.callback(&s, "error", "access_denied")?;
-        return Ok(page(html! {
-            h1 {"Access denied"}
-            p {"No data was shared. You can close this tab."}
-            a href=(url.as_str()) {"Return to " (url.origin().ascii_serialization())}
-        }));
+        return Ok(views::outcome(&url, None));
     }
     let allowed = db
         .ledgers
@@ -519,41 +480,6 @@ pub(super) async fn token(
     ))
 }
 
-pub(super) async fn connections(
-    Extension(db): Extension<Storage>,
-    Extension(cookies): Extension<Cookies>,
-) -> Response {
-    let Ok(user) = auth::require_auth(&db, &cookies).await else {
-        return login();
-    };
-    let ledgers = db
-        .ledgers
-        .list_for_user(user, true)
-        .await
-        .unwrap_or_default();
-    let Ok(grants) = db.mcp.connections(user).await else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    page(html! {
-        h1 {"MCP connections"}
-        @if grants.is_empty() { p {"No active connections."} }
-        @for g in grants {
-            form method="post" action="/oauth/connections" {
-                code {(g.redirect)}
-                small {"Client " span {(g.client)}}
-                @for id in &g.ledgers {
-                    div {
-                        @if let Some(ledger) = ledgers.iter().find(|l| l.id == *id) { (ledger.name) " · " (ledger.base_currency) }
-                        small { (id) }
-                    }
-                }
-                button name="revoke" value=(g.id) {"Revoke"}
-            }
-        }
-        p {a href="/" {"Back to Oxiledger"}}
-    })
-}
-
 #[derive(Deserialize)]
 pub(super) struct Revocation {
     revoke: Uuid,
@@ -574,7 +500,7 @@ pub(super) async fn revoke(
         .revoke(user, form.revoke)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Redirect::to("/oauth/connections"))
+    Ok(Redirect::to("/customize"))
 }
 
 #[tokio::test]

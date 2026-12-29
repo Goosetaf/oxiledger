@@ -16,7 +16,7 @@ pub enum Size {
     Small,
 }
 
-pub(super) fn button_classes(kind: Kind, size: Size, class: &str) -> String {
+pub(crate) fn button_classes(kind: Kind, size: Size, class: &str) -> String {
     let color = match kind {
         Kind::Primary => "bg-sun text-dk shadow-sun-e",
         Kind::Secondary => "bg-lilac text-dk shadow-lilac-e",

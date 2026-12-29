@@ -226,8 +226,12 @@ fn server_main() {
 
         let oidc_config = Arc::new(server::oidc::load_config().await);
 
-        Ok(dioxus::server::router(App)
-            .merge(server::mcp::router())
+        let app = dioxus::server::router(App);
+        let app = match std::env::var("MCP_ORIGIN") {
+            Ok(origin) => server::mcp::mount(app, &origin),
+            Err(_) => app,
+        };
+        Ok(app
             .route(
                 "/auth/oidc/{provider_id}/start",
                 axum::routing::get(server::oidc::handle_start),

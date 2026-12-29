@@ -1,6 +1,7 @@
 mod activity;
 mod oauth;
 mod tools;
+mod views;
 
 use std::sync::Arc;
 
@@ -35,19 +36,16 @@ pub fn init_logging() {
     let _ = dioxus::logger::tracing::subscriber::set_global_default(subscriber);
 }
 
-pub fn router() -> Router {
-    match std::env::var("MCP_ORIGIN") {
-        Ok(origin) => routes(&origin),
-        Err(_) => Router::new(),
-    }
-}
+#[derive(Clone)]
+pub(crate) struct Endpoint(pub String);
 
-pub(crate) fn routes(origin: &str) -> Router {
+pub(crate) fn mount(app: Router, origin: &str) -> Router {
     let Some(issuer) = Issuer::new(origin) else {
         eprintln!("MCP disabled. Set MCP_ORIGIN to an HTTPS origin or a loopback origin.");
-        return Router::new();
+        return app;
     };
-    Router::new()
+    let endpoint = Endpoint(issuer.resource());
+    let routes = Router::new()
         .route(
             "/.well-known/oauth-protected-resource/mcp",
             get(oauth::resource),
@@ -66,14 +64,12 @@ pub(crate) fn routes(origin: &str) -> Router {
             get(oauth::authorize).post(oauth::consent),
         )
         .route("/oauth/token", post(oauth::token))
-        .route(
-            "/oauth/connections",
-            get(oauth::connections).post(oauth::revoke),
-        )
+        .route("/customize/mcp/revoke", post(oauth::revoke))
         .route("/mcp", any(mcp))
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn(protect))
-        .with_state(Arc::new(issuer))
+        .with_state(Arc::new(issuer));
+    app.merge(routes).layer(Extension(endpoint))
 }
 
 async fn protect(request: Request, next: Next) -> Response {
@@ -84,7 +80,7 @@ async fn protect(request: Request, next: Next) -> Response {
         header::REFERRER_POLICY,
         HeaderValue::from_static("strict-origin"),
     );
-    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'; base-uri 'none'; style-src 'unsafe-inline'"));
+    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'; base-uri 'none'; style-src 'self'; img-src 'self'; font-src 'self'"));
     res
 }
 

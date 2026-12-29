@@ -34,22 +34,28 @@ fn field<'a>(page: &'a str, name: &str) -> &'a str {
 
 impl Server {
     async fn start(db: &Storage, user: Uuid) -> Self {
-        Self::listen(db, user, "127.0.0.1:0").await
+        Self::listen(db, user, "127.0.0.1:0", true).await
     }
 
     async fn restart(mut self, db: &Storage, user: Uuid) -> Self {
         self.task.abort();
         let _ = (&mut self.task).await;
-        Self::listen(db, user, self.origin.strip_prefix("http://").unwrap()).await
+        Self::listen(db, user, self.origin.strip_prefix("http://").unwrap(), true).await
     }
 
-    async fn listen(db: &Storage, user: Uuid, address: &str) -> Self {
+    async fn listen(db: &Storage, user: Uuid, address: &str, enabled: bool) -> Self {
         let session = auth::create_session(db, user).await.unwrap();
         let listener = tokio::net::TcpListener::bind(address).await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
-        let router = mcp::routes(&origin)
-            .layer(CookieManagerLayer::new())
-            .layer(Extension(db.clone()));
+        use dioxus_server::{DioxusRouterExt, ServeConfig};
+        let app = axum::Router::new().serve_api_application(ServeConfig::new(), crate::App);
+        let router = if enabled {
+            mcp::mount(app, &origin)
+        } else {
+            app
+        }
+        .layer(CookieManagerLayer::new())
+        .layer(Extension(db.clone()));
         let task = tokio::spawn(async move {
             axum::serve(listener, router).await.unwrap();
         });
@@ -67,6 +73,20 @@ impl Server {
 
     fn url(&self, path: &str) -> String {
         format!("{}{path}", self.origin)
+    }
+
+    async fn customize(&self, cookie: &str) -> String {
+        self.http
+            .get(self.url("/customize"))
+            .header("Cookie", cookie)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
     }
 
     async fn register(&self, uri: &str) -> Response {
@@ -102,7 +122,13 @@ impl Server {
             .await
             .unwrap();
         assert_eq!(page.headers()["referrer-policy"], "strict-origin");
+        assert!(page.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .contains("style-src 'self'"));
         let page = page.text().await.unwrap();
+        assert!(page.contains("main.css") && page.contains("OxiLedger"));
+        assert!(!page.contains("<script"));
         self.approve(&page, ledger).await
     }
 
@@ -362,16 +388,7 @@ async fn oauth_consent_denials_discovery_and_revocation() {
             .status(),
         403
     );
-    let page = s
-        .http
-        .get(s.url("/oauth/connections"))
-        .header("Cookie", &s.cookie)
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
+    let page = s.customize(&s.cookie).await;
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpStream,
@@ -395,7 +412,7 @@ async fn oauth_consent_denials_discovery_and_revocation() {
         assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
         let response = s
             .http
-            .post(s.url("/oauth/connections"))
+            .post(s.url("/customize/mcp/revoke"))
             .header("Cookie", &s.cookie)
             .header("Origin", &s.origin)
             .form(&[("revoke", field(&page, "revoke"))])
@@ -403,6 +420,7 @@ async fn oauth_consent_denials_discovery_and_revocation() {
             .await
             .unwrap();
         assert_eq!(response.status(), 303);
+        assert_eq!(response.headers()["location"], "/customize");
         socket.write_all(body.as_bytes()).await.unwrap();
         let mut response = String::new();
         socket.read_to_string(&mut response).await.unwrap();
@@ -607,7 +625,7 @@ async fn reject_foreign_origin_before_the_bearer_challenge() {
 
 #[test]
 fn insecure_public_origin_disables_mcp_without_panicking() {
-    assert!(!mcp::routes("http://ledger.example.org").has_routes());
+    assert!(!mcp::mount(axum::Router::new(), "http://ledger.example.org").has_routes());
 }
 
 #[tokio::test]
@@ -670,26 +688,18 @@ async fn distinguish_duplicate_ledger_names_in_consent_and_revocation() {
         .text()
         .await
         .unwrap();
-    let connections = s
-        .http
-        .get(s.url("/oauth/connections"))
-        .header("Cookie", &s.cookie)
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
+    let connections = s.customize(&s.cookie).await;
     for id in [a, b] {
         assert!(page.contains(&format!(">{id}<")));
         assert!(connections.contains(&format!(">{id}<")));
     }
     let grant = connections
         .split("<form")
+        .skip(1)
         .find(|s| s.contains(&a.to_string()))
         .unwrap();
     s.http
-        .post(s.url("/oauth/connections"))
+        .post(s.url("/customize/mcp/revoke"))
         .header("Cookie", &s.cookie)
         .header("Origin", &s.origin)
         .form(&[("revoke", field(grant, "revoke"))])
@@ -872,7 +882,10 @@ async fn empty_consent_allows_retrying_the_same_form() {
     let first = submit("").send().await.unwrap();
     let retry = submit(&ledger.to_string()).send().await.unwrap();
     assert_eq!(retry.status(), 303);
-    assert!(first.text().await.unwrap().contains("ledger"));
+    assert_eq!(first.status(), 400);
+    let retry_form = first.text().await.unwrap();
+    assert!(retry_form.contains("Select between 1 and 64 ledgers."));
+    assert_eq!(field(&retry_form, "request"), nonce);
 }
 
 #[tokio::test]
@@ -1050,23 +1063,61 @@ async fn oauth_incomplete_refresh_returns_json_error() {
 }
 
 #[tokio::test]
-async fn oauth_connections_identify_clients_with_the_same_callback_and_ledger() {
+async fn customize_hides_connections_when_mcp_is_disabled() {
+    let db = Storage::connect(":memory:").await.unwrap();
+    let (owner, _) = user_ledger(&db, "owner").await;
+    let s = Server::listen(&db, owner, "127.0.0.1:0", false).await;
+    let page = s.customize(&s.cookie).await;
+    assert!(page.contains("Navigation"));
+    assert!(!page.contains("MCP connections"));
+}
+
+#[tokio::test]
+async fn customize_only_manages_the_signed_in_users_connections() {
+    let db = Storage::connect(":memory:").await.unwrap();
+    let (owner, ledger) = user_ledger(&db, "owner").await;
+    let (other, _) = user_ledger(&db, "other").await;
+    let s = Server::start(&db, owner).await;
+    let (client, _) = s.credentials(ledger).await;
+    let page = s.customize(&s.cookie).await;
+    let grant = field(&page, "revoke");
+    let session = auth::create_session(&db, other).await.unwrap();
+    let other_cookie = format!("{}={session}", auth::SESSION_COOKIE);
+    let other_page = s.customize(&other_cookie).await;
+    assert!(other_page.contains("No active connections"));
+    assert!(!other_page.contains(&client));
+    assert!(!other_page.contains(grant));
+    for (cookie, origin, status) in [
+        ("", s.origin.as_str(), 401),
+        (&s.cookie, "https://other.invalid", 403),
+        (&other_cookie, &s.origin, 303),
+    ] {
+        let response = s
+            .http
+            .post(s.url("/customize/mcp/revoke"))
+            .header("Cookie", cookie)
+            .header("Origin", origin)
+            .form(&[("revoke", grant)])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+    }
+    assert!(s.customize(&s.cookie).await.contains(grant));
+}
+
+#[tokio::test]
+async fn customize_identifies_clients_with_the_same_callback_and_ledger() {
     let db = Storage::connect(":memory:").await.unwrap();
     let (user, ledger) = user_ledger(&db, "owner").await;
     let s = Server::start(&db, user).await;
     let (first, _) = s.credentials(ledger).await;
     let (second, _) = s.credentials(ledger).await;
     let s = s.restart(&db, user).await;
-    let page = s
-        .http
-        .get(s.url("/oauth/connections"))
-        .header("Cookie", &s.cookie)
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
+    let page = s.customize(&s.cookie).await;
+    assert!(page.contains("MCP connections"));
+    assert!(page.contains("Navigation"));
+    assert!(page.contains(&s.url("/mcp")));
     for client in [first, second] {
         assert!(page.contains(&format!(">{client}<")));
     }

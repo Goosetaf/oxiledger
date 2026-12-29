@@ -40,7 +40,6 @@ rmcp = { version = "3.17", features = ["transport-streamable-http-server"], opti
 schemars = { version = "1", features = ["uuid1", "chrono04"], optional = true }
 base64 = { version = "0.22", optional = true }
 sha2 = { version = "0.10", optional = true }
-maud = { version = "0.27", optional = true }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"], optional = true }
 moka = { version = "0.12", features = ["sync"], optional = true }
 
@@ -49,7 +48,7 @@ default = ["web"]
 web     = ["dioxus/web", "dep:web-sys"]
 desktop = ["dioxus/desktop"]
 mobile  = ["dioxus/mobile"]
-server  = ["dioxus/server", "dep:diesel", "dep:diesel_migrations", "dep:pq-sys", "dep:libsqlite3-sys", "dep:async-trait", "rust_decimal/db-diesel-postgres", "dep:argon2", "dep:axum", "dep:dioxus-server", "dep:dotenvy", "dep:tower-cookies", "dep:tokio", "dep:tokio-cron-scheduler", "dep:openidconnect", "dep:reqwest", "reqwest/rustls-tls", "dep:jsonwebtoken", "dep:urlencoding", "dep:rmcp", "dep:schemars", "dep:base64", "dep:sha2", "dep:maud", "dep:moka", "dep:tracing-subscriber"]
+server  = ["dioxus/server", "dep:diesel", "dep:diesel_migrations", "dep:pq-sys", "dep:libsqlite3-sys", "dep:async-trait", "rust_decimal/db-diesel-postgres", "dep:argon2", "dep:axum", "dep:dioxus-server", "dep:dotenvy", "dep:tower-cookies", "dep:tokio", "dep:tokio-cron-scheduler", "dep:openidconnect", "dep:reqwest", "reqwest/rustls-tls", "dep:jsonwebtoken", "dep:urlencoding", "dep:rmcp", "dep:schemars", "dep:base64", "dep:sha2", "dep:moka", "dep:tracing-subscriber"]
 
 [lints.clippy]
 all = { level = "deny", priority = -1 }

@@ -49,7 +49,7 @@ SQLite keeps recent changes in `-wal` and `-shm` files next to the database file
 
 ### Read-only MCP
 
-Set `MCP_ORIGIN` to the public HTTPS origin, or a loopback origin for local development. Connect to `<MCP_ORIGIN>/mcp` with a Streamable HTTP client supporting OAuth dynamic registration, resource indicators and S256 PKCE. Sign in normally, verify the callback and choose which ledgers to share. Revoke access at `/oauth/connections`.
+Set `MCP_ORIGIN` to the public HTTPS origin, or a loopback origin for local development. Connect to `<MCP_ORIGIN>/mcp` with a Streamable HTTP client supporting OAuth dynamic registration, resource indicators and S256 PKCE. Sign in normally, verify the callback and choose which ledgers to share. Review or revoke access under **Customize → MCP connections**.
 
 Clients can read balances, account activity, posted transactions and your stored bank imports. Approved connections survive restarts. Access tokens last one hour. Clients that support refresh can renew automatically until you revoke access or 90 days pass without a refresh. Each renewal replaces both tokens. Use one server process for the browser sign-in flow.
 
