@@ -1,6 +1,9 @@
 use super::*;
 use crate::server::{auth, mcp};
-use crate::{models::mcp::ReadScopes, storage::mcp::ClientMetadata};
+use crate::{
+    models::mcp::{Scope, Scopes},
+    storage::mcp::ClientMetadata,
+};
 use axum::Extension;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use reqwest::{Client, Response, Url};
@@ -9,6 +12,7 @@ use sha2::{Digest, Sha256};
 use tower_cookies::CookieManagerLayer;
 
 const ALL_SCOPES: &str = "ledgers:read accounts:read transactions:read bank_imports:read";
+const WRITE_SCOPES: &str = "ledgers:read accounts:read transactions:read bank_imports:read accounts:write transactions:write bank_imports:write";
 const CALLBACK: &str = "http://127.0.0.1:8001/callback";
 const VERIFIER: &str = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
@@ -149,7 +153,16 @@ impl Server {
             ("ledger", &ledger),
             ("decision", "allow"),
         ];
-        fields.extend(scopes.split(' ').map(|scope| ("scope", scope)));
+        let selected = Scopes::parse(scopes).unwrap();
+        let choices = Scope::READ.map(|area| {
+            let value = match area.write().filter(|scope| selected.contains(*scope)) {
+                Some(write) => format!("{} {}", area.scope(), write.scope()),
+                None if selected.contains(area) => area.scope().to_owned(),
+                None => String::new(),
+            };
+            (area.scope(), value)
+        });
+        fields.extend(choices.iter().map(|(key, value)| (*key, value.as_str())));
         let consent = |origin: &str| {
             self.http
                 .post(self.url("/oauth/authorize"))
@@ -281,7 +294,7 @@ async fn oauth_consent_denials_discovery_and_revocation() {
         .await
         .unwrap();
     assert_eq!(metadata["resource"], s.url("/mcp"));
-    let supported = json!(ALL_SCOPES.split(' ').collect::<Vec<_>>());
+    let supported = json!(WRITE_SCOPES.split(' ').collect::<Vec<_>>());
     assert_eq!(metadata["scopes_supported"], supported);
     let metadata = s
         .http
@@ -909,7 +922,7 @@ async fn empty_consent_allows_retrying_the_same_form() {
                     ("request", nonce),
                     ("decision", "allow"),
                     ("ledger", ledger),
-                    ("scope", "ledgers:read"),
+                    ("ledgers:read", "ledgers:read"),
                 ]
                 .into_iter()
                 .filter(|(_, v)| !v.is_empty())
@@ -923,7 +936,7 @@ async fn empty_consent_allows_retrying_the_same_form() {
     let retry_form = first.text().await.unwrap();
     assert!(retry_form.contains("Select between 1 and 64 ledgers."));
     assert_eq!(field(&retry_form, "request"), nonce);
-    assert_eq!(retry_form.matches("checked=").count(), 1);
+    assert!(retry_form.contains("value=\"ledgers:read\" checked="));
 }
 
 #[tokio::test]
@@ -1000,7 +1013,7 @@ async fn oauth_refresh_respects_expiry_and_only_one_exchange_can_win() {
         let client = Uuid::new_v4();
         let metadata = ClientMetadata {
             callbacks: vec![CALLBACK.into()],
-            scopes: ReadScopes::all(),
+            scopes: Scopes::read_only(),
         };
         db.mcp
             .register(client, s.url("/mcp"), metadata.clone())
@@ -1016,7 +1029,7 @@ async fn oauth_refresh_respects_expiry_and_only_one_exchange_can_win() {
                         id: Uuid::new_v4(),
                         user,
                         ledgers: [ledger].into(),
-                        scopes: ReadScopes::all(),
+                        scopes: Scopes::read_only(),
                         redirect: CALLBACK.into(),
                     },
                     metadata.clone(),
@@ -1248,7 +1261,7 @@ async fn consent_cannot_exceed_registration_or_request_and_requires_an_area() {
         .text()
         .await
         .unwrap();
-    assert_eq!(page.matches("name=\"scope\"").count(), 1);
+    assert_eq!(page.matches("role=\"radiogroup\"").count(), 1);
     assert!(page.contains("list_accounts") && !page.contains("search_transactions"));
     let ledger_id = ledger.to_string();
     let nonce = field(&page, "request");
@@ -1263,7 +1276,7 @@ async fn consent_cannot_exceed_registration_or_request_and_requires_an_area() {
             ("ledger", &ledger_id),
         ];
         if let Some(scope) = scope {
-            fields.push(("scope", scope));
+            fields.push(("accounts:read", scope));
         }
         let response = s
             .http
@@ -1279,7 +1292,7 @@ async fn consent_cannot_exceed_registration_or_request_and_requires_an_area() {
             let retry = response.text().await.unwrap();
             assert!(retry.contains("Select at least one area."));
             assert_eq!(field(&retry, "request"), nonce);
-            assert_eq!(retry.matches("checked=").count(), 1);
+            assert_eq!(retry.matches("checked=").count(), 2);
         }
     }
     let code = s.approve_scopes(&page, ledger, "accounts:read").await;
@@ -1322,32 +1335,32 @@ async fn permission_matrix_matches_discovery_in_consent_and_customize() {
         .unwrap();
     let tools = response["result"]["tools"].as_array().unwrap();
     for html in [&consent, &page] {
-        let table = html
-            .split_once("<table")
+        let matrix = html
+            .split_once("mcp-permissions")
             .unwrap()
             .1
-            .split_once("</table>")
+            .split_once("</details>")
             .unwrap()
             .0;
-        assert!(table.contains(">Area<") && table.contains(">Access<"));
-        assert_eq!(table.matches("scope=\"col\"").count(), 2);
-        assert!(table.contains(">Read<") && !table.contains(">Write<"));
-        assert_eq!(table.matches("<details").count(), 4);
+        assert!(matrix.contains(">Read<") && !matrix.contains(">Write<"));
+        assert!(matrix.contains(">View tools<"));
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
-            assert_eq!(table.matches(name).count(), 1, "{name}");
+            assert_eq!(matrix.matches(name).count(), 1, "{name}");
         }
-        let accounts = table
-            .split("</details>")
-            .find(|row| row.contains("Accounts"))
+        let accounts = matrix
+            .split("<h4")
+            .skip(1)
+            .find(|section| section.contains("Accounts"))
             .unwrap();
         assert!(accounts.contains("list_accounts") && accounts.contains("get_account_activity"));
     }
     assert_eq!(consent.matches(">None<").count(), 4);
     assert!(consent.contains("It cannot make changes."));
+    assert!(consent.contains(">All read<") && !consent.contains(">All write<"));
     assert!(page.contains("revoke access and reconnect"));
-    assert_eq!(consent.matches("name=\"scope\"").count(), 4);
-    assert!(!page.contains("name=\"scope\""));
+    assert_eq!(consent.matches("role=\"radiogroup\"").count(), 4);
+    assert!(!page.contains("role=\"radiogroup\""));
 }
 
 #[tokio::test]
@@ -1538,3 +1551,5 @@ async fn registration_pressure_preserves_pending_consent_and_codes() {
         );
     }
 }
+
+mod writes;

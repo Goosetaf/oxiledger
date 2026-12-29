@@ -345,10 +345,86 @@ fn select_page(
     let mut ids = query.limit(q.limit + 1).load::<Id>(conn)?;
     let more = ids.len() > q.limit as usize;
     ids.truncate(q.limit as usize);
-    Ok((
-        load_transactions(conn, ledger, TransactionSelection::Page(&ids))?,
-        more,
+    Ok((load_page(conn, ledger, &ids)?, more))
+}
+
+pub(super) fn load_page(
+    conn: &mut DbConnection,
+    ledger: Id,
+    ids: &[Id],
+) -> StorageResult<Vec<Transaction>> {
+    load_transactions(conn, ledger, TransactionSelection::Page(ids))
+}
+
+pub(super) fn create(
+    conn: &mut DbConnection,
+    ledger_id: Uuid,
+    created_by_user_id: Uuid,
+    draft: TransactionDraft,
+) -> StorageResult<Uuid> {
+    let ledger_currency = ledger_currency_for_posting(conn, ledger_id)?;
+    let now = Timestamp::now();
+    let id = Uuid::new_v4();
+
+    diesel::insert_into(transactions::table)
+        .values((
+            transactions::id.eq(Id(id)),
+            transactions::ledger_id.eq(Id(ledger_id)),
+            transactions::created_by_user_id.eq(Some(Id(created_by_user_id))),
+            transactions::date.eq(draft.date),
+            transactions::description.eq(draft.description),
+            transactions::reference.eq(draft.reference),
+            transactions::created_at.eq(now),
+            transactions::updated_at.eq(now),
+        ))
+        .execute(conn)?;
+
+    insert_entries(conn, ledger_id, id, &ledger_currency, &draft.entries, now)?;
+    Ok(id)
+}
+
+pub(super) fn update_header(
+    conn: &mut DbConnection,
+    ledger_id: Uuid,
+    id: Uuid,
+    draft: &TransactionDraft,
+    now: Timestamp,
+) -> StorageResult<bool> {
+    let updated = diesel::update(
+        transactions::table
+            .filter(transactions::id.eq(Id(id)))
+            .filter(transactions::ledger_id.eq(Id(ledger_id))),
+    )
+    .set((
+        transactions::date.eq(draft.date),
+        transactions::description.eq(&draft.description),
+        transactions::reference.eq(&draft.reference),
+        transactions::updated_at.eq(now),
     ))
+    .execute(conn)?;
+
+    Ok(updated != 0)
+}
+
+pub(super) fn update(
+    conn: &mut DbConnection,
+    ledger_id: Uuid,
+    id: Uuid,
+    draft: TransactionDraft,
+) -> StorageResult<bool> {
+    let ledger_currency = ledger_currency_for_posting(conn, ledger_id)?;
+    let now = Timestamp::now();
+
+    if !update_header(conn, ledger_id, id, &draft, now)? {
+        return Ok(false);
+    }
+
+    unlink_bank_transactions(conn, ledger_id, id)?;
+    diesel::delete(journal_entries::table.filter(journal_entries::transaction_id.eq(Id(id))))
+        .execute(conn)?;
+
+    insert_entries(conn, ledger_id, id, &ledger_currency, &draft.entries, now)?;
+    Ok(true)
 }
 
 #[async_trait]
@@ -383,27 +459,7 @@ impl TransactionRepository for TransactionStore {
         draft: TransactionDraft,
     ) -> StorageResult<Uuid> {
         self.db
-            .transaction(move |conn| {
-                let ledger_currency = ledger_currency_for_posting(conn, ledger_id)?;
-                let now = Timestamp::now();
-                let id = Uuid::new_v4();
-
-                diesel::insert_into(transactions::table)
-                    .values((
-                        transactions::id.eq(Id(id)),
-                        transactions::ledger_id.eq(Id(ledger_id)),
-                        transactions::created_by_user_id.eq(Some(Id(created_by_user_id))),
-                        transactions::date.eq(draft.date),
-                        transactions::description.eq(draft.description),
-                        transactions::reference.eq(draft.reference),
-                        transactions::created_at.eq(now),
-                        transactions::updated_at.eq(now),
-                    ))
-                    .execute(conn)?;
-
-                insert_entries(conn, ledger_id, id, &ledger_currency, &draft.entries, now)?;
-                Ok(id)
-            })
+            .transaction(move |conn| create(conn, ledger_id, created_by_user_id, draft))
             .await
     }
 
@@ -414,36 +470,7 @@ impl TransactionRepository for TransactionStore {
         draft: TransactionDraft,
     ) -> StorageResult<bool> {
         self.db
-            .transaction(move |conn| {
-                let ledger_currency = ledger_currency_for_posting(conn, ledger_id)?;
-                let now = Timestamp::now();
-
-                let updated = diesel::update(
-                    transactions::table
-                        .filter(transactions::id.eq(Id(id)))
-                        .filter(transactions::ledger_id.eq(Id(ledger_id))),
-                )
-                .set((
-                    transactions::date.eq(draft.date),
-                    transactions::description.eq(draft.description),
-                    transactions::reference.eq(draft.reference),
-                    transactions::updated_at.eq(now),
-                ))
-                .execute(conn)?;
-
-                if updated == 0 {
-                    return Ok(false);
-                }
-
-                unlink_bank_transactions(conn, ledger_id, id)?;
-                diesel::delete(
-                    journal_entries::table.filter(journal_entries::transaction_id.eq(Id(id))),
-                )
-                .execute(conn)?;
-
-                insert_entries(conn, ledger_id, id, &ledger_currency, &draft.entries, now)?;
-                Ok(true)
-            })
+            .transaction(move |conn| update(conn, ledger_id, id, draft))
             .await
     }
 
@@ -509,7 +536,7 @@ fn load_transactions(
     if matches!(selection, TransactionSelection::Page(_)) && rows.len() > MAX_PAGE_ENTRIES as usize
     {
         return Err(StorageError::Conflict(
-            "Too many journal entries. Reduce the page size.".into(),
+            "MCP can read at most 2,000 journal entries per page. Reduce the page size or use the app for larger individual transactions.".into(),
         ));
     }
     let mut transactions = group_by_transaction(rows);

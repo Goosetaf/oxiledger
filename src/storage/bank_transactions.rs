@@ -51,6 +51,8 @@ pub struct BankSearch {
 }
 
 pub struct BankTransactionSummary {
+    pub mapped_account_id: Option<Uuid>,
+    pub linked_entry_id: Option<Uuid>,
     pub id: Uuid,
     pub bank_account_id: Uuid,
     pub bank_account_name: Option<String>,

@@ -81,7 +81,10 @@ fn load_accounts(
 
 enum BalanceSelection {
     Active,
-    All { limit: i64 },
+    All {
+        limit: i64,
+        after: Option<(String, Uuid)>,
+    },
     One(Id),
 }
 
@@ -99,11 +102,7 @@ fn load_balances(
         .filter(accounts::ledger_id.eq(Id(ledger_id)))
         .group_by(accounts::id)
         .select((
-            accounts::id,
-            accounts::name,
-            accounts::code,
-            accounts::account_type,
-            accounts::is_active,
+            AccountRow::as_select(),
             sum(journal_entries::amount.nullable()),
         ))
         .into_boxed();
@@ -111,29 +110,26 @@ fn load_balances(
         BalanceSelection::Active => query
             .filter(accounts::is_active.eq(true))
             .order((coalesce(accounts::code, ""), accounts::name)),
-        BalanceSelection::All { limit } => query.order((accounts::name, accounts::id)).limit(limit),
+        BalanceSelection::All { limit, after } => {
+            let mut query = query.order((accounts::name, accounts::id)).limit(limit);
+            if let Some((name, id)) = after {
+                query = query.filter(
+                    accounts::name
+                        .gt(name.clone())
+                        .or(accounts::name.eq(name).and(accounts::id.gt(Id(id)))),
+                );
+            }
+            query
+        }
         BalanceSelection::One(id) => query.filter(accounts::id.eq(id)),
     };
-    let rows = query.load::<(
-        Id,
-        String,
-        Option<String>,
-        AccountType,
-        bool,
-        Option<MinorSum>,
-    )>(conn)?;
+    let rows = query.load::<(AccountRow, Option<MinorSum>)>(conn)?;
     Ok(rows
         .into_iter()
-        .map(
-            |(id, name, code, account_type, active, amount)| AccountWithBalance {
-                id: id.0,
-                name,
-                code,
-                account_type,
-                active,
-                amount: amount.map_or(0, |n| n.0),
-            },
-        )
+        .map(|(account, amount)| AccountWithBalance {
+            account: account.into(),
+            amount: amount.map_or(0, |n| n.0),
+        })
         .collect())
 }
 
@@ -224,6 +220,99 @@ fn load_activity(conn: &mut DbConnection, q: Activity) -> QueryResult<Vec<Activi
         .collect())
 }
 
+pub(super) fn find(
+    conn: &mut DbConnection,
+    ledger_id: Uuid,
+    id: Uuid,
+) -> StorageResult<Option<Account>> {
+    let row = accounts::table
+        .filter(accounts::id.eq(Id(id)))
+        .filter(accounts::ledger_id.eq(Id(ledger_id)))
+        .select(AccountRow::as_select())
+        .first(conn)
+        .optional()?;
+    Ok(row.map(Account::from))
+}
+
+pub(super) fn create(
+    conn: &mut DbConnection,
+    ledger_id: Uuid,
+    draft: AccountDraft,
+) -> StorageResult<Account> {
+    super::ledgers::ledger_currency_for_posting(conn, ledger_id)?;
+    let now = Timestamp::now();
+    let account = Account {
+        id: Uuid::new_v4(),
+        ledger_id,
+        name: draft.name,
+        code: draft.code,
+        account_type: draft.account_type,
+        normal_balance: draft.normal_balance,
+        description: draft.description,
+        is_active: true,
+    };
+
+    diesel::insert_into(accounts::table)
+        .values((
+            accounts::id.eq(Id(account.id)),
+            accounts::ledger_id.eq(Id(account.ledger_id)),
+            accounts::name.eq(&account.name),
+            accounts::code.eq(&account.code),
+            accounts::account_type.eq(account.account_type),
+            accounts::normal_balance.eq(account.normal_balance),
+            accounts::description.eq(&account.description),
+            accounts::is_active.eq(account.is_active),
+            accounts::created_at.eq(now),
+            accounts::updated_at.eq(now),
+        ))
+        .execute(conn)?;
+
+    Ok(account)
+}
+
+pub(super) fn update(
+    conn: &mut DbConnection,
+    ledger_id: Uuid,
+    id: Uuid,
+    draft: AccountDraft,
+) -> StorageResult<bool> {
+    super::ledgers::ledger_currency_for_posting(conn, ledger_id)?;
+    let updated = diesel::update(
+        accounts::table
+            .filter(accounts::id.eq(Id(id)))
+            .filter(accounts::ledger_id.eq(Id(ledger_id))),
+    )
+    .set((
+        accounts::name.eq(draft.name),
+        accounts::code.eq(draft.code),
+        accounts::account_type.eq(draft.account_type),
+        accounts::normal_balance.eq(draft.normal_balance),
+        accounts::description.eq(draft.description),
+        accounts::updated_at.eq(Timestamp::now()),
+    ))
+    .execute(conn)?;
+    Ok(updated > 0)
+}
+
+pub(super) fn toggle_active(
+    conn: &mut DbConnection,
+    ledger_id: Uuid,
+    id: Uuid,
+) -> StorageResult<bool> {
+    super::ledgers::ledger_currency_for_posting(conn, ledger_id)?;
+    let updated = diesel::update(
+        accounts::table
+            .filter(accounts::id.eq(Id(id)))
+            .filter(accounts::ledger_id.eq(Id(ledger_id))),
+    )
+    .set((
+        accounts::is_active.eq(not(accounts::is_active)),
+        accounts::updated_at.eq(Timestamp::now()),
+    ))
+    .execute(conn)?;
+    Ok(updated > 0)
+}
+
 #[async_trait]
 impl AccountRepository for AccountStore {
     async fn list(&self, ledger_id: Uuid) -> StorageResult<Vec<Account>> {
@@ -239,94 +328,24 @@ impl AccountRepository for AccountStore {
     }
 
     async fn find(&self, ledger_id: Uuid, id: Uuid) -> StorageResult<Option<Account>> {
-        self.db
-            .run(move |conn| {
-                let row = accounts::table
-                    .filter(accounts::id.eq(Id(id)))
-                    .filter(accounts::ledger_id.eq(Id(ledger_id)))
-                    .select(AccountRow::as_select())
-                    .first(conn)
-                    .optional()?;
-                Ok(row.map(Account::from))
-            })
-            .await
+        self.db.run(move |conn| find(conn, ledger_id, id)).await
     }
 
     async fn create(&self, ledger_id: Uuid, draft: AccountDraft) -> StorageResult<Account> {
         self.db
-            .transaction(move |conn| {
-                super::ledgers::ledger_currency_for_posting(conn, ledger_id)?;
-                let now = Timestamp::now();
-                let account = Account {
-                    id: Uuid::new_v4(),
-                    ledger_id,
-                    name: draft.name,
-                    code: draft.code,
-                    account_type: draft.account_type,
-                    normal_balance: draft.normal_balance,
-                    description: draft.description,
-                    is_active: true,
-                };
-
-                diesel::insert_into(accounts::table)
-                    .values((
-                        accounts::id.eq(Id(account.id)),
-                        accounts::ledger_id.eq(Id(account.ledger_id)),
-                        accounts::name.eq(&account.name),
-                        accounts::code.eq(&account.code),
-                        accounts::account_type.eq(account.account_type),
-                        accounts::normal_balance.eq(account.normal_balance),
-                        accounts::description.eq(&account.description),
-                        accounts::is_active.eq(account.is_active),
-                        accounts::created_at.eq(now),
-                        accounts::updated_at.eq(now),
-                    ))
-                    .execute(conn)?;
-
-                Ok(account)
-            })
+            .transaction(move |conn| create(conn, ledger_id, draft))
             .await
     }
 
     async fn update(&self, ledger_id: Uuid, id: Uuid, draft: AccountDraft) -> StorageResult<bool> {
         self.db
-            .transaction(move |conn| {
-                super::ledgers::ledger_currency_for_posting(conn, ledger_id)?;
-                let updated = diesel::update(
-                    accounts::table
-                        .filter(accounts::id.eq(Id(id)))
-                        .filter(accounts::ledger_id.eq(Id(ledger_id))),
-                )
-                .set((
-                    accounts::name.eq(draft.name),
-                    accounts::code.eq(draft.code),
-                    accounts::account_type.eq(draft.account_type),
-                    accounts::normal_balance.eq(draft.normal_balance),
-                    accounts::description.eq(draft.description),
-                    accounts::updated_at.eq(Timestamp::now()),
-                ))
-                .execute(conn)?;
-                Ok(updated > 0)
-            })
+            .transaction(move |conn| update(conn, ledger_id, id, draft))
             .await
     }
 
     async fn toggle_active(&self, ledger_id: Uuid, id: Uuid) -> StorageResult<bool> {
         self.db
-            .transaction(move |conn| {
-                super::ledgers::ledger_currency_for_posting(conn, ledger_id)?;
-                let updated = diesel::update(
-                    accounts::table
-                        .filter(accounts::id.eq(Id(id)))
-                        .filter(accounts::ledger_id.eq(Id(ledger_id))),
-                )
-                .set((
-                    accounts::is_active.eq(not(accounts::is_active)),
-                    accounts::updated_at.eq(Timestamp::now()),
-                ))
-                .execute(conn)?;
-                Ok(updated > 0)
-            })
+            .transaction(move |conn| toggle_active(conn, ledger_id, id))
             .await
     }
 
@@ -349,12 +368,12 @@ impl AccountRepository for AccountStore {
         self.db
             .run(move |conn| {
                 let mut accounts = load_balances(conn, ledger_id, BalanceSelection::Active)?;
-                accounts.sort_by_key(|account| type_rank(account.account_type));
+                accounts.sort_by_key(|row| type_rank(row.account.account_type));
                 let currency = ledger_currency(conn, ledger_id)?;
                 Ok(accounts
                     .into_iter()
-                    .map(|account| AccountBalance {
-                        balance: Money::new(account.amount, currency.clone()),
+                    .map(|AccountWithBalance { account, amount }| AccountBalance {
+                        balance: Money::new(amount, currency.clone()),
                         account_id: account.id,
                         account_name: account.name,
                         account_code: account.code,
@@ -369,13 +388,14 @@ impl AccountRepository for AccountStore {
         &self,
         ledger_id: Uuid,
         limit: i64,
+        after: Option<(String, Uuid)>,
     ) -> StorageResult<Vec<AccountWithBalance>> {
         self.db
             .run(move |conn| {
                 Ok(load_balances(
                     conn,
                     ledger_id,
-                    BalanceSelection::All { limit },
+                    BalanceSelection::All { limit, after },
                 )?)
             })
             .await

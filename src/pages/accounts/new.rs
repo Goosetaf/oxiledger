@@ -14,26 +14,7 @@ use crate::storage::{accounts::AccountDraft, StorageError};
 
 #[cfg(feature = "server")]
 pub(crate) fn account_draft(req: CreateAccountRequest) -> Result<AccountDraft, ServerFnError> {
-    let name = req.name.trim();
-    if name.is_empty() {
-        return Err(ServerFnError::new("Account name cannot be empty"));
-    }
-
-    let non_empty = |value: Option<String>| {
-        value
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    };
-
-    Ok(AccountDraft {
-        name: name.to_string(),
-        code: non_empty(req.code),
-        account_type: req.account_type,
-        normal_balance: req.account_type.default_normal_balance(),
-        description: non_empty(req.description),
-    })
+    AccountDraft::try_from(req).map_err(ServerFnError::new)
 }
 
 #[cfg(feature = "server")]

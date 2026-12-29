@@ -323,3 +323,16 @@ diesel::table! {
         grant_id -> DbUuid,
     }
 }
+
+diesel::table! {
+    use diesel::sql_types::*;
+    use crate::storage::diesel_store::types::*;
+
+    mcp_writes (grant_id, ledger_id, request_key) {
+        grant_id -> DbUuid,
+        ledger_id -> DbUuid,
+        request_key -> Text,
+        payload_hash -> Text,
+        receipt -> DbJson,
+    }
+}

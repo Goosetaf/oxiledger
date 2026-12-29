@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use chrono::NaiveDate;
-use diesel::prelude::*;
+use diesel::{dsl::sql, prelude::*, sql_types::Nullable};
 use uuid::Uuid;
 
 use super::coalesce;
@@ -8,7 +8,7 @@ use super::connection::{on_backend, DbConnection};
 use super::schema::{
     accounts, bank_account_assignments, bank_accounts, bank_transactions, journal_entries, ledgers,
 };
-use super::types::{Id, MinorUnits, Timestamp};
+use super::types::{DbUuid, Id, MinorUnits, Timestamp};
 use crate::models::bank_sync::{
     BankTransaction, BankTransactionOverview, BankTransactionPrefill, SyncResult,
 };
@@ -337,6 +337,8 @@ impl BankTransactionRepository for BankTransactionStore {
                         bank_transactions::currency,
                         bank_transactions::description,
                         bank_transactions::status,
+                        sql::<Nullable<DbUuid>>("(SELECT internal_account_id FROM bank_account_assignments WHERE id = bank_transactions.assignment_id AND ledger_id = bank_transactions.ledger_id AND bank_account_id = bank_transactions.bank_account_id)"),
+                        sql::<Nullable<DbUuid>>("(SELECT id FROM journal_entries WHERE bank_transaction_id = bank_transactions.id AND ledger_id = bank_transactions.ledger_id)"),
                     ))
                     .order((bank_transactions::date.desc(), bank_transactions::id.desc()))
                     .limit(q.limit)
@@ -369,14 +371,29 @@ impl BankTransactionRepository for BankTransactionStore {
                     String,
                     String,
                     String,
+                    Option<Id>,
+                    Option<Id>,
                 );
                 Ok(query
                     .load::<Row>(conn)?
                     .into_iter()
                     .map(
-                        |(id, account, name, date, amount, currency, description, status)| {
+                        |(
+                            id,
+                            account,
+                            name,
+                            date,
+                            amount,
+                            currency,
+                            description,
+                            status,
+                            mapped,
+                            linked,
+                        )| {
                             BankTransactionSummary {
                                 id: id.0,
+                                mapped_account_id: mapped.map(|id| id.0),
+                                linked_entry_id: linked.map(|id| id.0),
                                 bank_account_id: account.0,
                                 bank_account_name: name,
                                 date,
@@ -612,60 +629,98 @@ impl BankTransactionRepository for BankTransactionStore {
         ledger_id: Uuid,
         ids: Vec<Uuid>,
     ) -> StorageResult<Vec<BankTransactionLinkInfo>> {
-        type Row = (
-            Id,
-            NaiveDate,
-            MinorUnits,
-            String,
-            String,
-            Option<Id>,
-            Option<Id>,
-        );
-
         self.db
-            .run(move |conn| {
-                let rows = bank_transactions::table
-                    .left_join(bank_account_assignments::table)
-                    .left_join(journal_entries::table.on(
-                        journal_entries::bank_transaction_id.eq(bank_transactions::id.nullable()),
-                    ))
-                    .filter(bank_transactions::id.eq_any(ids.into_iter().map(Id)))
-                    .filter(bank_transactions::ledger_id.eq(Some(Id(ledger_id))))
-                    .select((
-                        bank_transactions::id,
-                        bank_transactions::date,
-                        bank_transactions::amount,
-                        bank_transactions::currency,
-                        bank_transactions::status,
-                        bank_account_assignments::internal_account_id.nullable(),
-                        journal_entries::transaction_id.nullable(),
-                    ))
-                    .load::<Row>(conn)?;
-
-                Ok(rows
-                    .into_iter()
-                    .map(
-                        |(
-                            id,
-                            date,
-                            amount,
-                            currency,
-                            status,
-                            internal_account_id,
-                            linked_transaction_id,
-                        )| BankTransactionLinkInfo {
-                            id: id.0,
-                            date,
-                            amount: Money::new(amount.0, currency),
-                            status,
-                            internal_account_id: internal_account_id.map(|id| id.0),
-                            linked_transaction_id: linked_transaction_id.map(|id| id.0),
-                        },
-                    )
-                    .collect())
-            })
+            .run(move |conn| link_info(conn, ledger_id, ids, None))
             .await
     }
+}
+
+pub(super) fn link_info(
+    conn: &mut DbConnection,
+    ledger_id: Uuid,
+    ids: Vec<Uuid>,
+    owner: Option<Uuid>,
+) -> StorageResult<Vec<BankTransactionLinkInfo>> {
+    type Row = (
+        Id,
+        NaiveDate,
+        MinorUnits,
+        String,
+        String,
+        Option<Id>,
+        Option<Id>,
+        Option<Id>,
+    );
+
+    let mut query = bank_transactions::table
+        .left_join(bank_account_assignments::table)
+        .left_join(
+            journal_entries::table
+                .on(journal_entries::bank_transaction_id.eq(bank_transactions::id.nullable())),
+        )
+        .filter(bank_transactions::id.eq_any(ids.into_iter().map(Id)))
+        .filter(bank_transactions::ledger_id.eq(Some(Id(ledger_id))))
+        .select((
+            bank_transactions::id,
+            bank_transactions::date,
+            bank_transactions::amount,
+            bank_transactions::currency,
+            bank_transactions::status,
+            bank_account_assignments::internal_account_id.nullable(),
+            journal_entries::transaction_id.nullable(),
+            journal_entries::account_id.nullable(),
+        ))
+        .into_boxed();
+    if let Some(user) = owner {
+        query = query
+            .filter(bank_transactions::user_id.eq(Id(user)))
+            .filter(
+                bank_transactions::bank_account_id.eq_any(
+                    bank_accounts::table
+                        .filter(bank_accounts::user_id.eq(Id(user)))
+                        .select(bank_accounts::id),
+                ),
+            )
+            .filter(
+                bank_account_assignments::ledger_id
+                    .nullable()
+                    .eq(Some(Id(ledger_id)))
+                    .and(
+                        bank_account_assignments::bank_account_id
+                            .nullable()
+                            .eq(bank_transactions::bank_account_id.nullable()),
+                    )
+                    .or(bank_transactions::assignment_id
+                        .is_null()
+                        .and(journal_entries::transaction_id.is_not_null())),
+            );
+    }
+    let rows = query.load::<Row>(conn)?;
+
+    Ok(rows
+        .into_iter()
+        .map(
+            |(
+                id,
+                date,
+                amount,
+                currency,
+                status,
+                internal_account_id,
+                linked_transaction_id,
+                linked_account_id,
+            )| {
+                BankTransactionLinkInfo {
+                    id: id.0,
+                    date,
+                    amount: Money::new(amount.0, currency),
+                    status,
+                    internal_account_id: linked_account_id.or(internal_account_id).map(|id| id.0),
+                    linked_transaction_id: linked_transaction_id.map(|id| id.0),
+                }
+            },
+        )
+        .collect())
 }
 
 impl BankTransactionStore {

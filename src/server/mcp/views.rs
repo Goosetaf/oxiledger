@@ -14,7 +14,10 @@ use crate::{
         },
     },
     layouts::auth::AuthFrame,
-    models::{mcp::ReadScopes, user::CurrentUser},
+    models::{
+        mcp::{Scope, Scopes},
+        user::CurrentUser,
+    },
     FAVICON, STYLING,
 };
 
@@ -77,21 +80,20 @@ pub(super) fn outcome(url: &Url, error: Option<&str>) -> Response {
 
 pub(super) struct Selection {
     pub ledgers: std::collections::HashSet<Uuid>,
-    pub scopes: Option<ReadScopes>,
+    pub scopes: Option<Scopes>,
+    pub invalid_ledgers: bool,
 }
 
 pub(super) fn consent(
     current: CurrentUser,
     redirect: &Url,
     nonce: Uuid,
-    requested: ReadScopes,
+    requested: Scopes,
     retry: Option<Selection>,
 ) -> Response {
     let title = "Allow access?";
     let invalid_areas = retry.as_ref().is_some_and(|s| s.scopes.is_none());
-    let invalid_ledgers = retry
-        .as_ref()
-        .is_some_and(|s| !(1..=64).contains(&s.ledgers.len()));
+    let invalid_ledgers = retry.as_ref().is_some_and(|s| s.invalid_ledgers);
     let selected = retry.as_ref().and_then(|s| s.scopes.clone());
     page(
         title,
@@ -99,7 +101,14 @@ pub(super) fn consent(
             div { class: "flex flex-col gap-2",
                 p { class: "text-sm text-t2 wrap-anywhere", "Signed in as " strong { class: "text-t1", "{current.username}" } }
                 Heading { "{title}" }
-                p { class: "text-t2", "Choose what the agent can read in each shared ledger. It cannot make changes." }
+                if requested.can_write() {
+                    p { class: "text-t2", "Write lets the agent change every selected ledger without asking you again. Select only ledgers you can edit." }
+                    if requested.contains(Scope::LinkImports) {
+                        p { class: "text-sm text-t2", "To link bank imports, choose Write for both Bank imports and Transactions." }
+                    }
+                } else {
+                    p { class: "text-t2", "Choose what the agent can read in each shared ledger. It cannot make changes." }
+                }
             }
             div { class: "flex gap-3 rounded-md bg-s2 p-3",
                 Icon { kind: icon::Kind::Link, class: "size-5 text-lilac" }
@@ -110,13 +119,19 @@ pub(super) fn consent(
             }
             form { class: "flex flex-col gap-4", method: "post", action: "/oauth/authorize",
                 input { r#type: "hidden", name: "request", value: "{nonce}" }
-                fieldset { class: "min-w-0",
-                    legend { class: "mb-2 font-semibold", "Permissions" }
+                fieldset { class: "group/permissions min-w-0 scroll-mt-4", id: "permissions",
+                    legend { class: "sr-only", "Permissions for each shared ledger" }
                     if invalid_areas {
-                        Notice { tone: Tone::Error, class: "mb-2", "Select at least one area." }
+                        Notice { tone: Tone::Error, class: "mb-2",
+                            if requested.contains(Scope::LinkImports) {
+                                "Select at least one area. Bank imports can only use Write when Transactions also has Write."
+                            } else {
+                                "Select at least one area."
+                            }
+                        }
                     }
                     AreaPermissions { permissions: Permissions::Choose { requested, selected } }
-                    p { class: "mt-2 text-sm text-t3", "Without Ledgers, you’ll need to give the agent the ledger ID." }
+                    p { class: "mt-2 text-sm text-t3 group-has-[[value='ledgers:read']:checked]/permissions:hidden", "Without Ledgers, you’ll need to give the agent the ledger ID." }
                 }
                 fieldset { class: "min-w-0",
                     legend { class: "mb-2 font-semibold", "Ledgers to share" }
@@ -130,7 +145,10 @@ pub(super) fn consent(
                                 span { class: "min-w-0 flex-1 wrap-anywhere",
                                     span { class: "flex items-baseline justify-between gap-2 font-medium",
                                         bdi { "{ledger.name}" }
-                                        span { class: "text-sm text-t2", "{ledger.base_currency}" }
+                                        if !ledger.can_write() {
+                                            span { class: "shrink-0 text-sm text-t3", "Read only" }
+                                        }
+                                        span { class: "shrink-0 text-sm text-t2", "{ledger.base_currency}" }
                                     }
                                     small { class: "block font-figures text-xs text-t3", "{ledger.id}" }
                                 }

@@ -3,6 +3,7 @@ use dioxus::prelude::*;
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
     Dashboard,
+    Ledger,
     Transactions,
     Accounts,
     Bank,
@@ -26,6 +27,9 @@ const TONE: &str = ".28";
 impl Kind {
     fn shapes(self) -> Element {
         match self {
+            Self::Ledger => rsx! {
+                path { d: "M3 5.5C6 4 9 4 12 6v14c-3-2-6-2-9-.5zM21 5.5C18 4 15 4 12 6v14c3-2 6-2 9-.5z" }
+            },
             Self::Dashboard => rsx! {
                 rect { fill: "currentColor", fill_opacity: TONE, x: "3", y: "9", width: "14", height: "11", rx: "2.5" }
                 rect { x: "7", y: "4", width: "14", height: "11", rx: "2.5" }

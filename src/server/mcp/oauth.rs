@@ -17,7 +17,7 @@ use tower_cookies::Cookies;
 use uuid::Uuid;
 
 use crate::{
-    models::mcp::{ReadArea, ReadScopes},
+    models::mcp::{Scope, Scopes},
     server::auth,
     storage::{
         mcp::{ClientMetadata, Grant, TokenHashes},
@@ -132,7 +132,7 @@ impl Issuer {
         format!(
             r#"Bearer resource_metadata="{}/.well-known/oauth-protected-resource/mcp", scope="{}""#,
             self.origin,
-            ReadScopes::all().scope()
+            Scopes::read_only().scope()
         )
     }
 
@@ -160,7 +160,7 @@ impl Issuer {
 
 pub(super) async fn resource(State(s): Server) -> Json<Value> {
     Json(
-        json!({"resource":s.resource(),"authorization_servers":[s.origin],"scopes_supported":ReadArea::ALL.map(ReadArea::scope),"bearer_methods_supported":["header"]}),
+        json!({"resource":s.resource(),"authorization_servers":[s.origin],"scopes_supported":Scope::ALL.map(Scope::scope),"bearer_methods_supported":["header"]}),
     )
 }
 
@@ -173,7 +173,7 @@ pub(super) async fn metadata(State(s): Server) -> Json<Value> {
         "authorization_response_iss_parameter_supported":true,
         "response_types_supported":["code"],"grant_types_supported":GRANT_TYPES,
         "token_endpoint_auth_methods_supported":["none"],"code_challenge_methods_supported":["S256"],
-        "scopes_supported":ReadArea::ALL.map(ReadArea::scope)
+        "scopes_supported":Scope::ALL.map(Scope::scope)
     }))
 }
 
@@ -210,10 +210,8 @@ pub(super) async fn register(
         return Err(invalid("invalid_redirect_uri"));
     }
     let scopes = match r.scope {
-        Some(scope) => {
-            ReadScopes::parse(&scope).ok_or_else(|| invalid("invalid_client_metadata"))?
-        }
-        None => ReadScopes::all(),
+        Some(scope) => Scopes::parse(&scope).ok_or_else(|| invalid("invalid_client_metadata"))?,
+        None => Scopes::read_only(),
     };
     let scope = scopes.scope();
     let id = Uuid::new_v4();
@@ -251,7 +249,7 @@ pub(super) struct Authorization {
 
 #[derive(Clone)]
 struct Approval {
-    requested: ReadScopes,
+    requested: Scopes,
     metadata: ClientMetadata,
     client_id: Uuid,
     redirect_uri: String,
@@ -294,9 +292,7 @@ pub(super) async fn authorize(
         _ => return Err(invalid("invalid_request")),
     };
     let requested = match q.scope {
-        Some(scope) => {
-            ReadScopes::parse(&scope).filter(|scopes| scopes.is_subset(&metadata.scopes))
-        }
+        Some(scope) => Scopes::parse(&scope).filter(|scopes| scopes.is_subset(&metadata.scopes)),
         None => Some(metadata.scopes.clone()),
     };
     let error = if q.resource != s.resource() {
@@ -364,7 +360,7 @@ pub(super) async fn consent(
     let nonce: Uuid = value("request")
         .and_then(|v| v.parse().ok())
         .ok_or(StatusCode::BAD_REQUEST)?;
-    let allow = value("decision") == Some("allow");
+    let decision = value("decision");
     let ledgers = fields
         .iter()
         .filter(|(k, _)| k == "ledger")
@@ -375,7 +371,7 @@ pub(super) async fn consent(
     if owner != user {
         return Err(StatusCode::FORBIDDEN);
     }
-    if !allow {
+    if decision == Some("deny") {
         consume(&s.pending, &nonce).ok_or(StatusCode::BAD_REQUEST)?;
         let url = callback_url(
             &pending.redirect_uri,
@@ -386,19 +382,26 @@ pub(super) async fn consent(
         )?;
         return Ok(views::outcome(&url, None));
     }
-    let scopes = ReadScopes::from_names(
-        fields
-            .iter()
-            .filter(|(k, _)| k == "scope")
-            .map(|(_, v)| v.as_str()),
-    );
+    let scopes = match decision {
+        Some("all_read") => Some(pending.requested.requested_reads()),
+        Some("all_write") if pending.requested.can_write() => Some(pending.requested.clone()),
+        Some("allow") => Scopes::from_names(
+            Scope::READ
+                .into_iter()
+                .filter_map(|area| value(area.scope()))
+                .flat_map(str::split_ascii_whitespace),
+        ),
+        _ => return Err(StatusCode::BAD_REQUEST),
+    };
     if scopes
         .as_ref()
         .is_some_and(|set| !set.is_subset(&pending.requested))
     {
         return Err(StatusCode::FORBIDDEN);
     }
-    if scopes.is_none() || !(1..=64).contains(&ledgers.len()) {
+    let approving = decision == Some("allow");
+    let invalid_ledgers = approving && !(1..=64).contains(&ledgers.len());
+    if !approving || scopes.is_none() || invalid_ledgers {
         let current = db
             .users
             .find_current(user)
@@ -407,13 +410,21 @@ pub(super) async fn consent(
             .ok_or(StatusCode::UNAUTHORIZED)?;
         let redirect = web_url(&pending.redirect_uri).ok_or(StatusCode::BAD_REQUEST)?;
         return Ok((
-            StatusCode::BAD_REQUEST,
+            if approving {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::OK
+            },
             views::consent(
                 current,
                 &redirect,
                 nonce,
                 pending.requested,
-                Some(views::Selection { ledgers, scopes }),
+                Some(views::Selection {
+                    ledgers,
+                    scopes,
+                    invalid_ledgers,
+                }),
             ),
         )
             .into_response());
@@ -425,7 +436,11 @@ pub(super) async fn consent(
         .list_for_user(user, false)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    if !ledgers.iter().all(|id| allowed.iter().any(|l| l.id == *id)) {
+    if !ledgers.iter().all(|id| {
+        allowed
+            .iter()
+            .any(|l| l.id == *id && (!scopes.can_write() || l.can_write()))
+    }) {
         return Err(StatusCode::FORBIDDEN);
     }
     let code = secret();
@@ -483,7 +498,7 @@ pub(super) async fn token(
     }
     let requested = q
         .scope
-        .map(|scope| ReadScopes::parse(&scope).ok_or_else(|| invalid("invalid_scope")))
+        .map(|scope| Scopes::parse(&scope).ok_or_else(|| invalid("invalid_scope")))
         .transpose()?;
     let access = secret();
     let refresh = secret();
@@ -597,13 +612,13 @@ async fn expired_code_is_rejected_without_cache_maintenance() {
                 user: Uuid::new_v4(),
                 client,
                 ledgers: HashSet::new(),
-                scopes: ReadScopes::all(),
+                scopes: Scopes::read_only(),
                 id: Uuid::new_v4(),
                 redirect: "https://client.example.org".into(),
             },
             metadata: ClientMetadata {
                 callbacks: vec!["https://client.example.org".into()],
-                scopes: ReadScopes::all(),
+                scopes: Scopes::read_only(),
             },
             challenge: digest(&verifier),
         },

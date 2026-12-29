@@ -14,10 +14,7 @@ use dioxus::prelude::*;
 use uuid::Uuid;
 
 #[cfg(feature = "server")]
-use crate::{
-    models::currency::Money,
-    storage::{transactions::TransactionDraft, Storage, StorageError},
-};
+use crate::storage::{transactions::TransactionDraft, Storage, StorageError};
 
 #[cfg(feature = "server")]
 pub(crate) async fn transaction_draft(
@@ -26,86 +23,21 @@ pub(crate) async fn transaction_draft(
     access: &crate::server::auth::LedgerAccess,
     current_transaction_id: Option<Uuid>,
 ) -> Result<TransactionDraft, ServerFnError> {
-    use crate::storage::currencies::validate_currency_code;
-
-    if req.entries.len() < 2 {
-        return Err(ServerFnError::new(
-            "A transaction requires at least two journal entry lines",
-        ));
-    }
-
-    if !req.is_balanced() {
-        return Err(ServerFnError::new(
-            "Transaction is not balanced: sum of debits must equal sum of credits",
-        ));
-    }
-
-    let ledger_currency = access.base_currency();
-    for entry in &req.entries {
-        if entry.amount.currency != ledger_currency {
-            return Err(ServerFnError::new(format!(
-                "Entry currency ({}) does not match ledger currency ({ledger_currency})",
-                entry.amount.currency
-            )));
+    let draft = TransactionDraft::prepare(req, access.base_currency())?;
+    for original in draft.entries.iter().filter_map(|e| e.original.as_ref()) {
+        if storage.currencies.find(&original.currency).await?.is_none() {
+            return Err(ServerFnError::new("Unsupported original currency"));
         }
     }
-
-    validate_linked_bank_transactions(
-        storage,
-        &req,
-        access.ledger_id(),
-        ledger_currency,
-        current_transaction_id,
-    )
-    .await?;
-
-    let non_empty = |value: Option<String>| {
-        value
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    };
-
-    let mut entries = Vec::with_capacity(req.entries.len());
-    for entry in req.entries {
-        let original = match entry.original {
-            None => None,
-            Some(orig) => {
-                if orig.amount <= 0 {
-                    return Err(ServerFnError::new(
-                        "Original amount must be greater than zero",
-                    ));
-                }
-                let normalized = validate_currency_code(
-                    storage.currencies.as_ref(),
-                    &orig.currency,
-                    "Original currency",
-                )
-                .await
-                .map_err(ServerFnError::new)?;
-                if normalized == ledger_currency {
-                    return Err(ServerFnError::new(
-                        "Original currency must differ from the ledger currency",
-                    ));
-                }
-                Some(Money::new(orig.amount, normalized))
-            }
-        };
-
-        entries.push(JournalEntryInput {
-            memo: non_empty(entry.memo),
-            original,
-            ..entry
-        });
+    let ids = draft.bank_ids();
+    if !ids.is_empty() {
+        let rows = storage
+            .bank_transactions
+            .link_info(access.ledger_id(), ids)
+            .await?;
+        draft.validate_links(rows, current_transaction_id)?;
     }
-
-    Ok(TransactionDraft {
-        date: req.date,
-        description: req.description.trim().to_string(),
-        reference: non_empty(req.reference),
-        entries,
-    })
+    Ok(draft)
 }
 
 #[cfg(feature = "server")]
@@ -114,109 +46,6 @@ pub(crate) fn transaction_save_error(err: StorageError) -> ServerFnError {
         StorageError::Conflict(msg) => ServerFnError::new(msg),
         other => other.into(),
     }
-}
-
-#[cfg(feature = "server")]
-async fn validate_linked_bank_transactions(
-    storage: &Storage,
-    req: &CreateTransactionRequest,
-    ledger_id: Uuid,
-    ledger_currency: &str,
-    current_transaction_id: Option<Uuid>,
-) -> Result<(), ServerFnError> {
-    use crate::models::transaction::EntryType;
-    use std::collections::{HashMap, HashSet};
-
-    let mut entry_by_bank_txn = HashMap::new();
-    let mut bank_txn_ids = Vec::new();
-    let mut seen_ids = HashSet::new();
-
-    for entry in &req.entries {
-        if let Some(bank_txn_id) = entry.bank_transaction_id {
-            if !seen_ids.insert(bank_txn_id) {
-                return Err(ServerFnError::new(
-                    "The same bank transaction cannot be linked more than once",
-                ));
-            }
-            bank_txn_ids.push(bank_txn_id);
-            entry_by_bank_txn.insert(bank_txn_id, entry);
-        }
-    }
-
-    if bank_txn_ids.is_empty() {
-        return Ok(());
-    }
-
-    let expected_count = bank_txn_ids.len();
-    let rows = storage
-        .bank_transactions
-        .link_info(ledger_id, bank_txn_ids)
-        .await?;
-
-    if rows.len() != expected_count {
-        return Err(ServerFnError::new(
-            "One or more linked bank transactions could not be found",
-        ));
-    }
-
-    for row in rows {
-        let Some(entry) = entry_by_bank_txn.get(&row.id) else {
-            continue;
-        };
-
-        if row.amount.currency != ledger_currency {
-            return Err(ServerFnError::new(format!(
-                "Linked bank transaction currency ({}) does not match ledger currency ({ledger_currency})",
-                row.amount.currency
-            )));
-        }
-
-        if row.date != req.date {
-            return Err(ServerFnError::new(
-                "Linked bank transactions must have the same date as the journal transaction",
-            ));
-        }
-
-        if let Some(expected_id) = row.internal_account_id {
-            if entry.account_id != expected_id {
-                return Err(ServerFnError::new(
-                    "A linked bank transaction must use its mapped internal account",
-                ));
-            }
-        }
-
-        let expected_entry_type = if row.amount.amount >= 0 {
-            EntryType::Debit
-        } else {
-            EntryType::Credit
-        };
-        let Some(expected_amount) = row.amount.amount.checked_abs() else {
-            return Err(ServerFnError::new(
-                "Linked bank transaction amount is out of range",
-            ));
-        };
-
-        if entry.entry_type != expected_entry_type
-            || entry.amount.amount != expected_amount
-            || entry.amount.currency != row.amount.currency
-        {
-            return Err(ServerFnError::new(
-                "A linked bank transaction line must match the imported amount and direction",
-            ));
-        }
-
-        let is_available = row.status == "pending"
-            || current_transaction_id
-                .is_some_and(|txn_id| row.linked_transaction_id == Some(txn_id));
-
-        if !is_available {
-            return Err(ServerFnError::new(
-                "One or more bank transactions are already linked elsewhere",
-            ));
-        }
-    }
-
-    Ok(())
 }
 
 pub(crate) fn entry_rows_to_inputs(
