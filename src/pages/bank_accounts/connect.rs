@@ -64,17 +64,11 @@ pub async fn start_bank_auth(
         let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         if let Some(source_bank_account_id) = source_bank_account_id {
-            let source = storage
+            storage
                 .bank_accounts
                 .find(user_id, source_bank_account_id)
                 .await?
                 .ok_or_else(|| ServerFnError::new("Bank account not found"))?;
-
-            if !source.is_manual {
-                return Err(ServerFnError::new(
-                    "Only manual bank accounts can be connected to a provider",
-                ));
-            }
         }
 
         let provider = crate::bank_sync::get_provider(&provider_id).await?;
@@ -282,14 +276,12 @@ pub mod callback {
 #[component]
 pub fn BankConnect(source_id: Option<Uuid>) -> Element {
     let available_providers_resource = use_server_future(list_bank_sync_providers)?;
-
-    let mut selected_method = use_signal(|| {
-        if source_id.is_some() {
-            String::new()
-        } else {
-            "manual".to_string()
+    let source_account_resource = use_server_future(use_reactive!(|source_id| async move {
+        match source_id {
+            Some(id) => super::detail::get_bank_account_detail(id).await.map(Some),
+            None => Ok(None),
         }
-    });
+    }))?;
 
     let provider_options = match available_providers_resource() {
         Some(Ok(list)) => list,
@@ -303,11 +295,67 @@ pub fn BankConnect(source_id: Option<Uuid>) -> Element {
         None => vec![],
     };
 
+    let source_account = match source_account_resource() {
+        Some(Ok(account)) => account,
+        Some(Err(err)) => {
+            return rsx! {
+                Page {
+                    Notice { tone: Tone::Error, "{err}" }
+                }
+            };
+        }
+        None => None,
+    };
+
+    let default_method = match &source_account {
+        Some(account) => account
+            .provider_id
+            .as_deref()
+            .filter(|provider| provider_options.iter().any(|p| p == provider))
+            .unwrap_or("")
+            .to_string(),
+        None => {
+            if source_id.is_some() {
+                String::new()
+            } else {
+                "manual".to_string()
+            }
+        }
+    };
+    let mut selected_method = use_signal(|| default_method);
+
+    let (title, subtitle) = match &source_account {
+        Some(account) if account.is_manual => (
+            "Connect bank account".to_string(),
+            format!(
+                "Connect {} to a bank provider.",
+                account.display_name()
+            ),
+        ),
+        Some(account) => (
+            "Reconnect bank account".to_string(),
+            match account.aspsp_name.as_deref() {
+                Some(bank) => format!(
+                    "Reconnect {} with {bank} to refresh access and re-link accounts on this connection.",
+                    account.display_name()
+                ),
+                None => format!(
+                    "Reconnect {} to refresh access and re-link your existing account.",
+                    account.display_name()
+                ),
+            },
+        ),
+        None => (
+            "Add a bank account".to_string(),
+            "Choose how you want to add a bank account.".to_string(),
+        ),
+    };
+
     rsx! {
         Page {
             PageHeader {
-                title: if source_id.is_some() { "Connect bank account" } else { "Add a bank account" },
-                subtitle: if source_id.is_some() { "Connect this manual bank account to a provider." } else { "Choose how you want to add a bank account." },
+                title,
+                subtitle,
             }
 
             Card {

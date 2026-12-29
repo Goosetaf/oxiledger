@@ -74,6 +74,37 @@ pub(super) async fn resolve_assignment_target(
     Ok(target)
 }
 
+#[cfg(feature = "server")]
+pub(super) async fn cleanup_unused_connection(
+    storage: &crate::storage::Storage,
+    user_id: Uuid,
+    connection_id: Uuid,
+) -> Option<String> {
+    let deleted_session = match storage
+        .bank_accounts
+        .delete_unused_connection(user_id, connection_id)
+        .await
+    {
+        Ok(session) => session,
+        Err(err) => {
+            eprintln!("[bank-sync] Failed to clean up unused connection {connection_id}: {err}");
+            crate::server::bank_sync_cache::queue_connection_cleanup(user_id, connection_id);
+            return Some(
+                "Account updated, but removing the old unused bank connection failed and will be retried."
+                    .to_string(),
+            );
+        }
+    };
+
+    if let Some(session) = deleted_session {
+        if let Ok(provider) = crate::bank_sync::get_provider(&session.provider_id).await {
+            let _ = provider.revoke_session(&session.provider_session_id).await;
+        }
+    }
+
+    None
+}
+
 #[component]
 pub(super) fn AssignmentFields(
     id_prefix: String,

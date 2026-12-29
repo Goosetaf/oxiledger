@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
 use diesel::dsl::exists;
@@ -100,6 +100,8 @@ type SummaryRow = (
     Option<String>,
     String,
     bool,
+    Option<Id>,
+    Option<String>,
     Option<String>,
     Option<String>,
     Option<String>,
@@ -165,6 +167,8 @@ fn load_summaries(
             bank_accounts::iban,
             bank_accounts::currency,
             bank_accounts::is_manual,
+            bank_accounts::bank_connection_id,
+            bank_accounts::provider_account_uid,
             bank_connections::aspsp_name.nullable(),
             bank_connections::aspsp_country.nullable(),
             bank_connections::provider_id.nullable(),
@@ -196,6 +200,8 @@ fn load_summaries(
                 iban,
                 currency,
                 is_manual,
+                bank_connection_id,
+                provider_account_uid,
                 aspsp_name,
                 aspsp_country,
                 provider_id,
@@ -207,6 +213,8 @@ fn load_summaries(
                 iban,
                 currency,
                 assignment: assignments.remove(&id.0),
+                bank_connection_id: bank_connection_id.map(|id| id.0),
+                provider_account_uid,
                 aspsp_name,
                 aspsp_country,
                 provider_id,
@@ -360,6 +368,87 @@ fn apply_assignment(
     Ok(())
 }
 
+fn lock_connection(
+    conn: &mut DbConnection,
+    user_id: Uuid,
+    connection_id: Uuid,
+    mode: super::ledgers::LockMode,
+) -> QueryResult<Option<(String, String)>> {
+    type Row = (String, String);
+    match (conn, mode) {
+        (DbConnection::Postgres(pg), super::ledgers::LockMode::Exclusive) => {
+            bank_connections::table
+                .filter(bank_connections::id.eq(Id(connection_id)))
+                .filter(bank_connections::user_id.eq(Id(user_id)))
+                .for_update()
+                .select((
+                    bank_connections::provider_id,
+                    bank_connections::provider_session_id,
+                ))
+                .first::<Row>(pg)
+                .optional()
+        }
+        (DbConnection::Postgres(pg), super::ledgers::LockMode::Shared) => bank_connections::table
+            .filter(bank_connections::id.eq(Id(connection_id)))
+            .filter(bank_connections::user_id.eq(Id(user_id)))
+            .for_share()
+            .select((
+                bank_connections::provider_id,
+                bank_connections::provider_session_id,
+            ))
+            .first::<Row>(pg)
+            .optional(),
+        (conn, _) => bank_connections::table
+            .filter(bank_connections::id.eq(Id(connection_id)))
+            .filter(bank_connections::user_id.eq(Id(user_id)))
+            .select((
+                bank_connections::provider_id,
+                bank_connections::provider_session_id,
+            ))
+            .first::<Row>(conn)
+            .optional(),
+    }
+}
+
+fn reconcile_fallback_transaction_ids(
+    conn: &mut DbConnection,
+    bank_account_id: Uuid,
+    old_uid: &str,
+    new_uid: &str,
+) -> QueryResult<()> {
+    use super::schema::bank_transactions;
+
+    let rows = bank_transactions::table
+        .filter(bank_transactions::bank_account_id.eq(Id(bank_account_id)))
+        .select((bank_transactions::id, bank_transactions::external_id))
+        .load::<(Id, String)>(conn)?;
+
+    let prefix = format!("{old_uid}_");
+    let mut existing_ids: HashSet<String> = rows.iter().map(|(_, ext_id)| ext_id.clone()).collect();
+    let mut renames = Vec::new();
+
+    for (txn_id, ext_id) in rows {
+        let Some(suffix) = ext_id.strip_prefix(&prefix) else {
+            continue;
+        };
+        if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let renamed = format!("{new_uid}_{suffix}");
+        if existing_ids.insert(renamed.clone()) {
+            renames.push((txn_id, renamed));
+        }
+    }
+
+    for (txn_id, renamed) in renames {
+        diesel::update(bank_transactions::table.find(txn_id))
+            .set(bank_transactions::external_id.eq(renamed))
+            .execute(conn)?;
+    }
+
+    Ok(())
+}
+
 fn save_provider_account(
     conn: &mut DbConnection,
     user_id: Uuid,
@@ -367,6 +456,9 @@ fn save_provider_account(
     account: &ProviderAccount,
     assignment: Option<BankAccountAssignmentTarget>,
 ) -> StorageResult<Uuid> {
+    if lock_connection(conn, user_id, connection_id, super::ledgers::LockMode::Shared)?.is_none() {
+        return Err(StorageError::Other("Connection not found".into()));
+    }
     let currency = normalize_provider_currency(&account.currency)?;
     let now = Timestamp::now();
 
@@ -614,40 +706,94 @@ impl BankAccountRepository for BankAccountStore {
         connection_id: Uuid,
         account: ProviderAccount,
     ) -> StorageResult<bool> {
-        #[derive(AsChangeset)]
-        #[diesel(table_name = bank_accounts)]
-        struct ProvidedDetails {
-            iban: Option<String>,
-            name: Option<String>,
-        }
+        let keep_non_empty = |existing: Option<String>, incoming: Option<String>| {
+            existing
+                .filter(|value| !value.trim().is_empty())
+                .or(incoming)
+        };
 
         self.db
             .run(move |conn| {
                 write_transaction(conn, |conn| {
-                    let currency = normalize_provider_currency(&account.currency)?;
-                    if owned_currency(conn, user_id, id)?.is_none() {
+                    if lock_connection(
+                        conn,
+                        user_id,
+                        connection_id,
+                        super::ledgers::LockMode::Shared,
+                    )?
+                    .is_none()
+                    {
                         return Ok(false);
                     }
-                    ensure_currency_matches_active_ledger(conn, id, &currency)?;
-
-                    let updated = diesel::update(
+                    let currency = normalize_provider_currency(&account.currency)?;
+                    let Some((was_manual, old_currency, existing_name, existing_iban, old_uid)) =
                         bank_accounts::table
                             .filter(bank_accounts::id.eq(Id(id)))
-                            .filter(bank_accounts::user_id.eq(Id(user_id))),
-                    )
-                    .set((
-                        ProvidedDetails {
-                            iban: account.iban,
-                            name: account.name,
-                        },
-                        bank_accounts::bank_connection_id.eq(Some(Id(connection_id))),
-                        bank_accounts::provider_account_uid.eq(Some(account.uid)),
-                        bank_accounts::currency.eq(currency),
-                        bank_accounts::is_manual.eq(false),
-                        bank_accounts::last_synced_at.eq(None::<Timestamp>),
-                        bank_accounts::balance.eq(None::<MinorUnits>),
-                    ))
-                    .execute(conn)?;
+                            .filter(bank_accounts::user_id.eq(Id(user_id)))
+                            .select((
+                                bank_accounts::is_manual,
+                                bank_accounts::currency,
+                                bank_accounts::name,
+                                bank_accounts::iban,
+                                bank_accounts::provider_account_uid,
+                            ))
+                            .first::<(
+                                bool,
+                                String,
+                                Option<String>,
+                                Option<String>,
+                                Option<String>,
+                            )>(conn)
+                            .optional()?
+                    else {
+                        return Ok(false);
+                    };
+                    ensure_currency_matches_active_ledger(conn, id, &currency)?;
+
+                    let name = keep_non_empty(existing_name, account.name);
+                    let iban = keep_non_empty(existing_iban, account.iban);
+                    let reset_sync_state = was_manual || old_currency != currency;
+
+                    let updated = if reset_sync_state {
+                        diesel::update(
+                            bank_accounts::table
+                                .filter(bank_accounts::id.eq(Id(id)))
+                                .filter(bank_accounts::user_id.eq(Id(user_id))),
+                        )
+                        .set((
+                            bank_accounts::name.eq(name),
+                            bank_accounts::iban.eq(iban),
+                            bank_accounts::bank_connection_id.eq(Some(Id(connection_id))),
+                            bank_accounts::provider_account_uid.eq(Some(&account.uid)),
+                            bank_accounts::currency.eq(currency),
+                            bank_accounts::is_manual.eq(false),
+                            bank_accounts::last_synced_at.eq(None::<Timestamp>),
+                            bank_accounts::balance.eq(None::<MinorUnits>),
+                        ))
+                        .execute(conn)?
+                    } else {
+                        diesel::update(
+                            bank_accounts::table
+                                .filter(bank_accounts::id.eq(Id(id)))
+                                .filter(bank_accounts::user_id.eq(Id(user_id))),
+                        )
+                        .set((
+                            bank_accounts::name.eq(name),
+                            bank_accounts::iban.eq(iban),
+                            bank_accounts::bank_connection_id.eq(Some(Id(connection_id))),
+                            bank_accounts::provider_account_uid.eq(Some(&account.uid)),
+                            bank_accounts::currency.eq(currency),
+                            bank_accounts::is_manual.eq(false),
+                        ))
+                        .execute(conn)?
+                    };
+
+                    if updated > 0 {
+                        if let Some(old_uid) = old_uid.filter(|old| old != &account.uid) {
+                            reconcile_fallback_transaction_ids(conn, id, &old_uid, &account.uid)?;
+                        }
+                    }
+
                     Ok(updated > 0)
                 })
             })
@@ -889,6 +1035,51 @@ impl BankAccountRepository for BankAccountStore {
                 )
                 .execute(conn)?;
                 Ok(deleted > 0)
+            })
+            .await
+    }
+
+    async fn delete_unused_connection(
+        &self,
+        user_id: Uuid,
+        id: Uuid,
+    ) -> StorageResult<Option<ProviderSession>> {
+        self.db
+            .run(move |conn| {
+                write_transaction(conn, |conn| {
+                    let Some(session) = lock_connection(
+                        conn,
+                        user_id,
+                        id,
+                        super::ledgers::LockMode::Exclusive,
+                    )?
+                    else {
+                        return Ok(None);
+                    };
+
+                    let in_use: bool = diesel::select(exists(
+                        bank_accounts::table
+                            .filter(bank_accounts::bank_connection_id.eq(Some(Id(id))))
+                            .select(bank_accounts::id),
+                    ))
+                    .get_result(conn)?;
+                    if in_use {
+                        return Ok(None);
+                    }
+
+                    diesel::delete(
+                        bank_connections::table
+                            .filter(bank_connections::id.eq(Id(id)))
+                            .filter(bank_connections::user_id.eq(Id(user_id))),
+                    )
+                    .execute(conn)?;
+
+                    Ok(Some(ProviderSession {
+                        connection_id: id,
+                        provider_id: session.0,
+                        provider_session_id: session.1,
+                    }))
+                })
             })
             .await
     }

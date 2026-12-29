@@ -245,38 +245,31 @@ pub async fn disconnect_bank_account(id: Uuid) -> Result<(), ServerFnError> {
     {
         let (storage, user_id) = crate::server::auth::auth_context().await?;
 
-        let account = storage
-            .bank_accounts
-            .find_syncable(id, Some(user_id))
-            .await?
-            .ok_or_else(|| ServerFnError::new("Bank account not found"))?;
+        let old_session = {
+            let lock = crate::server::bank_sync_cache::account_sync_lock(id);
+            let _guard = lock.lock().await;
 
-        if account.is_manual {
-            return Err(ServerFnError::new("This bank account is already manual"));
-        }
-
-        storage
-            .bank_accounts
-            .disconnect_from_provider(user_id, id)
-            .await?;
-        crate::server::bank_sync_cache::clear_sync_attempt(id);
-
-        if let Some(session) = account.session {
-            let remaining = storage
+            let account = storage
                 .bank_accounts
-                .count_for_connection(session.connection_id)
-                .await?;
+                .find_syncable(id, Some(user_id))
+                .await?
+                .ok_or_else(|| ServerFnError::new("Bank account not found"))?;
 
-            if remaining == 0 {
-                if let Ok(provider) = crate::bank_sync::get_provider(&session.provider_id).await {
-                    let _ = provider.revoke_session(&session.provider_session_id).await;
-                }
-
-                storage
-                    .bank_accounts
-                    .delete_connection(user_id, session.connection_id)
-                    .await?;
+            if account.is_manual {
+                return Err(ServerFnError::new("This bank account is already manual"));
             }
+
+            storage
+                .bank_accounts
+                .disconnect_from_provider(user_id, id)
+                .await?;
+            crate::server::bank_sync_cache::clear_sync_attempt(id);
+            account.session
+        };
+
+        if let Some(session) = old_session {
+            let _ = super::cleanup_unused_connection(&storage, user_id, session.connection_id)
+                .await;
         }
     }
 
@@ -454,7 +447,7 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                                 ButtonLink {
                                     size: button::Size::Small,
                                     to: Route::BankConnect {
-                                        source_id: None,
+                                        source_id: Some(id),
                                     },
                                     "Reconnect"
                                 }
