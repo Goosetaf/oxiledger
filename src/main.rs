@@ -13,6 +13,8 @@ mod preferences;
 mod server;
 #[cfg(feature = "server")]
 mod storage;
+#[cfg(test)]
+mod testing;
 
 use layouts::{
     app::AppFrame,

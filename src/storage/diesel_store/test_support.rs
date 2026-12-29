@@ -69,9 +69,8 @@ pub fn postgres_schema() -> Option<(String, Cleanup)> {
 
     let mut conn = PgConnection::establish(&url).expect("failed to connect to test Postgres");
     conn.batch_execute(&format!(
-        "SELECT pg_advisory_lock({SETUP_LOCK});
+        "SELECT pg_advisory_xact_lock({SETUP_LOCK});
          CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA public;
-         SELECT pg_advisory_unlock({SETUP_LOCK});
          CREATE SCHEMA \"{schema}\""
     ))
     .expect("failed to create the test schema");

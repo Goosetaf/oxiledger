@@ -43,6 +43,12 @@ sha2 = { version = "0.10", optional = true }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"], optional = true }
 moka = { version = "0.12", features = ["sync"], optional = true }
 
+[dev-dependencies]
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
 [features]
 default = ["web"]
 web     = ["dioxus/web", "dep:web-sys"]

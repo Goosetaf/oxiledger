@@ -165,6 +165,53 @@ pub fn net_position(balances: &[AccountBalance]) -> Option<Money> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::strategies::{balanced_lines, Line, ACCOUNTS};
+    use proptest::{prelude::*, sample::Index};
+
+    fn request(lines: &[Line]) -> CreateTransactionRequest {
+        CreateTransactionRequest {
+            date: chrono::NaiveDate::MIN,
+            description: String::new(),
+            reference: None,
+            entries: lines
+                .iter()
+                .map(|line| line.entry(&[Uuid::nil(); ACCOUNTS], "SEK"))
+                .collect(),
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn changing_one_line_unbalances_a_balanced_transaction(
+            lines in balanced_lines(),
+            changed in any::<Index>(),
+            difference in 1..=i64::from(i32::MAX),
+        ) {
+            let balanced = request(&lines);
+            prop_assert!(balanced.is_balanced());
+            let changed = changed.index(lines.len());
+
+            let mut wrong_amount = balanced.clone();
+            wrong_amount.entries[changed].amount.amount += difference;
+            prop_assert!(!wrong_amount.is_balanced());
+
+            let mut wrong_side = balanced.clone();
+            let entry = &mut wrong_side.entries[changed];
+            entry.entry_type = match entry.entry_type {
+                EntryType::Debit => EntryType::Credit,
+                EntryType::Credit => EntryType::Debit,
+            };
+            prop_assert!(!wrong_side.is_balanced());
+
+            let mut wrong_currency = balanced.clone();
+            wrong_currency.entries[changed].amount.currency = "EUR".to_string();
+            prop_assert!(!wrong_currency.is_balanced());
+
+            let mut missing = balanced;
+            missing.entries.remove(changed);
+            prop_assert!(!missing.is_balanced());
+        }
+    }
 
     fn balance(account_type: AccountType, amount: i64) -> AccountBalance {
         AccountBalance {
