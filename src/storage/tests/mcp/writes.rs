@@ -26,8 +26,10 @@ impl Server {
             .text()
             .await
             .unwrap();
-        assert_eq!(page.matches("name=\"scope\"").count(), 4);
-        assert!(!page.contains("checked=") && !page.contains("selected="));
+        assert_eq!(page.matches("role=\"radiogroup\"").count(), 4);
+        assert_eq!(page.matches("value=\"\" checked=").count(), 4);
+        assert_eq!(page.matches("checked=").count(), 4);
+        assert!(!page.contains("<select") && !page.contains("<script"));
         assert_eq!(page.matches(">Write<").count(), 3);
         assert!(page.contains(">All read<") && page.contains(">All write<"));
         assert!(page.contains("without asking you again"));
@@ -87,7 +89,7 @@ async fn consent_shortcuts_only_fill_requested_areas_until_explicit_approval() {
         .text()
         .await
         .unwrap();
-    assert_eq!(page.matches("<select ").count(), 2);
+    assert_eq!(page.matches("role=\"radiogroup\"").count(), 2);
     assert_eq!(page.matches(">Write<").count(), 1);
     let nonce = field(&page, "request");
     let submit = |decision: &str, values: &[&str], share: bool| {
@@ -96,7 +98,11 @@ async fn consent_shortcuts_only_fill_requested_areas_until_explicit_approval() {
         if share {
             fields.push(("ledger", &id));
         }
-        fields.extend(values.iter().map(|value| ("scope", *value)));
+        fields.extend(
+            ["accounts:read", "transactions:read"]
+                .into_iter()
+                .zip(values.iter().copied()),
+        );
         s.http
             .post(s.url("/oauth/authorize"))
             .header("Cookie", &s.cookie)
@@ -108,9 +114,10 @@ async fn consent_shortcuts_only_fill_requested_areas_until_explicit_approval() {
     assert_eq!(all.status(), 200);
     let all = all.text().await.unwrap();
     assert_eq!(field(&all, "request"), nonce);
-    assert!(all.contains(&format!("value=\"{write}\" selected=")));
-    assert!(all.contains("value=\"transactions:read\" selected="));
-    assert!(!all.contains("transactions:write") && !all.contains("checked="));
+    assert!(all.contains(&format!("value=\"{write}\" checked=")));
+    assert!(all.contains("value=\"transactions:read\" checked="));
+    assert!(!all.contains("transactions:write"));
+    assert_eq!(all.matches("checked=").count(), 2);
     assert!(!all.contains("Select between 1 and 64 ledgers."));
     let read = submit("all_read", &[write, "transactions:read"], true)
         .send()
@@ -118,10 +125,10 @@ async fn consent_shortcuts_only_fill_requested_areas_until_explicit_approval() {
         .unwrap();
     assert_eq!(read.status(), 200);
     let read = read.text().await.unwrap();
-    assert!(read.contains("value=\"accounts:read\" selected="));
-    assert!(read.contains("value=\"transactions:read\" selected="));
-    assert_eq!(read.matches("selected=").count(), 2);
-    assert_eq!(read.matches("checked=").count(), 1);
+    assert!(read.contains("value=\"accounts:read\" checked="));
+    assert!(read.contains("value=\"transactions:read\" checked="));
+    assert_eq!(read.matches("checked=").count(), 3);
+    assert!(read.contains(&format!("value=\"{ledger}\" checked=")));
     assert!(db.mcp.connections(owner).await.unwrap().is_empty());
     let excess = submit("allow", &["", "transactions:read transactions:write"], true)
         .send()

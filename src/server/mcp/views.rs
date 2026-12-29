@@ -120,21 +120,7 @@ pub(super) fn consent(
             form { class: "flex flex-col gap-4", method: "post", action: "/oauth/authorize",
                 input { r#type: "hidden", name: "request", value: "{nonce}" }
                 fieldset { class: "min-w-0 scroll-mt-4", id: "permissions",
-                    legend { class: "mb-2 font-semibold", "Permissions" }
-                    div { class: "mb-3 flex gap-2",
-                        button {
-                            class: button_classes(Kind::Neutral, Size::Small, "flex-1"),
-                            name: "decision", value: "all_read", formaction: "/oauth/authorize#permissions",
-                            "All read"
-                        }
-                        if requested.can_write() {
-                            button {
-                                class: button_classes(Kind::Neutral, Size::Small, "flex-1"),
-                                name: "decision", value: "all_write", formaction: "/oauth/authorize#permissions",
-                                "All write"
-                            }
-                        }
-                    }
+                    legend { class: "sr-only", "Permissions for each shared ledger" }
                     if invalid_areas {
                         Notice { tone: Tone::Error, class: "mb-2",
                             if requested.contains(Scope::LinkImports) {
@@ -145,7 +131,7 @@ pub(super) fn consent(
                         }
                     }
                     AreaPermissions { permissions: Permissions::Choose { requested, selected } }
-                    p { class: "mt-2 text-sm text-t3", "Without Ledgers, you’ll need to give the agent the ledger ID." }
+                    p { class: "mcp-ledger-hint mt-2 text-sm text-t3", "Without Ledgers, you’ll need to give the agent the ledger ID." }
                 }
                 fieldset { class: "min-w-0",
                     legend { class: "mb-2 font-semibold", "Ledgers to share" }
@@ -160,9 +146,9 @@ pub(super) fn consent(
                                     span { class: "flex items-baseline justify-between gap-2 font-medium",
                                         bdi { "{ledger.name}" }
                                         if !ledger.can_write() {
-                                            span { class: "text-sm text-t3", "Read only" }
+                                            span { class: "shrink-0 text-sm text-t3", "Read only" }
                                         }
-                                        span { class: "text-sm text-t2", "{ledger.base_currency}" }
+                                        span { class: "shrink-0 text-sm text-t2", "{ledger.base_currency}" }
                                     }
                                     small { class: "block font-figures text-xs text-t3", "{ledger.id}" }
                                 }

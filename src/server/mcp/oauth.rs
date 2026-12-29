@@ -386,10 +386,10 @@ pub(super) async fn consent(
         Some("all_read") => Some(pending.requested.requested_reads()),
         Some("all_write") if pending.requested.can_write() => Some(pending.requested.clone()),
         Some("allow") => Scopes::from_names(
-            fields
-                .iter()
-                .filter(|(k, _)| k == "scope")
-                .flat_map(|(_, v)| v.split_ascii_whitespace()),
+            Scope::READ
+                .into_iter()
+                .filter_map(|area| value(area.scope()))
+                .flat_map(str::split_ascii_whitespace),
         ),
         _ => return Err(StatusCode::BAD_REQUEST),
     };
