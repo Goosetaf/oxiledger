@@ -24,17 +24,30 @@ fn scopes(value: &str) -> StorageResult<ReadScopes> {
     ReadScopes::parse(value).ok_or_else(|| StorageError::Other("Invalid stored MCP scope".into()))
 }
 
-fn grant(
-    (id, user, client, ledgers, scope, redirect): (Id, Id, Id, Json, String, String),
-) -> StorageResult<Grant> {
-    Ok(Grant {
-        id: id.0,
-        user: user.0,
-        client: client.0,
-        ledgers: decode(ledgers)?,
-        scopes: scopes(&scope)?,
-        redirect,
-    })
+#[derive(Queryable, Selectable)]
+#[diesel(table_name = mcp_grants)]
+struct GrantRow {
+    id: Id,
+    user_id: Id,
+    client_id: Id,
+    ledger_ids: Json,
+    scope: String,
+    redirect_uri: String,
+}
+
+impl TryFrom<GrantRow> for Grant {
+    type Error = StorageError;
+
+    fn try_from(row: GrantRow) -> StorageResult<Self> {
+        Ok(Self {
+            id: row.id.0,
+            user: row.user_id.0,
+            client: row.client_id.0,
+            ledgers: decode(row.ledger_ids)?,
+            scopes: scopes(&row.scope)?,
+            redirect: row.redirect_uri,
+        })
+    }
 }
 
 fn save_client(
@@ -199,17 +212,10 @@ impl McpRepository for McpStore {
                     .filter(mcp_grants::resource.eq(resource))
                     .filter(mcp_grants::access_hash.eq(access))
                     .filter(mcp_grants::access_expires_at.gt(Timestamp::now()))
-                    .select((
-                        mcp_grants::id,
-                        mcp_grants::user_id,
-                        mcp_grants::client_id,
-                        mcp_grants::ledger_ids,
-                        mcp_grants::scope,
-                        mcp_grants::redirect_uri,
-                    ))
+                    .select(GrantRow::as_select())
                     .first(conn)
                     .optional()?
-                    .map(grant)
+                    .map(Grant::try_from)
                     .transpose()
             })
             .await
@@ -221,17 +227,10 @@ impl McpRepository for McpStore {
                 mcp_grants::table
                     .filter(mcp_grants::user_id.eq(Id(user)))
                     .filter(mcp_grants::refresh_expires_at.gt(Timestamp::now()))
-                    .select((
-                        mcp_grants::id,
-                        mcp_grants::user_id,
-                        mcp_grants::client_id,
-                        mcp_grants::ledger_ids,
-                        mcp_grants::scope,
-                        mcp_grants::redirect_uri,
-                    ))
+                    .select(GrantRow::as_select())
                     .load(conn)?
                     .into_iter()
-                    .map(grant)
+                    .map(Grant::try_from)
                     .collect()
             })
             .await

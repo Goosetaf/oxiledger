@@ -345,36 +345,17 @@ fn select_page(
     let mut ids = query.limit(q.limit + 1).load::<Id>(conn)?;
     let more = ids.len() > q.limit as usize;
     ids.truncate(q.limit as usize);
-    Ok((load_page(conn, ledger, &ids)?, more))
+    Ok((
+        load_transactions(conn, ledger, TransactionSelection::Page(&ids))?,
+        more,
+    ))
 }
 
 #[async_trait]
 impl TransactionRepository for TransactionStore {
     async fn list(&self, ledger_id: Uuid) -> StorageResult<Vec<Transaction>> {
         self.db
-            .run(move |conn| {
-                let rows = transactions::table
-                    .inner_join(ledgers::table)
-                    .inner_join(journal_entries::table.inner_join(accounts::table))
-                    .filter(transactions::ledger_id.eq(Id(ledger_id)))
-                    .select((
-                        TransactionRow::as_select(),
-                        EntryRow::as_select(),
-                        accounts::name,
-                        accounts::code,
-                        ledgers::base_currency,
-                    ))
-                    .order((transactions::date.desc(), transactions::id.asc()))
-                    .load::<JoinedRow>(conn)?;
-
-                let mut transactions = group_by_transaction(rows);
-                for transaction in &mut transactions {
-                    transaction
-                        .entries
-                        .sort_by_key(|entry| entry.entry_type == EntryType::Credit);
-                }
-                Ok(transactions)
-            })
+            .run(move |conn| load_transactions(conn, Id(ledger_id), TransactionSelection::All))
             .await
     }
 
@@ -387,22 +368,10 @@ impl TransactionRepository for TransactionStore {
     async fn find(&self, ledger_id: Uuid, id: Uuid) -> StorageResult<Option<Transaction>> {
         self.db
             .run(move |conn| {
-                let rows = transactions::table
-                    .inner_join(ledgers::table)
-                    .inner_join(journal_entries::table.inner_join(accounts::table))
-                    .filter(transactions::id.eq(Id(id)))
-                    .filter(transactions::ledger_id.eq(Id(ledger_id)))
-                    .select((
-                        TransactionRow::as_select(),
-                        EntryRow::as_select(),
-                        accounts::name,
-                        accounts::code,
-                        ledgers::base_currency,
-                    ))
-                    .order((journal_entries::created_at.asc(), journal_entries::id.asc()))
-                    .load::<JoinedRow>(conn)?;
-
-                Ok(group_by_transaction(rows).pop())
+                Ok(
+                    load_transactions(conn, Id(ledger_id), TransactionSelection::One(Id(id)))?
+                        .pop(),
+                )
             })
             .await
     }
@@ -498,14 +467,24 @@ impl TransactionRepository for TransactionStore {
     }
 }
 
-fn load_page(conn: &mut DbConnection, ledger: Id, ids: &[Id]) -> StorageResult<Vec<Transaction>> {
-    let rows = transactions::table
+enum TransactionSelection<'a> {
+    All,
+    One(Id),
+    Page(&'a [Id]),
+}
+
+fn load_transactions(
+    conn: &mut DbConnection,
+    ledger: Id,
+    selection: TransactionSelection<'_>,
+) -> StorageResult<Vec<Transaction>> {
+    const MAX_PAGE_ENTRIES: i64 = 2000;
+    let query = transactions::table
         .inner_join(ledgers::table)
         .inner_join(journal_entries::table.inner_join(accounts::table))
         .filter(transactions::ledger_id.eq(ledger))
         .filter(journal_entries::ledger_id.eq(ledger))
         .filter(accounts::ledger_id.eq(ledger))
-        .filter(transactions::id.eq_any(ids))
         .select((
             TransactionRow::as_select(),
             EntryRow::as_select(),
@@ -518,16 +497,36 @@ fn load_page(conn: &mut DbConnection, ledger: Id, ids: &[Id]) -> StorageResult<V
             journal_entries::created_at,
             journal_entries::id,
         ))
-        .limit(2001)
-        .load::<JoinedRow>(conn)?;
-    if rows.len() > 2000 {
+        .into_boxed();
+    let query = match selection {
+        TransactionSelection::All => query.order((transactions::date.desc(), transactions::id)),
+        TransactionSelection::One(id) => query.filter(transactions::id.eq(id)),
+        TransactionSelection::Page(ids) => query
+            .filter(transactions::id.eq_any(ids))
+            .limit(MAX_PAGE_ENTRIES + 1),
+    };
+    let rows = query.load::<JoinedRow>(conn)?;
+    if matches!(selection, TransactionSelection::Page(_)) && rows.len() > MAX_PAGE_ENTRIES as usize
+    {
         return Err(StorageError::Conflict(
             "Too many journal entries. Reduce the page size.".into(),
         ));
     }
-    let mut page = group_by_transaction(rows);
-    page.sort_by_key(|t| ids.iter().position(|id| id.0 == t.id));
-    Ok(page)
+    let mut transactions = group_by_transaction(rows);
+    match selection {
+        TransactionSelection::All => {
+            for transaction in &mut transactions {
+                transaction
+                    .entries
+                    .sort_by_key(|entry| entry.entry_type == EntryType::Credit);
+            }
+        }
+        TransactionSelection::Page(ids) => {
+            transactions.sort_by_key(|t| ids.iter().position(|id| id.0 == t.id))
+        }
+        TransactionSelection::One(_) => {}
+    }
+    Ok(transactions)
 }
 
 #[tokio::test]

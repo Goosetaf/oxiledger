@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use async_trait::async_trait;
 use chrono::NaiveDate;
 use diesel::dsl::{not, sql, sum};
@@ -10,7 +8,7 @@ use uuid::Uuid;
 use super::coalesce;
 use super::connection::DbConnection;
 use super::ledgers::ledger_currency;
-use super::schema::{accounts, journal_entries, ledgers, transactions};
+use super::schema::{accounts, journal_entries, transactions};
 use super::types::{DbAccountType, DbMinorSum, DbUuid, Id, MinorSum, Timestamp};
 use crate::models::account::{Account, AccountType, NormalBalance};
 use crate::models::currency::Money;
@@ -79,6 +77,64 @@ fn load_accounts(
     let mut accounts: Vec<Account> = query.load(conn)?.into_iter().map(Account::from).collect();
     accounts.sort_by_key(|account| type_rank(account.account_type));
     Ok(accounts)
+}
+
+enum BalanceSelection {
+    Active,
+    All { limit: i64 },
+    One(Id),
+}
+
+fn load_balances(
+    conn: &mut DbConnection,
+    ledger_id: Uuid,
+    selection: BalanceSelection,
+) -> QueryResult<Vec<AccountWithBalance>> {
+    let query = accounts::table
+        .left_join(
+            journal_entries::table.on(journal_entries::account_id
+                .eq(accounts::id)
+                .and(journal_entries::ledger_id.eq(accounts::ledger_id))),
+        )
+        .filter(accounts::ledger_id.eq(Id(ledger_id)))
+        .group_by(accounts::id)
+        .select((
+            accounts::id,
+            accounts::name,
+            accounts::code,
+            accounts::account_type,
+            accounts::is_active,
+            sum(journal_entries::amount.nullable()),
+        ))
+        .into_boxed();
+    let query = match selection {
+        BalanceSelection::Active => query
+            .filter(accounts::is_active.eq(true))
+            .order((coalesce(accounts::code, ""), accounts::name)),
+        BalanceSelection::All { limit } => query.order((accounts::name, accounts::id)).limit(limit),
+        BalanceSelection::One(id) => query.filter(accounts::id.eq(id)),
+    };
+    let rows = query.load::<(
+        Id,
+        String,
+        Option<String>,
+        AccountType,
+        bool,
+        Option<MinorSum>,
+    )>(conn)?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, name, code, account_type, active, amount)| AccountWithBalance {
+                id: id.0,
+                name,
+                code,
+                account_type,
+                active,
+                amount: amount.map_or(0, |n| n.0),
+            },
+        )
+        .collect())
 }
 
 fn period(conn: &DbConnection, interval: Interval) -> &'static str {
@@ -292,44 +348,13 @@ impl AccountRepository for AccountStore {
     async fn balances(&self, ledger_id: Uuid) -> StorageResult<Vec<AccountBalance>> {
         self.db
             .run(move |conn| {
-                let accounts = load_accounts(conn, ledger_id, true)?;
-
-                let sums = journal_entries::table
-                    .inner_join(accounts::table)
-                    .inner_join(transactions::table.inner_join(ledgers::table))
-                    .filter(accounts::ledger_id.eq(Id(ledger_id)))
-                    .filter(transactions::ledger_id.eq(Id(ledger_id)))
-                    .filter(accounts::is_active.eq(true))
-                    .group_by((journal_entries::account_id, ledgers::base_currency))
-                    .select((
-                        journal_entries::account_id,
-                        sum(journal_entries::amount),
-                        ledgers::base_currency,
-                    ))
-                    .load::<(Id, Option<MinorSum>, String)>(conn)?;
-
-                let mut totals: HashMap<Uuid, i64> = HashMap::new();
-                let mut currency: Option<String> = None;
-                for (account_id, total, row_currency) in sums {
-                    if currency.is_none() {
-                        currency = Some(row_currency);
-                    }
-                    if let Some(total) = total {
-                        totals.insert(account_id.0, total.0);
-                    }
-                }
-                let currency = match currency {
-                    Some(currency) => currency,
-                    None => ledger_currency(conn, ledger_id)?,
-                };
-
+                let mut accounts = load_balances(conn, ledger_id, BalanceSelection::Active)?;
+                accounts.sort_by_key(|account| type_rank(account.account_type));
+                let currency = ledger_currency(conn, ledger_id)?;
                 Ok(accounts
                     .into_iter()
                     .map(|account| AccountBalance {
-                        balance: Money::new(
-                            totals.get(&account.id).copied().unwrap_or(0),
-                            currency.clone(),
-                        ),
+                        balance: Money::new(account.amount, currency.clone()),
                         account_id: account.id,
                         account_name: account.name,
                         account_code: account.code,
@@ -347,45 +372,11 @@ impl AccountRepository for AccountStore {
     ) -> StorageResult<Vec<AccountWithBalance>> {
         self.db
             .run(move |conn| {
-                let rows = accounts::table
-                    .left_join(
-                        journal_entries::table.on(journal_entries::account_id
-                            .eq(accounts::id)
-                            .and(journal_entries::ledger_id.eq(accounts::ledger_id))),
-                    )
-                    .filter(accounts::ledger_id.eq(Id(ledger_id)))
-                    .group_by(accounts::id)
-                    .select((
-                        accounts::id,
-                        accounts::name,
-                        accounts::code,
-                        accounts::account_type,
-                        accounts::is_active,
-                        sum(journal_entries::amount.nullable()),
-                    ))
-                    .order((accounts::name, accounts::id))
-                    .limit(limit)
-                    .load::<(
-                        Id,
-                        String,
-                        Option<String>,
-                        AccountType,
-                        bool,
-                        Option<MinorSum>,
-                    )>(conn)?;
-                Ok(rows
-                    .into_iter()
-                    .map(
-                        |(id, name, code, account_type, active, amount)| AccountWithBalance {
-                            id: id.0,
-                            name,
-                            code,
-                            account_type,
-                            active,
-                            amount: amount.map_or(0, |n| n.0),
-                        },
-                    )
-                    .collect())
+                Ok(load_balances(
+                    conn,
+                    ledger_id,
+                    BalanceSelection::All { limit },
+                )?)
             })
             .await
     }
@@ -399,14 +390,8 @@ impl AccountRepository for AccountStore {
     async fn balance(&self, ledger_id: Uuid, id: Uuid) -> StorageResult<i64> {
         self.db
             .run(move |conn| {
-                let total = journal_entries::table
-                    .inner_join(transactions::table)
-                    .filter(journal_entries::account_id.eq(Id(id)))
-                    .filter(transactions::ledger_id.eq(Id(ledger_id)))
-                    .select(sum(journal_entries::amount))
-                    .get_result::<Option<MinorSum>>(conn)?;
-
-                Ok(total.map(|sum| sum.0).unwrap_or(0))
+                let mut rows = load_balances(conn, ledger_id, BalanceSelection::One(Id(id)))?;
+                Ok(rows.pop().map_or(0, |account| account.amount))
             })
             .await
     }

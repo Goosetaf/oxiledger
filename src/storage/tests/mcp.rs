@@ -527,6 +527,20 @@ async fn check_reads(db: Storage) {
     let accounts = call("list_accounts", args.clone()).await;
     assert_eq!(accounts["rows"][0]["balance"], "-37.02");
     assert_eq!(accounts["rows"][2]["active"], false);
+    assert_eq!(accounts["rows"][2]["balance"], "7.02");
+    let dashboard = db.accounts.balances(ledger).await.unwrap();
+    assert_eq!(dashboard.len(), 2);
+    for balance in dashboard {
+        let row = accounts["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["account_id"] == json!(balance.account_id))
+            .unwrap();
+        assert_eq!(row["active"], true);
+        assert_eq!(row["balance"], balance.balance.input_amount());
+    }
+    assert_eq!(db.accounts.balance(ledger, rent).await.unwrap(), 702);
     for interval in ["day", "week", "month", "quarter", "year", "total"] {
         let activity = call(
             "get_account_activity",
@@ -571,6 +585,13 @@ async fn check_reads(db: Storage) {
     .await;
     assert_eq!(result["items"].as_array().unwrap().len(), 1);
     assert_eq!(result["items"][0]["transaction_id"], json!(ids[2]));
+    let saved = db.transactions.find(ledger, ids[2]).await.unwrap().unwrap();
+    let entries = result["items"][0]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), saved.entries.len());
+    for (row, entry) in entries.iter().zip(saved.entries) {
+        assert_eq!(row["entry_id"], json!(entry.id));
+        assert_eq!(row["amount"], entry.amount.input_amount());
+    }
     let first = call(
         "search_bank_transactions",
         json!({"ledger_id":ledger,"limit":1,"status":"pending"}),

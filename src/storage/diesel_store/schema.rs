@@ -264,11 +264,6 @@ diesel::joinable!(bank_account_assignments -> accounts (internal_account_id));
 diesel::joinable!(bank_transactions -> bank_accounts (bank_account_id));
 diesel::joinable!(bank_transactions -> bank_account_assignments (assignment_id));
 
-diesel::allow_columns_to_appear_in_same_group_by_clause!(
-    journal_entries::account_id,
-    ledgers::base_currency,
-);
-
 diesel::allow_tables_to_appear_in_same_query!(
     currencies,
     users,
