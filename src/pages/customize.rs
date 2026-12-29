@@ -25,8 +25,6 @@ pub fn Customize() -> Element {
                 Notice { tone: Tone::Error, "Not saved, so the change was undone: {err}" }
             }
 
-            mcp::McpConnections {}
-
             Card {
                 div { class: "flex items-center justify-between gap-3",
                     Heading { "Navigation" }
@@ -82,6 +80,8 @@ pub fn Customize() -> Element {
                     }
                 }
             }
+
+            mcp::Agents {}
         }
     }
 }

@@ -7,6 +7,7 @@ use super::oauth::REFRESH_DAYS;
 use crate::{
     components::{
         auth::panel::AuthPanel,
+        mcp::ToolPermissions,
         ui::{
             button::{button_classes, Kind, Size},
             icon, Heading, Icon, Notice, Tone,
@@ -28,7 +29,7 @@ fn page(title: &str, content: Element) -> Response {
         }
         body {
             AuthFrame {
-                AuthPanel { subtitle: "MCP connection",
+                AuthPanel { subtitle: "Agent access",
                     {content}
                 }
             }
@@ -65,9 +66,9 @@ pub(super) fn outcome(url: &Url, error: Option<&str>) -> Response {
         rsx! {
             Heading { "{title}" }
             if let Some(error) = error {
-                Notice { tone: Tone::Error, "The client sent an invalid request ({error}). No access was granted." }
+                Notice { tone: Tone::Error, "The agent sent an invalid request ({error}). No access was granted." }
             } else {
-                p { class: "text-t2", "No data was shared. You can close this tab or return to the client." }
+                p { class: "text-t2", "No data was shared. You can close this tab or return to the agent." }
             }
             a { class: button_classes(Kind::Neutral, Size::Regular, "wrap-anywhere"), href: url.as_str(), "Return to {origin}" }
         },
@@ -87,15 +88,16 @@ pub(super) fn consent(
             div { class: "flex flex-col gap-2",
                 p { class: "text-sm text-t2 wrap-anywhere", "Signed in as " strong { class: "text-t1", "{current.username}" } }
                 Heading { "{title}" }
-                p { class: "text-t2", "This client can read accounts, balances, posted entries and bank imports from the ledgers you select. It cannot change them." }
+                p { class: "text-t2", "This agent can read balances, account activity, posted transactions and your bank imports for each selected ledger. It cannot make changes." }
             }
             div { class: "flex gap-3 rounded-md bg-s2 p-3",
                 Icon { kind: icon::Kind::Link, class: "size-5 text-lilac" }
                 div { class: "min-w-0",
-                    p { class: "text-sm text-t2", "Only approve a callback address you trust." }
+                    p { class: "text-sm text-t2", "Check that this callback address belongs to your agent." }
                     p { class: "mt-1 text-sm font-medium wrap-anywhere", dir: "ltr", "{redirect}" }
                 }
             }
+            ToolPermissions {}
             form { class: "flex flex-col gap-4", method: "post", action: "/oauth/authorize",
                 input { r#type: "hidden", name: "request", value: "{nonce}" }
                 fieldset { class: "min-w-0",
@@ -118,13 +120,13 @@ pub(super) fn consent(
                         }
                     }
                 }
-                p { class: "text-sm text-t3", "Access renews until you revoke it or the client goes {REFRESH_DAYS} days without renewing." }
+                p { class: "text-sm text-t3", "Access ends when you revoke it or the agent goes {REFRESH_DAYS} days without renewing." }
                 div { class: "flex gap-3",
                     button { class: button_classes(Kind::Neutral, Size::Regular, ""), name: "decision", value: "deny", "Deny" }
                     button { class: button_classes(Kind::Primary, Size::Regular, "flex-1"), name: "decision", value: "allow", "Allow read access" }
                 }
             }
-            a { class: "self-center text-sm font-bold text-sun", href: "/customize", target: "_blank", rel: "noopener", "Manage connections in Customize" }
+            a { class: "self-center text-sm font-bold text-sun", href: "/customize#agents", target: "_blank", rel: "noopener", "Manage agents in Customize" }
         },
     )
 }

@@ -420,7 +420,7 @@ async fn oauth_consent_denials_discovery_and_revocation() {
             .await
             .unwrap();
         assert_eq!(response.status(), 303);
-        assert_eq!(response.headers()["location"], "/customize");
+        assert_eq!(response.headers()["location"], "/customize#agents");
         socket.write_all(body.as_bytes()).await.unwrap();
         let mut response = String::new();
         socket.read_to_string(&mut response).await.unwrap();
@@ -1063,13 +1063,66 @@ async fn oauth_incomplete_refresh_returns_json_error() {
 }
 
 #[tokio::test]
+async fn permission_matrix_matches_discovery_in_consent_and_customize() {
+    let db = Storage::connect(":memory:").await.unwrap();
+    let (owner, ledger) = user_ledger(&db, "owner").await;
+    let s = Server::start(&db, owner).await;
+    let (client, tokens) = s.credentials(ledger).await;
+    let consent = s
+        .authorize(&client)
+        .header("Cookie", &s.cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let page = s.customize(&s.cookie).await;
+    let response = s
+        .rpc(
+            tokens["access_token"].as_str().unwrap(),
+            "tools/list",
+            json!({}),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let tools = response["result"]["tools"].as_array().unwrap();
+    for html in [&consent, &page] {
+        assert!(html.contains("Tool permissions") && html.contains("Read only"));
+        let (_, table) = html.split_once("<table").unwrap();
+        let (header, body) = table.split_once("<tbody").unwrap();
+        assert!(header.split_once(">Read<").unwrap().1.contains(">Write<"));
+        let matrix = body.split_once("</tbody>").unwrap().0;
+        assert_eq!(matrix.matches("<tr").count(), tools.len());
+        assert!(!matrix.contains("<input"));
+        for tool in tools {
+            let name = tool["name"].as_str().unwrap();
+            let row = matrix
+                .split("</tr>")
+                .find(|row| row.contains(name))
+                .unwrap();
+            let cells = row.split("<td").skip(1).collect::<Vec<_>>();
+            assert_eq!(cells.len(), 2);
+            assert!(
+                cells[0].contains(">Yes<") && cells[1].contains(">No<"),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn customize_hides_connections_when_mcp_is_disabled() {
     let db = Storage::connect(":memory:").await.unwrap();
     let (owner, _) = user_ledger(&db, "owner").await;
     let s = Server::listen(&db, owner, "127.0.0.1:0", false).await;
     let page = s.customize(&s.cookie).await;
     assert!(page.contains("Navigation"));
-    assert!(!page.contains("MCP connections"));
+    assert!(!page.contains("id=\"agents\""));
 }
 
 #[tokio::test]
@@ -1084,7 +1137,7 @@ async fn customize_only_manages_the_signed_in_users_connections() {
     let session = auth::create_session(&db, other).await.unwrap();
     let other_cookie = format!("{}={session}", auth::SESSION_COOKIE);
     let other_page = s.customize(&other_cookie).await;
-    assert!(other_page.contains("No active connections"));
+    assert!(other_page.contains("No agents connected"));
     assert!(!other_page.contains(&client));
     assert!(!other_page.contains(grant));
     for (cookie, origin, status) in [
@@ -1115,8 +1168,8 @@ async fn customize_identifies_clients_with_the_same_callback_and_ledger() {
     let (second, _) = s.credentials(ledger).await;
     let s = s.restart(&db, user).await;
     let page = s.customize(&s.cookie).await;
-    assert!(page.contains("MCP connections"));
-    assert!(page.contains("Navigation"));
+    let (_, agents) = page.split_once(">Navigation<").unwrap();
+    assert!(agents.contains("id=\"agents\"") && agents.contains(">Agents<"));
     assert!(page.contains(&s.url("/mcp")));
     for client in [first, second] {
         assert!(page.contains(&format!(">{client}<")));

@@ -500,7 +500,7 @@ pub(super) async fn revoke(
         .revoke(user, form.revoke)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    Ok(Redirect::to("/customize"))
+    Ok(Redirect::to("/customize#agents"))
 }
 
 #[tokio::test]
