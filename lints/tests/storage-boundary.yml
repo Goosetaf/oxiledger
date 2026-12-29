@@ -1,0 +1,59 @@
+id: diesel-boundary
+valid:
+  - 'mod diesel_store;'
+  - 'use super::diesel_store::test_support;'
+  - 'async fn connect(url: &str) { diesel_store::connect(url).await }'
+  - 'fn f() { let fuel = "diesel"; }'
+  - '// https://docs.rs/diesel'
+invalid:
+  - 'use diesel::prelude::*;'
+  - 'use diesel;'
+  - 'use diesel as db;'
+  - 'use ::diesel::PgConnection;'
+  - 'use r#diesel::PgConnection;'
+  - 'use {diesel::PgConnection, uuid::Uuid};'
+  - 'extern crate diesel;'
+  - 'use diesel_migrations::embed_migrations;'
+  - 'use pq_sys::PQconnectdb;'
+  - 'use libsqlite3_sys::sqlite3_open;'
+  - 'fn f(conn: &mut diesel::PgConnection) {}'
+  - 'fn f() { diesel::sql_query(query); }'
+  - 'fn f() { run!(diesel::sql_query(query)); }'
+  - 'diesel::table! { users (id) { id -> Text, } }'
+  - '#[derive(diesel::Queryable)] struct User;'
+  - '#[diesel(table_name = users)] struct User;'
+  - 'mod tests { use diesel::Connection; }'
+---
+id: sql-boundary
+valid:
+  - 'fn f() { let label = "Select an account from the list"; }'
+  - 'fn f() { let label = "Update ledger settings"; }'
+  - 'fn f() { let label = "Delete from ledger"; }'
+  - 'fn f() { let label = "Create table view"; }'
+  - 'fn f() { client.request("DELETE", "/api/ledgers/update"); }'
+  - 'const SELECT: usize = 1;'
+  - '// SELECT id FROM users https://example.org'
+invalid:
+  - 'const QUERY: &str = "SELECT id FROM users";'
+  - 'const QUERY: &str = r#"SELECT "id" FROM users"#;'
+  - 'fn f() { let query = format!("SELECT id FROM {table}"); }'
+  - 'fn f() { run("INSERT INTO users (id) VALUES (1)"); }'
+  - 'fn f() { run("INSERT OR IGNORE INTO users (id) VALUES (1)"); }'
+  - 'fn f() { run("UPDATE users SET name = NULL"); }'
+  - 'fn f() { run("DELETE FROM users"); }'
+  - 'fn f() { run("TRUNCATE users"); }'
+  - 'fn f() { run("PRAGMA foreign_keys = ON"); }'
+  - 'fn f() { run("LOCK TABLE users IN EXCLUSIVE MODE"); }'
+  - 'fn f() { run("CREATE TABLE users (id TEXT)"); }'
+  - 'fn f() { run("CREATE UNIQUE INDEX users_id ON users (id)"); }'
+  - 'fn f() { run("ALTER TABLE users ADD COLUMN name TEXT"); }'
+  - 'fn f() { run("DROP SCHEMA test CASCADE"); }'
+  - |
+    const QUERY: &str = "
+        WITH recent AS (
+            SELECT
+                id
+            FROM users
+        )
+        DELETE
+        FROM sessions";

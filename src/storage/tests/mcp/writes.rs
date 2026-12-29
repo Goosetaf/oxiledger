@@ -624,11 +624,9 @@ async fn migrated_link_keeps_its_original_line_after_remapping() {
 }
 
 async fn migrated_link(remapped: bool) {
-    use diesel::{connection::SimpleConnection, Connection, SqliteConnection};
     let path = std::env::temp_dir().join(format!("oxiledger-{}.db", Uuid::new_v4()));
     let _cleanup = test_support::Cleanup::SqliteFile(path.clone());
-    let url = path.to_str().unwrap();
-    let db = Storage::connect(url).await.unwrap();
+    let db = Storage::connect(path.to_str().unwrap()).await.unwrap();
     let (owner, ledger) = user_ledger(&db, "owner").await;
     let cash = account(&db, ledger, "Cash", AccountType::Asset).await;
     let food = account(&db, ledger, "Food", AccountType::Expense).await;
@@ -643,16 +641,12 @@ async fn migrated_link(remapped: bool) {
         .create(ledger, owner, draft(day(5), "Market", entries))
         .await
         .unwrap();
-    let setup = if remapped {
+    if remapped {
         let savings = account(&db, ledger, "Savings", AccountType::Asset).await;
-        format!("UPDATE bank_account_assignments SET internal_account_id = '{savings}'")
+        test_support::remap_bank_accounts(&path, savings);
     } else {
-        "UPDATE bank_transactions SET assignment_id = NULL".into()
-    };
-    SqliteConnection::establish(url)
-        .unwrap()
-        .batch_execute(&setup)
-        .unwrap();
+        test_support::clear_bank_transaction_assignments(&path);
+    }
     let s = Server::start(&db, owner).await;
     let token = s.write_token(ledger).await;
     let result = edit_description(&s, &token, ledger).await;
