@@ -49,27 +49,26 @@ SQLite keeps recent changes in `-wal` and `-shm` files next to the database file
 
 ### MCP agent access
 
-Set `MCP_ORIGIN` to the public HTTPS origin, or a loopback origin for local development. Connect to `<MCP_ORIGIN>/mcp` with a Streamable HTTP client supporting OAuth dynamic registration, resource indicators and S256 PKCE. Sign in normally, verify the callback and select the ledgers and permissions to share. The same areas apply to each selected ledger. Review permissions or revoke access under **Customize → Agents**. To change permissions, revoke and reconnect.
+1. Set `MCP_ORIGIN` to your public HTTPS origin or a loopback address for local development.
+2. Connect your agent to `<MCP_ORIGIN>/mcp` using Streamable HTTP and OAuth.
+3. Sign in, verify the callback and choose which ledgers and permissions to share.
 
-**Ledgers** (`ledgers:read`) lets the agent discover shared ledger IDs, names and currencies. Without it, give the agent a shared ledger ID from **Customize → Agents**. **Accounts** (`accounts:read`) includes balances and activity. **Transactions** (`transactions:read`) includes complete posted entries with account names. **Bank imports** (`bank_imports:read`) covers your stored imports, including pending items.
+**Write access is off by default.** Choosing **Write** lets the agent make changes without asking again. To reconcile imports, enable **Write** for both **Transactions** and **Bank imports**.
 
-**Writes are off by default.** Existing clients and grants remain read-only. For autonomous bookkeeping, register a new client requesting the desired write scopes alongside the corresponding reads. Choose **None**, **Read** or **Write** for each requested area. **Write** includes read access. **All read** sets every requested area to Read. **All write** selects Write wherever requested and Read for the remaining areas. Neither shortcut selects ledgers or approves access. Only share ledgers where you can edit. Once approved, the agent can make changes without further confirmation. It cannot delete transactions, move money or start a bank sync.
+Review or revoke access under **Customize → Agents**. To change permissions, revoke and reconnect.
 
-| Additional scope | Access |
-| --- | --- |
-| `accounts:write` | `manage_accounts` creates, edits and archives accounts. Archived accounts retain their history. |
-| `transactions:write` | `create_transactions` and `update_transactions` post balanced entries and correct existing transactions. |
-| `bank_imports:write` | Allows those transaction tools to reconcile your imports. Also requires `transactions:read` and `transactions:write`. |
+<details>
+<summary>Client setup, token renewal and backup recovery</summary>
 
-Use `list_ledgers` to see effective write scopes. A role downgrade or ledger archive suspends writes. Each write takes one ledger and 1–25 items. Use `dry_run: true` to validate the entire batch without saving. To commit, send `dry_run: false` and a fresh `idempotency_key` of up to 128 bytes. If a response is lost, resend the same arguments on the same connection. Receipts survive token refresh and are scoped to the grant and ledger. A changed batch with the same key fails. After reconnecting, check the ledger before retrying.
-
-Use positive decimal strings in the ledger currency, with equal debit and credit totals and 2–100 lines per transaction. For a transfer between two imported accounts, post one transaction linking both same-date imports to the matching lines. An inflow debits the mapped account and an outflow credits it. Preserve all existing links when replacing entries. Copy the current `version` from `search_transactions` or `list_accounts` for edits and archives. On conflict, read the latest data before reapplying changes. Search pages are limited to 2,000 journal entries. Use the app to edit individual transactions above that limit.
+Clients need OAuth dynamic registration, resource indicators and S256 PKCE. For write access, request both read and write scopes when registering, for example `transactions:read transactions:write`.
 
 Approved connections survive restarts. Access tokens last one hour. Clients that support refresh can renew automatically until you revoke access or 90 days pass without a refresh. Each renewal replaces both tokens. Omit `scope` on renewal or repeat the granted scopes. Use one server process for the browser sign-in flow.
 
 Restoring a backup can reactivate revoked connections. Before re-enabling MCP on a restored database, run `DELETE FROM mcp_grants` with foreign keys enabled. All clients will need to reconnect.
 
 Behind a proxy, forward `/.well-known/*`, `/oauth/*` and `/mcp`, preserve Host and Authorization, rate-limit registration and keep headers, query strings and bodies out of logs.
+
+</details>
 
 ### Bank sync
 
