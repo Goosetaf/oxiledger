@@ -1,81 +1,31 @@
-use super::ui::{icon, Chip, Icon, Tone};
+use super::ui::{icon, Icon};
+use crate::models::mcp::{ReadArea, ReadScopes};
 use dioxus::prelude::*;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Permission {
-    Read,
-    Write,
-}
-
-const COLUMNS: [(Permission, &str); 2] = [(Permission::Read, "Read"), (Permission::Write, "Write")];
-
-struct ToolAccess<'a> {
-    name: &'a str,
-    label: &'a str,
-    allowed: &'a [Permission],
+#[derive(Clone, PartialEq)]
+pub enum Permissions {
+    #[cfg(feature = "server")]
+    Choose {
+        requested: ReadScopes,
+        selected: Option<ReadScopes>,
+    },
+    Granted(ReadScopes),
 }
 
 #[component]
-pub fn ToolPermissions() -> Element {
-    let tools = [
-        ("list_ledgers", "Ledgers and currencies"),
-        ("list_accounts", "Accounts and balances"),
-        ("get_account_activity", "Account activity"),
-        ("search_transactions", "Posted transactions"),
-        ("search_bank_transactions", "Your bank imports"),
-    ]
-    .map(|(name, label)| ToolAccess {
-        name,
-        label,
-        allowed: &[Permission::Read],
-    });
-    permission_matrix(&tools)
-}
-
-fn permission_matrix(tools: &[ToolAccess<'_>]) -> Element {
-    let can_write = tools
-        .iter()
-        .any(|tool| tool.allowed.contains(&Permission::Write));
+pub fn AreaPermissions(permissions: Permissions) -> Element {
     rsx! {
-        details { class: "group min-w-0 rounded-md border border-line bg-page",
-            summary {
-                class: "flex min-h-12 cursor-pointer list-none items-center gap-2 rounded-md px-3 py-2 text-sm font-semibold hover:bg-s3 focus-visible:outline-2 focus-visible:outline-sun [&::-webkit-details-marker]:hidden",
-                span { class: "flex-1", "Tool permissions" }
-                if can_write {
-                    Chip { tone: Tone::Warning, "Can write" }
-                } else {
-                    Chip { tone: Tone::Neutral, "Read only" }
-                }
-                Icon { kind: icon::Kind::Chevron, class: "size-4 text-t2 group-open:rotate-180" }
-            }
-            div { class: "overflow-x-auto border-t border-line",
-                table { class: "w-full text-sm", aria_label: "Tool permissions for each shared ledger",
-                    thead {
-                        tr { class: "text-t3",
-                            th { scope: "col", class: "px-3 py-2 text-left font-medium", "Tool" }
-                            for (_, label) in COLUMNS {
-                                th { scope: "col", class: "w-16 px-2 py-2 font-medium", "{label}" }
-                            }
-                        }
+        div { class: "min-w-0 rounded-md border border-line bg-page",
+            table { class: "w-full text-sm", aria_label: "Permissions for each shared ledger",
+                thead {
+                    tr { class: "text-t2",
+                        th { scope: "col", class: "px-3 py-2 text-left font-medium", "Area" }
+                        th { scope: "col", class: "w-20 py-2 font-medium", "Read" }
                     }
-                    tbody {
-                        for tool in tools {
-                            tr { key: "{tool.name}", class: "border-t border-line",
-                                th { scope: "row", class: "px-3 py-2 text-left font-medium wrap-anywhere",
-                                    "{tool.label}"
-                                    code { class: "block text-xs font-normal text-t3", "{tool.name}" }
-                                }
-                                for (permission, _) in COLUMNS {
-                                    td { class: "px-2 py-2 text-center",
-                                        if tool.allowed.contains(&permission) {
-                                            span { class: "font-semibold text-pos", "Yes" }
-                                        } else {
-                                            span { class: "text-t3", "No" }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                }
+                tbody {
+                    for area in ReadArea::ALL {
+                        {area_row(area, &permissions)}
                     }
                 }
             }
@@ -83,27 +33,58 @@ fn permission_matrix(tools: &[ToolAccess<'_>]) -> Element {
     }
 }
 
-#[cfg(all(test, feature = "server"))]
-#[test]
-fn permission_matrix_keeps_each_tools_access_separate() {
-    let html = dioxus::ssr::render_element(permission_matrix(&[
-        ToolAccess {
-            name: "first",
-            label: "First tool",
-            allowed: &[Permission::Read],
+fn area_row(area: ReadArea, permissions: &Permissions) -> Element {
+    let label = match area {
+        ReadArea::Ledgers => "Ledgers",
+        ReadArea::Accounts => "Accounts",
+        ReadArea::Transactions => "Transactions",
+        ReadArea::BankImports => "Bank imports",
+    };
+    let access = match permissions {
+        #[cfg(feature = "server")]
+        Permissions::Choose {
+            requested,
+            selected,
+        } => {
+            if !requested.contains(area) {
+                return rsx! {};
+            }
+            rsx! {
+                label { class: "grid min-h-11 cursor-pointer place-items-center",
+                    input {
+                        class: "size-5 cursor-pointer", r#type: "checkbox", name: "scope",
+                        aria_label: "Read {label}", value: area.scope(),
+                        checked: selected.as_ref().is_some_and(|set| set.contains(area)),
+                    }
+                }
+            }
+        }
+        Permissions::Granted(scopes) if scopes.contains(area) => rsx! {
+            span { class: "font-semibold text-pos", "Yes" }
         },
-        ToolAccess {
-            name: "second",
-            label: "Second tool",
-            allowed: &[Permission::Write],
-        },
-    ]));
-    assert!(html.contains("Can write") && !html.contains("Read only"));
-    let mut rows = html.split_once("<tbody").unwrap().1.split("</tr>");
-    let first = rows.next().unwrap();
-    let second = rows.next().unwrap();
-    assert!(first.contains("First tool") && first.split_once(">Yes<").unwrap().1.contains(">No<"));
-    assert!(
-        second.contains("Second tool") && second.split_once(">No<").unwrap().1.contains(">Yes<")
-    );
+        Permissions::Granted(_) => rsx! { span { class: "text-t3", "No" } },
+    };
+    rsx! {
+        tr { key: "{area.scope()}", class: "border-t border-line align-top",
+            th { scope: "row", class: "text-left font-medium wrap-anywhere",
+                details { class: "group",
+                    summary { class: "flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-sm px-3 hover:bg-s3 [&::-webkit-details-marker]:hidden",
+                        Icon { kind: icon::Kind::Chevron, class: "size-4 -rotate-90 text-t3 group-open:rotate-0" }
+                        "{label}"
+                    }
+                    ul { class: "flex flex-col gap-2 pb-3 pl-9 pr-1 font-normal text-t2",
+                        for (name, description) in area.tools() {
+                            li {
+                                "{description}"
+                                code { class: "block text-xs text-t3", "{name}" }
+                            }
+                        }
+                    }
+                }
+            }
+            td { class: "text-center",
+                div { class: "grid min-h-11 items-center", {access} }
+            }
+        }
+    }
 }

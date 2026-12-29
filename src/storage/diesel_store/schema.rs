@@ -294,6 +294,7 @@ diesel::table! {
     mcp_clients (id) {
         id -> DbUuid,
         resource -> Text,
+        scope -> Text,
         registered_at -> DbTimestamp,
         redirect_uris -> DbJson,
     }
@@ -308,6 +309,7 @@ diesel::table! {
         user_id -> DbUuid,
         client_id -> DbUuid,
         resource -> Text,
+        scope -> Text,
         redirect_uri -> Text,
         ledger_ids -> DbJson,
         access_hash -> Text,

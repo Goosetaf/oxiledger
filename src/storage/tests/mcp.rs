@@ -1,5 +1,6 @@
 use super::*;
 use crate::server::{auth, mcp};
+use crate::{models::mcp::ReadScopes, storage::mcp::ClientMetadata};
 use axum::Extension;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use reqwest::{Client, Response, Url};
@@ -7,6 +8,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tower_cookies::CookieManagerLayer;
 
+const ALL_SCOPES: &str = "ledgers:read accounts:read transactions:read bank_imports:read";
 const CALLBACK: &str = "http://127.0.0.1:8001/callback";
 const VERIFIER: &str = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
@@ -99,12 +101,16 @@ impl Server {
     }
 
     fn authorize(&self, client: &str) -> reqwest::RequestBuilder {
+        self.authorize_scopes(client, ALL_SCOPES)
+    }
+
+    fn authorize_scopes(&self, client: &str, scopes: &str) -> reqwest::RequestBuilder {
         self.http.get(self.url("/oauth/authorize")).query(&[
             ("resource", self.url("/mcp").as_str()),
             ("client_id", client),
             ("redirect_uri", CALLBACK),
             ("response_type", "code"),
-            ("scope", "ledger:read"),
+            ("scope", scopes),
             ("state", "return"),
             ("code_challenge_method", "S256"),
             (
@@ -133,17 +139,23 @@ impl Server {
     }
 
     async fn approve(&self, page: &str, ledger: Uuid) -> String {
-        let nonce = field(page, "request");
+        self.approve_scopes(page, ledger, ALL_SCOPES).await
+    }
+
+    async fn approve_scopes(&self, page: &str, ledger: Uuid, scopes: &str) -> String {
+        let ledger = ledger.to_string();
+        let mut fields = vec![
+            ("request", field(page, "request")),
+            ("ledger", &ledger),
+            ("decision", "allow"),
+        ];
+        fields.extend(scopes.split(' ').map(|scope| ("scope", scope)));
         let consent = |origin: &str| {
             self.http
                 .post(self.url("/oauth/authorize"))
                 .header("Cookie", &self.cookie)
                 .header("Origin", origin)
-                .form(&[
-                    ("request", nonce),
-                    ("ledger", &ledger.to_string()),
-                    ("decision", "allow"),
-                ])
+                .form(&fields)
         };
         assert_eq!(
             consent("https://other.invalid")
@@ -206,7 +218,7 @@ impl Server {
             .await;
         assert_eq!(response.headers()["cache-control"], "no-store");
         let data = response.json::<Value>().await.unwrap();
-        assert_eq!(data["scope"], "ledger:read");
+        assert_eq!(data["scope"], ALL_SCOPES);
         assert_eq!(
             self.exchange(client, &code, VERIFIER, &self.url("/mcp"))
                 .await
@@ -269,6 +281,8 @@ async fn oauth_consent_denials_discovery_and_revocation() {
         .await
         .unwrap();
     assert_eq!(metadata["resource"], s.url("/mcp"));
+    let supported = json!(ALL_SCOPES.split(' ').collect::<Vec<_>>());
+    assert_eq!(metadata["scopes_supported"], supported);
     let metadata = s
         .http
         .get(s.url("/.well-known/oauth-authorization-server"))
@@ -278,6 +292,7 @@ async fn oauth_consent_denials_discovery_and_revocation() {
         .json::<Value>()
         .await
         .unwrap();
+    assert_eq!(metadata["scopes_supported"], supported);
     assert_eq!(
         metadata["code_challenge_methods_supported"],
         json!(["S256"])
@@ -303,7 +318,7 @@ async fn oauth_consent_denials_discovery_and_revocation() {
         .contains("/login"));
     for (old, new) in [
         ("S256", "plain"),
-        ("ledger%3Aread", "ledger%3Awrite"),
+        ("ledgers%3Aread", "ledgers%3Awrite"),
         ("callback", "different"),
         ("mcp", "different"),
     ] {
@@ -873,6 +888,7 @@ async fn empty_consent_allows_retrying_the_same_form() {
                     ("request", nonce),
                     ("decision", "allow"),
                     ("ledger", ledger),
+                    ("scope", "ledgers:read"),
                 ]
                 .into_iter()
                 .filter(|(_, v)| !v.is_empty())
@@ -886,6 +902,7 @@ async fn empty_consent_allows_retrying_the_same_form() {
     let retry_form = first.text().await.unwrap();
     assert!(retry_form.contains("Select between 1 and 64 ledgers."));
     assert_eq!(field(&retry_form, "request"), nonce);
+    assert_eq!(retry_form.matches("checked=").count(), 1);
 }
 
 #[tokio::test]
@@ -960,8 +977,12 @@ async fn oauth_refresh_respects_expiry_and_only_one_exchange_can_win() {
         let (user, ledger) = user_ledger(&db, "expiry").await;
         let s = Server::start(&db, user).await;
         let client = Uuid::new_v4();
+        let metadata = ClientMetadata {
+            callbacks: vec![CALLBACK.into()],
+            scopes: ReadScopes::all(),
+        };
         db.mcp
-            .register(client, s.url("/mcp"), vec![CALLBACK.into()])
+            .register(client, s.url("/mcp"), metadata.clone())
             .await
             .unwrap();
         let digest = |value: &str| URL_SAFE_NO_PAD.encode(Sha256::digest(value));
@@ -974,9 +995,10 @@ async fn oauth_refresh_respects_expiry_and_only_one_exchange_can_win() {
                         id: Uuid::new_v4(),
                         user,
                         ledgers: [ledger].into(),
+                        scopes: ReadScopes::all(),
                         redirect: CALLBACK.into(),
                     },
-                    vec![CALLBACK.into()],
+                    metadata.clone(),
                     TokenHashes {
                         access: digest(access),
                         access_expires_at: Utc::now() - Duration::days(2),
@@ -1063,6 +1085,193 @@ async fn oauth_incomplete_refresh_returns_json_error() {
 }
 
 #[tokio::test]
+async fn each_area_controls_discovery_and_dispatch_after_refresh() {
+    on_each_database(check_area_access).await;
+}
+
+async fn check_area_access(db: Storage) {
+    let (user, ledger) = user_ledger(&db, "areas").await;
+    let mut s = Server::start(&db, user).await;
+    let registration = s.register(CALLBACK).await.json::<Value>().await.unwrap();
+    assert_eq!(registration["scope"], ALL_SCOPES);
+    let client = registration["client_id"].as_str().unwrap();
+    let ledger_query = json!({"ledger_id":ledger});
+    let activity_query =
+        json!({"ledger_id":ledger,"from":"2026-03-01","to":"2026-03-31","group_by":"total"});
+    let calls = [
+        ("ledgers:read", "list_ledgers", json!({})),
+        ("accounts:read", "list_accounts", ledger_query.clone()),
+        ("accounts:read", "get_account_activity", activity_query),
+        (
+            "transactions:read",
+            "search_transactions",
+            ledger_query.clone(),
+        ),
+        (
+            "bank_imports:read",
+            "search_bank_transactions",
+            ledger_query,
+        ),
+    ];
+    for scope in ALL_SCOPES.split(' ') {
+        let page = s
+            .authorize(client)
+            .header("Cookie", &s.cookie)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let code = s.approve_scopes(&page, ledger, scope).await;
+        let issued = s
+            .exchange(client, &code, VERIFIER, &s.url("/mcp"))
+            .await
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(issued["scope"], scope);
+        s = s.restart(&db, user).await;
+        let refresh = issued["refresh_token"].as_str().unwrap();
+        let wider = s
+            .http
+            .post(s.url("/oauth/token"))
+            .form(&[
+                ("grant_type", "refresh_token"),
+                ("client_id", client),
+                ("refresh_token", refresh),
+                ("resource", &s.url("/mcp")),
+                ("scope", ALL_SCOPES),
+            ])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wider.status(), 400);
+        assert_eq!(
+            wider.json::<Value>().await.unwrap()["error"],
+            "invalid_scope"
+        );
+        let renewed = s
+            .refresh(client, refresh)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(renewed["scope"], scope);
+        let token = renewed["access_token"].as_str().unwrap();
+        let list = s
+            .rpc(token, "tools/list", json!({}))
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        let tools = list["result"]["tools"].as_array().unwrap();
+        assert_eq!(
+            tools.len(),
+            calls.iter().filter(|(area, _, _)| *area == scope).count()
+        );
+        for (area, tool, args) in &calls {
+            let allowed = *area == scope;
+            assert_eq!(
+                tools.iter().any(|t| t["name"] == *tool),
+                allowed,
+                "{scope} / {tool}"
+            );
+            assert_eq!(
+                s.call(token, tool, args.clone()).await.is_object(),
+                allowed,
+                "{scope} / {tool}"
+            );
+        }
+        if scope == "ledgers:read" {
+            let page = s.customize(&s.cookie).await;
+            assert_eq!(page.matches(">Yes<").count(), 1);
+            assert_eq!(page.matches(">No<").count(), 3);
+        }
+    }
+}
+
+#[tokio::test]
+async fn consent_cannot_exceed_registration_or_request_and_requires_an_area() {
+    let db = Storage::connect(":memory:").await.unwrap();
+    let (user, ledger) = user_ledger(&db, "limited").await;
+    let s = Server::start(&db, user).await;
+    let register = |scope: &str| {
+        s.http
+            .post(s.url("/oauth/register"))
+            .json(&json!({"redirect_uris":[CALLBACK], "scope":scope}))
+    };
+    assert_eq!(
+        register("accounts:write").send().await.unwrap().status(),
+        400
+    );
+    let registration = register("accounts:read transactions:read")
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let client = registration["client_id"].as_str().unwrap();
+    assert_eq!(s.authorize(client).send().await.unwrap().status(), 400);
+    let page = s
+        .authorize_scopes(client, "accounts:read")
+        .header("Cookie", &s.cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(page.matches("name=\"scope\"").count(), 1);
+    assert!(page.contains("list_accounts") && !page.contains("search_transactions"));
+    let ledger_id = ledger.to_string();
+    let nonce = field(&page, "request");
+    for (scope, status) in [
+        (Some("transactions:read"), 403),
+        (Some("accounts:write"), 400),
+        (None, 400),
+    ] {
+        let mut fields = vec![
+            ("request", nonce),
+            ("decision", "allow"),
+            ("ledger", &ledger_id),
+        ];
+        if let Some(scope) = scope {
+            fields.push(("scope", scope));
+        }
+        let response = s
+            .http
+            .post(s.url("/oauth/authorize"))
+            .header("Cookie", &s.cookie)
+            .header("Origin", &s.origin)
+            .form(&fields)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        if scope.is_none() {
+            let retry = response.text().await.unwrap();
+            assert!(retry.contains("Select at least one area."));
+            assert_eq!(field(&retry, "request"), nonce);
+            assert_eq!(retry.matches("checked=").count(), 1);
+        }
+    }
+    let code = s.approve_scopes(&page, ledger, "accounts:read").await;
+    let tokens = s
+        .exchange(client, &code, VERIFIER, &s.url("/mcp"))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(tokens["scope"], "accounts:read");
+}
+
+#[tokio::test]
 async fn permission_matrix_matches_discovery_in_consent_and_customize() {
     let db = Storage::connect(":memory:").await.unwrap();
     let (owner, ledger) = user_ledger(&db, "owner").await;
@@ -1092,27 +1301,27 @@ async fn permission_matrix_matches_discovery_in_consent_and_customize() {
         .unwrap();
     let tools = response["result"]["tools"].as_array().unwrap();
     for html in [&consent, &page] {
-        assert!(html.contains("Tool permissions") && html.contains("Read only"));
-        let (_, table) = html.split_once("<table").unwrap();
-        let (header, body) = table.split_once("<tbody").unwrap();
-        assert!(header.split_once(">Read<").unwrap().1.contains(">Write<"));
-        let matrix = body.split_once("</tbody>").unwrap().0;
-        assert_eq!(matrix.matches("<tr").count(), tools.len());
-        assert!(!matrix.contains("<input"));
+        let table = html
+            .split_once("<table")
+            .unwrap()
+            .1
+            .split_once("</table>")
+            .unwrap()
+            .0;
+        assert!(table.contains(">Area<") && table.contains(">Read<") && !table.contains(">Write<"));
+        assert_eq!(table.matches("<details").count(), 4);
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
-            let row = matrix
-                .split("</tr>")
-                .find(|row| row.contains(name))
-                .unwrap();
-            let cells = row.split("<td").skip(1).collect::<Vec<_>>();
-            assert_eq!(cells.len(), 2);
-            assert!(
-                cells[0].contains(">Yes<") && cells[1].contains(">No<"),
-                "{name}"
-            );
+            assert_eq!(table.matches(name).count(), 1, "{name}");
         }
+        let accounts = table
+            .split("</details>")
+            .find(|row| row.contains("Accounts"))
+            .unwrap();
+        assert!(accounts.contains("list_accounts") && accounts.contains("get_account_activity"));
     }
+    assert_eq!(consent.matches("name=\"scope\"").count(), 4);
+    assert!(!page.contains("name=\"scope\""));
 }
 
 #[tokio::test]
@@ -1285,8 +1494,8 @@ async fn registration_pressure_preserves_pending_consent_and_codes() {
             "WITH RECURSIVE clients(n) AS (
                 VALUES(1) UNION ALL SELECT n+1 FROM clients WHERE n < 4094
             )
-            INSERT INTO mcp_clients (id, resource, registered_at, redirect_uris)
-            SELECT printf('00000000-0000-0000-0000-%012d', n), 'https://ledger.example.org/mcp',
+            INSERT INTO mcp_clients (id, resource, scope, registered_at, redirect_uris)
+            SELECT printf('00000000-0000-0000-0000-%012d', n), 'https://ledger.example.org/mcp', 'ledgers:read',
                    '2099-01-01T00:00:00.000000Z', '[]' FROM clients",
         )
         .unwrap();

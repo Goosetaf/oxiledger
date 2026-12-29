@@ -49,9 +49,11 @@ SQLite keeps recent changes in `-wal` and `-shm` files next to the database file
 
 ### Read-only MCP
 
-Set `MCP_ORIGIN` to the public HTTPS origin, or a loopback origin for local development. Connect to `<MCP_ORIGIN>/mcp` with a Streamable HTTP client supporting OAuth dynamic registration, resource indicators and S256 PKCE. Sign in normally, verify the callback and choose which ledgers to share. Review tool permissions or revoke access under **Customize → Agents**.
+Set `MCP_ORIGIN` to the public HTTPS origin, or a loopback origin for local development. Connect to `<MCP_ORIGIN>/mcp` with a Streamable HTTP client supporting OAuth dynamic registration, resource indicators and S256 PKCE. Sign in normally, verify the callback and select the ledgers and areas the agent may read. The same areas apply to each selected ledger. Review permissions or revoke access under **Customize → Agents**. To change permissions, revoke and reconnect.
 
-Clients can read balances, account activity, posted transactions and your stored bank imports. Approved connections survive restarts. Access tokens last one hour. Clients that support refresh can renew automatically until you revoke access or 90 days pass without a refresh. Each renewal replaces both tokens. Use one server process for the browser sign-in flow.
+**Ledgers** (`ledgers:read`) lets the agent discover shared ledger IDs, names and currencies. Without it, give the agent a shared ledger ID from **Customize → Agents**. **Accounts** (`accounts:read`) includes balances and activity. **Transactions** (`transactions:read`) includes complete posted entries with account names. **Bank imports** (`bank_imports:read`) covers your stored imports, including pending items.
+
+Approved connections survive restarts. Access tokens last one hour. Clients that support refresh can renew automatically until you revoke access or 90 days pass without a refresh. Each renewal replaces both tokens. Omit `scope` on renewal or repeat the granted scopes. Use one server process for the browser sign-in flow.
 
 Restoring a backup can reactivate revoked connections. Before re-enabling MCP on a restored database, run `DELETE FROM mcp_grants` with foreign keys enabled. All clients will need to reconnect.
 

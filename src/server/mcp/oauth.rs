@@ -17,14 +17,14 @@ use tower_cookies::Cookies;
 use uuid::Uuid;
 
 use crate::{
+    models::mcp::{ReadArea, ReadScopes},
     server::auth,
     storage::{
-        mcp::{Grant, TokenHashes},
+        mcp::{ClientMetadata, Grant, TokenHashes},
         Storage, StorageError,
     },
 };
 
-const SCOPE: &str = "ledger:read";
 const ACCESS_SECONDS: i64 = 3600;
 pub(super) const REFRESH_DAYS: i64 = 90;
 const GRANT_TYPES: [&str; 2] = ["authorization_code", "refresh_token"];
@@ -52,7 +52,7 @@ fn server_error(_: StorageError) -> Error {
 
 #[derive(Clone)]
 struct Code {
-    callbacks: Vec<String>,
+    metadata: ClientMetadata,
     grant: Grant,
     challenge: String,
 }
@@ -130,8 +130,9 @@ impl Issuer {
 
     pub fn challenge(&self) -> String {
         format!(
-            r#"Bearer resource_metadata="{}/.well-known/oauth-protected-resource/mcp", scope="{SCOPE}""#,
-            self.origin
+            r#"Bearer resource_metadata="{}/.well-known/oauth-protected-resource/mcp", scope="{}""#,
+            self.origin,
+            ReadScopes::all().scope()
         )
     }
 
@@ -159,7 +160,7 @@ impl Issuer {
 
 pub(super) async fn resource(State(s): Server) -> Json<Value> {
     Json(
-        json!({"resource":s.resource(),"authorization_servers":[s.origin],"scopes_supported":[SCOPE],"bearer_methods_supported":["header"]}),
+        json!({"resource":s.resource(),"authorization_servers":[s.origin],"scopes_supported":ReadArea::ALL.map(ReadArea::scope),"bearer_methods_supported":["header"]}),
     )
 }
 
@@ -172,12 +173,13 @@ pub(super) async fn metadata(State(s): Server) -> Json<Value> {
         "authorization_response_iss_parameter_supported":true,
         "response_types_supported":["code"],"grant_types_supported":GRANT_TYPES,
         "token_endpoint_auth_methods_supported":["none"],"code_challenge_methods_supported":["S256"],
-        "scopes_supported":[SCOPE]
+        "scopes_supported":ReadArea::ALL.map(ReadArea::scope)
     }))
 }
 
 #[derive(Deserialize)]
 pub(super) struct Registration {
+    scope: Option<String>,
     redirect_uris: Vec<String>,
     token_endpoint_auth_method: Option<String>,
     grant_types: Option<Vec<String>>,
@@ -207,16 +209,30 @@ pub(super) async fn register(
     {
         return Err(invalid("invalid_redirect_uri"));
     }
+    let scopes = match r.scope {
+        Some(scope) => {
+            ReadScopes::parse(&scope).ok_or_else(|| invalid("invalid_client_metadata"))?
+        }
+        None => ReadScopes::all(),
+    };
+    let scope = scopes.scope();
     let id = Uuid::new_v4();
     db.mcp
-        .register(id, s.resource(), r.redirect_uris.clone())
+        .register(
+            id,
+            s.resource(),
+            ClientMetadata {
+                callbacks: r.redirect_uris.clone(),
+                scopes,
+            },
+        )
         .await
         .map_err(server_error)?;
     Ok((
         StatusCode::CREATED,
         Json(json!({
             "client_id":id, "redirect_uris":r.redirect_uris,"token_endpoint_auth_method":"none",
-            "grant_types":GRANT_TYPES,"response_types":["code"],"scope":SCOPE
+            "grant_types":GRANT_TYPES,"response_types":["code"],"scope":scope
         })),
     ))
 }
@@ -235,24 +251,29 @@ pub(super) struct Authorization {
 
 #[derive(Clone)]
 struct Approval {
-    callbacks: Vec<String>,
+    requested: ReadScopes,
+    metadata: ClientMetadata,
     client_id: Uuid,
     redirect_uri: String,
     state: Option<String>,
     code_challenge: String,
 }
 
-impl Approval {
-    fn callback(&self, issuer: &Issuer, field: &str, value: &str) -> Result<Url, StatusCode> {
-        let mut url = web_url(&self.redirect_uri).ok_or(StatusCode::BAD_REQUEST)?;
-        url.query_pairs_mut()
-            .append_pair(field, value)
-            .append_pair("iss", &issuer.origin);
-        if let Some(state) = &self.state {
-            url.query_pairs_mut().append_pair("state", state);
-        }
-        Ok(url)
+fn callback_url(
+    redirect: &str,
+    state: Option<&str>,
+    issuer: &Issuer,
+    field: &str,
+    value: &str,
+) -> Result<Url, StatusCode> {
+    let mut url = web_url(redirect).ok_or(StatusCode::BAD_REQUEST)?;
+    url.query_pairs_mut()
+        .append_pair(field, value)
+        .append_pair("iss", &issuer.origin);
+    if let Some(state) = state {
+        url.query_pairs_mut().append_pair("state", state);
     }
+    Ok(url)
 }
 
 pub(super) async fn authorize(
@@ -261,22 +282,28 @@ pub(super) async fn authorize(
     Extension(cookies): Extension<Cookies>,
     Query(q): Query<Authorization>,
 ) -> Result<Response, Error> {
-    let callbacks = db
+    let metadata = db
         .mcp
-        .callbacks(q.client_id, s.resource())
+        .client(q.client_id, s.resource())
         .await
         .map_err(server_error)?
         .ok_or_else(|| invalid("invalid_client"))?;
-    let callback = match (q.redirect_uri, callbacks.as_slice()) {
-        (Some(uri), _) if callbacks.iter().any(|r| callback_matches(r, &uri)) => uri,
+    let callback = match (q.redirect_uri, metadata.callbacks.as_slice()) {
+        (Some(uri), _) if metadata.callbacks.iter().any(|r| callback_matches(r, &uri)) => uri,
         (None, [only]) => only.clone(),
         _ => return Err(invalid("invalid_request")),
+    };
+    let requested = match q.scope {
+        Some(scope) => {
+            ReadScopes::parse(&scope).filter(|scopes| scopes.is_subset(&metadata.scopes))
+        }
+        None => Some(metadata.scopes.clone()),
     };
     let error = if q.resource != s.resource() {
         Some("invalid_target")
     } else if q.response_type != "code" {
         Some("unsupported_response_type")
-    } else if q.scope.as_deref().is_some_and(|v| v != SCOPE) {
+    } else if requested.is_none() {
         Some("invalid_scope")
     } else if q.code_challenge_method != "S256"
         || !URL_SAFE_NO_PAD
@@ -287,19 +314,20 @@ pub(super) async fn authorize(
     } else {
         None
     };
+    if let Some(error) = error {
+        let url = callback_url(&callback, q.state.as_deref(), &s, "error", error)
+            .map_err(|_| invalid("invalid_request"))?;
+        return Ok((StatusCode::BAD_REQUEST, views::outcome(&url, Some(error))).into_response());
+    }
+    let requested = requested.ok_or_else(|| invalid("invalid_scope"))?;
     let approval = Approval {
-        callbacks,
+        metadata,
+        requested: requested.clone(),
         client_id: q.client_id,
         redirect_uri: callback,
         state: q.state,
         code_challenge: q.code_challenge,
     };
-    if let Some(error) = error {
-        let url = approval
-            .callback(&s, "error", error)
-            .map_err(|_| invalid("invalid_request"))?;
-        return Ok((StatusCode::BAD_REQUEST, views::outcome(&url, Some(error))).into_response());
-    }
     let Ok(user) = auth::require_auth(&db, &cookies).await else {
         return Ok(views::login());
     };
@@ -313,7 +341,7 @@ pub(super) async fn authorize(
     let nonce = Uuid::new_v4();
     let redirect = web_url(&approval.redirect_uri).ok_or_else(|| invalid("invalid_request"))?;
     s.pending.insert(nonce, (user, approval));
-    Ok(views::consent(current, &redirect, nonce, false))
+    Ok(views::consent(current, &redirect, nonce, requested, None))
 }
 
 pub(super) async fn consent(
@@ -343,11 +371,34 @@ pub(super) async fn consent(
         .map(|(_, v)| v.parse())
         .collect::<Result<HashSet<Uuid>, _>>()
         .map_err(|_| StatusCode::BAD_REQUEST)?;
-    if allow && !(1..=64).contains(&ledgers.len()) {
-        let (owner, pending) = s.pending.get(&nonce).ok_or(StatusCode::BAD_REQUEST)?;
-        if owner != user {
-            return Err(StatusCode::FORBIDDEN);
-        }
+    let (owner, pending) = s.pending.get(&nonce).ok_or(StatusCode::BAD_REQUEST)?;
+    if owner != user {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if !allow {
+        consume(&s.pending, &nonce).ok_or(StatusCode::BAD_REQUEST)?;
+        let url = callback_url(
+            &pending.redirect_uri,
+            pending.state.as_deref(),
+            &s,
+            "error",
+            "access_denied",
+        )?;
+        return Ok(views::outcome(&url, None));
+    }
+    let scopes = ReadScopes::from_names(
+        fields
+            .iter()
+            .filter(|(k, _)| k == "scope")
+            .map(|(_, v)| v.as_str()),
+    );
+    if scopes
+        .as_ref()
+        .is_some_and(|set| !set.is_subset(&pending.requested))
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if scopes.is_none() || !(1..=64).contains(&ledgers.len()) {
         let current = db
             .users
             .find_current(user)
@@ -357,18 +408,18 @@ pub(super) async fn consent(
         let redirect = web_url(&pending.redirect_uri).ok_or(StatusCode::BAD_REQUEST)?;
         return Ok((
             StatusCode::BAD_REQUEST,
-            views::consent(current, &redirect, nonce, true),
+            views::consent(
+                current,
+                &redirect,
+                nonce,
+                pending.requested,
+                Some(views::Selection { ledgers, scopes }),
+            ),
         )
             .into_response());
     }
-    let (owner, q) = consume(&s.pending, &nonce).ok_or(StatusCode::BAD_REQUEST)?;
-    if owner != user {
-        return Err(StatusCode::FORBIDDEN);
-    }
-    if !allow {
-        let url = q.callback(&s, "error", "access_denied")?;
-        return Ok(views::outcome(&url, None));
-    }
+    let scopes = scopes.ok_or(StatusCode::BAD_REQUEST)?;
+    let (_, q) = consume(&s.pending, &nonce).ok_or(StatusCode::BAD_REQUEST)?;
     let allowed = db
         .ledgers
         .list_for_user(user, false)
@@ -378,18 +429,19 @@ pub(super) async fn consent(
         return Err(StatusCode::FORBIDDEN);
     }
     let code = secret();
-    let redirect = q.callback(&s, "code", &code)?;
+    let redirect = callback_url(&q.redirect_uri, q.state.as_deref(), &s, "code", &code)?;
     s.codes.insert(
         digest(&code),
         Code {
             grant: Grant {
                 user,
                 ledgers,
+                scopes,
                 id: Uuid::new_v4(),
                 client: q.client_id,
                 redirect: q.redirect_uri,
             },
-            callbacks: q.callbacks,
+            metadata: q.metadata,
             challenge: q.code_challenge,
         },
     );
@@ -429,9 +481,10 @@ pub(super) async fn token(
     if q.resource != s.resource() {
         return Err(invalid("invalid_target"));
     }
-    if q.scope.is_some_and(|v| v != SCOPE) {
-        return Err(invalid("invalid_scope"));
-    }
+    let requested = q
+        .scope
+        .map(|scope| ReadScopes::parse(&scope).ok_or_else(|| invalid("invalid_scope")))
+        .transpose()?;
     let access = secret();
     let refresh = secret();
     let now = chrono::Utc::now();
@@ -441,7 +494,7 @@ pub(super) async fn token(
         refresh: digest(&refresh),
         refresh_expires_at: now + chrono::Duration::days(REFRESH_DAYS),
     };
-    match q.flow {
+    let scopes = match q.flow {
         Flow::AuthorizationCode {
             code,
             redirect_uri,
@@ -458,25 +511,35 @@ pub(super) async fn token(
             {
                 return Err(invalid("invalid_grant"));
             }
+            let scopes = code.grant.scopes.clone();
+            if requested.is_some_and(|set| set != scopes) {
+                return Err(invalid("invalid_scope"));
+            }
             db.mcp
-                .issue(q.resource, code.grant, code.callbacks, tokens)
+                .issue(q.resource, code.grant, code.metadata, tokens)
                 .await
                 .map_err(server_error)?;
+            scopes
         }
-        Flow::RefreshToken { refresh_token } => {
-            if !db
-                .mcp
-                .rotate(q.client_id, q.resource, digest(&refresh_token), tokens)
-                .await
-                .map_err(server_error)?
-            {
-                return Err(invalid("invalid_grant"));
-            }
-        }
+        Flow::RefreshToken { refresh_token } => db
+            .mcp
+            .rotate(
+                q.client_id,
+                q.resource,
+                digest(&refresh_token),
+                requested,
+                tokens,
+            )
+            .await
+            .map_err(|err| match err {
+                StorageError::Conflict(_) => invalid("invalid_scope"),
+                other => server_error(other),
+            })?
+            .ok_or_else(|| invalid("invalid_grant"))?,
         Flow::Unsupported => return Err(invalid("unsupported_grant_type")),
-    }
+    };
     Ok(Json(
-        json!({"access_token":access,"refresh_token":refresh,"token_type":"Bearer","expires_in":ACCESS_SECONDS,"scope":SCOPE}),
+        json!({"access_token":access,"refresh_token":refresh,"token_type":"Bearer","expires_in":ACCESS_SECONDS,"scope":scopes.scope()}),
     ))
 }
 
@@ -534,10 +597,14 @@ async fn expired_code_is_rejected_without_cache_maintenance() {
                 user: Uuid::new_v4(),
                 client,
                 ledgers: HashSet::new(),
+                scopes: ReadScopes::all(),
                 id: Uuid::new_v4(),
                 redirect: "https://client.example.org".into(),
             },
-            callbacks: vec!["https://client.example.org".into()],
+            metadata: ClientMetadata {
+                callbacks: vec!["https://client.example.org".into()],
+                scopes: ReadScopes::all(),
+            },
             challenge: digest(&verifier),
         },
     );

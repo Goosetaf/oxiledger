@@ -7,14 +7,14 @@ use super::oauth::REFRESH_DAYS;
 use crate::{
     components::{
         auth::panel::AuthPanel,
-        mcp::ToolPermissions,
+        mcp::{AreaPermissions, Permissions},
         ui::{
             button::{button_classes, Kind, Size},
             icon, Heading, Icon, Notice, Tone,
         },
     },
     layouts::auth::AuthFrame,
-    models::user::CurrentUser,
+    models::{mcp::ReadScopes, user::CurrentUser},
     FAVICON, STYLING,
 };
 
@@ -75,20 +75,31 @@ pub(super) fn outcome(url: &Url, error: Option<&str>) -> Response {
     )
 }
 
+pub(super) struct Selection {
+    pub ledgers: std::collections::HashSet<Uuid>,
+    pub scopes: Option<ReadScopes>,
+}
+
 pub(super) fn consent(
     current: CurrentUser,
     redirect: &Url,
     nonce: Uuid,
-    invalid_selection: bool,
+    requested: ReadScopes,
+    retry: Option<Selection>,
 ) -> Response {
     let title = "Allow read access?";
+    let invalid_areas = retry.as_ref().is_some_and(|s| s.scopes.is_none());
+    let invalid_ledgers = retry
+        .as_ref()
+        .is_some_and(|s| !(1..=64).contains(&s.ledgers.len()));
+    let selected = retry.as_ref().and_then(|s| s.scopes.clone());
     page(
         title,
         rsx! {
             div { class: "flex flex-col gap-2",
                 p { class: "text-sm text-t2 wrap-anywhere", "Signed in as " strong { class: "text-t1", "{current.username}" } }
                 Heading { "{title}" }
-                p { class: "text-t2", "This agent can read balances, account activity, posted transactions and your bank imports for each selected ledger. It cannot make changes." }
+                p { class: "text-t2", "Choose what the agent can read in each shared ledger. It cannot make changes." }
             }
             div { class: "flex gap-3 rounded-md bg-s2 p-3",
                 Icon { kind: icon::Kind::Link, class: "size-5 text-lilac" }
@@ -97,18 +108,25 @@ pub(super) fn consent(
                     p { class: "mt-1 text-sm font-medium wrap-anywhere", dir: "ltr", "{redirect}" }
                 }
             }
-            ToolPermissions {}
             form { class: "flex flex-col gap-4", method: "post", action: "/oauth/authorize",
                 input { r#type: "hidden", name: "request", value: "{nonce}" }
                 fieldset { class: "min-w-0",
+                    legend { class: "mb-2 font-semibold", "Permissions" }
+                    if invalid_areas {
+                        Notice { tone: Tone::Error, class: "mb-2", "Select at least one area." }
+                    }
+                    AreaPermissions { permissions: Permissions::Choose { requested, selected } }
+                    p { class: "mt-2 text-sm text-t3", "Without Ledgers, you’ll need to give the agent the ledger ID." }
+                }
+                fieldset { class: "min-w-0",
                     legend { class: "mb-2 font-semibold", "Ledgers to share" }
-                    if invalid_selection {
+                    if invalid_ledgers {
                         Notice { tone: Tone::Error, class: "mb-2", "Select between 1 and 64 ledgers." }
                     }
                     div { class: "flex flex-col gap-2",
                         for ledger in current.ledgers {
                             label { class: "flex cursor-pointer items-center gap-3 rounded-md border-2 border-line bg-page p-3 hover:border-line-hover has-checked:border-sun has-checked:bg-selected",
-                                input { class: "size-5 shrink-0", r#type: "checkbox", name: "ledger", value: "{ledger.id}" }
+                                input { class: "size-5 shrink-0", r#type: "checkbox", name: "ledger", value: "{ledger.id}", checked: retry.as_ref().is_some_and(|s| s.ledgers.contains(&ledger.id)) }
                                 span { class: "min-w-0 flex-1 wrap-anywhere",
                                     span { class: "flex items-baseline justify-between gap-2 font-medium",
                                         bdi { "{ledger.name}" }

@@ -8,8 +8,9 @@ use super::{
     schema::{mcp_clients, mcp_grants, mcp_spent_tokens},
     types::{Id, Json, Timestamp},
 };
+use crate::models::mcp::ReadScopes;
 use crate::storage::{
-    mcp::{Grant, McpRepository, TokenHashes},
+    mcp::{ClientMetadata, Grant, McpRepository, TokenHashes},
     StorageError, StorageResult,
 };
 
@@ -19,14 +20,19 @@ fn decode<T: serde::de::DeserializeOwned>(data: Json) -> StorageResult<T> {
     serde_json::from_value(data.0).map_err(|_| StorageError::Other("Invalid MCP grant data".into()))
 }
 
+fn scopes(value: &str) -> StorageResult<ReadScopes> {
+    ReadScopes::parse(value).ok_or_else(|| StorageError::Other("Invalid stored MCP scope".into()))
+}
+
 fn grant(
-    (id, user, client, ledgers, redirect): (Id, Id, Id, Json, String),
+    (id, user, client, ledgers, scope, redirect): (Id, Id, Id, Json, String, String),
 ) -> StorageResult<Grant> {
     Ok(Grant {
         id: id.0,
         user: user.0,
         client: client.0,
         ledgers: decode(ledgers)?,
+        scopes: scopes(&scope)?,
         redirect,
     })
 }
@@ -35,15 +41,16 @@ fn save_client(
     conn: &mut DbConnection,
     client: Uuid,
     resource: &str,
-    callbacks: Vec<String>,
+    metadata: ClientMetadata,
 ) -> StorageResult<()> {
     let now = Timestamp::now();
     on_backend!(conn, |c| diesel::insert_into(mcp_clients::table)
         .values((
             mcp_clients::id.eq(Id(client)),
             mcp_clients::resource.eq(resource),
+            mcp_clients::scope.eq(metadata.scopes.scope()),
             mcp_clients::registered_at.eq(now),
-            mcp_clients::redirect_uris.eq(Json(json!(callbacks))),
+            mcp_clients::redirect_uris.eq(Json(json!(metadata.callbacks))),
         ))
         .on_conflict(mcp_clients::id)
         .do_update()
@@ -58,7 +65,7 @@ impl McpRepository for McpStore {
         &self,
         client: Uuid,
         resource: String,
-        callbacks: Vec<String>,
+        metadata: ClientMetadata,
     ) -> StorageResult<()> {
         self.db.transaction(move |conn| {
             diesel::delete(mcp_grants::table.filter(mcp_grants::refresh_expires_at.le(Timestamp::now()))).execute(conn)?;
@@ -69,25 +76,30 @@ impl McpRepository for McpStore {
                     ORDER BY registered_at DESC, id DESC LIMIT 100 OFFSET 4095
                 )"
             ).execute(conn)?;
-            save_client(conn, client, &resource, callbacks)?;
+            save_client(conn, client, &resource, metadata)?;
             Ok(())
         }).await
     }
 
-    async fn callbacks(
+    async fn client(
         &self,
         client: Uuid,
         resource: String,
-    ) -> StorageResult<Option<Vec<String>>> {
+    ) -> StorageResult<Option<ClientMetadata>> {
         self.db
             .run(move |conn| {
                 mcp_clients::table
                     .find(Id(client))
                     .filter(mcp_clients::resource.eq(resource))
-                    .select(mcp_clients::redirect_uris)
-                    .first::<Json>(conn)
+                    .select((mcp_clients::redirect_uris, mcp_clients::scope))
+                    .first::<(Json, String)>(conn)
                     .optional()?
-                    .map(decode)
+                    .map(|(uris, scope)| {
+                        Ok(ClientMetadata {
+                            callbacks: decode(uris)?,
+                            scopes: scopes(&scope)?,
+                        })
+                    })
                     .transpose()
             })
             .await
@@ -97,12 +109,12 @@ impl McpRepository for McpStore {
         &self,
         resource: String,
         grant: Grant,
-        callbacks: Vec<String>,
+        metadata: ClientMetadata,
         tokens: TokenHashes,
     ) -> StorageResult<()> {
         self.db
             .transaction(move |conn| {
-                save_client(conn, grant.client, &resource, callbacks)?;
+                save_client(conn, grant.client, &resource, metadata)?;
                 diesel::insert_into(mcp_grants::table)
                     .values((
                         mcp_grants::id.eq(Id(grant.id)),
@@ -110,6 +122,7 @@ impl McpRepository for McpStore {
                         mcp_grants::client_id.eq(Id(grant.client)),
                         mcp_grants::resource.eq(resource),
                         mcp_grants::ledger_ids.eq(Json(json!(grant.ledgers))),
+                        mcp_grants::scope.eq(grant.scopes.scope()),
                         mcp_grants::redirect_uri.eq(grant.redirect),
                         mcp_grants::access_hash.eq(tokens.access),
                         mcp_grants::access_expires_at.eq(Timestamp(tokens.access_expires_at)),
@@ -127,8 +140,9 @@ impl McpRepository for McpStore {
         client: Uuid,
         resource: String,
         previous: String,
+        requested: Option<ReadScopes>,
         tokens: TokenHashes,
-    ) -> StorageResult<bool> {
+    ) -> StorageResult<Option<ReadScopes>> {
         self.db
             .transaction(move |conn| {
                 let matching = || {
@@ -147,17 +161,23 @@ impl McpRepository for McpStore {
                     mcp_grants::refresh_hash.eq(tokens.refresh),
                     mcp_grants::refresh_expires_at.eq(Timestamp(tokens.refresh_expires_at)),
                 ))
-                .returning(mcp_grants::id)
-                .get_result::<Id>(conn)
+                .returning((mcp_grants::id, mcp_grants::scope))
+                .get_result::<(Id, String)>(conn)
                 .optional()?;
-                if let Some(id) = grant {
+                if let Some((id, scope)) = grant {
+                    let granted = scopes(&scope)?;
+                    if requested.is_some_and(|requested| requested != granted) {
+                        return Err(StorageError::Conflict(
+                            "Refresh scope must match the grant".into(),
+                        ));
+                    }
                     diesel::insert_into(mcp_spent_tokens::table)
                         .values((
                             mcp_spent_tokens::refresh_hash.eq(previous),
                             mcp_spent_tokens::grant_id.eq(id),
                         ))
                         .execute(conn)?;
-                    return Ok(true);
+                    return Ok(Some(granted));
                 }
                 if let Some(id) = mcp_spent_tokens::table
                     .find(previous)
@@ -167,7 +187,7 @@ impl McpRepository for McpStore {
                 {
                     diesel::delete(matching().filter(mcp_grants::id.eq(id))).execute(conn)?;
                 }
-                Ok(false)
+                Ok(None)
             })
             .await
     }
@@ -184,6 +204,7 @@ impl McpRepository for McpStore {
                         mcp_grants::user_id,
                         mcp_grants::client_id,
                         mcp_grants::ledger_ids,
+                        mcp_grants::scope,
                         mcp_grants::redirect_uri,
                     ))
                     .first(conn)
@@ -205,6 +226,7 @@ impl McpRepository for McpStore {
                         mcp_grants::user_id,
                         mcp_grants::client_id,
                         mcp_grants::ledger_ids,
+                        mcp_grants::scope,
                         mcp_grants::redirect_uri,
                     ))
                     .load(conn)?
@@ -240,8 +262,8 @@ async fn newly_registered_clients_survive_capacity_pressure() {
             "WITH RECURSIVE clients(n) AS (
                 VALUES(1) UNION ALL SELECT n+1 FROM clients WHERE n < 4096
             )
-            INSERT INTO mcp_clients (id, resource, registered_at, redirect_uris)
-            SELECT printf('00000000-0000-0000-0000-%012d', n), 'https://ledger.example.org/mcp',
+            INSERT INTO mcp_clients (id, resource, scope, registered_at, redirect_uris)
+            SELECT printf('00000000-0000-0000-0000-%012d', n), 'https://ledger.example.org/mcp', 'ledgers:read',
                    '2020-01-01 00:00:00.000000', '[]' FROM clients",
         )
         .execute(conn)?;
@@ -251,15 +273,18 @@ async fn newly_registered_clients_survive_capacity_pressure() {
     .unwrap();
     let store = McpStore::new(db.clone());
     let resource = "https://ledger.example.org/mcp";
-    let callbacks = vec!["https://client.example.org".to_string()];
+    let metadata = ClientMetadata {
+        callbacks: vec!["https://client.example.org".to_string()],
+        scopes: ReadScopes::all(),
+    };
     let newest = Uuid::new_v4();
     store
-        .register(newest, resource.into(), callbacks.clone())
+        .register(newest, resource.into(), metadata.clone())
         .await
         .unwrap();
     assert_eq!(
-        store.callbacks(newest, resource.into()).await.unwrap(),
-        Some(callbacks)
+        store.client(newest, resource.into()).await.unwrap(),
+        Some(metadata)
     );
     let count = db
         .run(|conn| Ok(mcp_clients::table.count().get_result::<i64>(conn)?))

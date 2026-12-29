@@ -1,6 +1,7 @@
 CREATE TABLE mcp_clients (
     id TEXT PRIMARY KEY NOT NULL,
     resource TEXT NOT NULL,
+    scope TEXT NOT NULL CHECK (scope <> ''),
     registered_at TEXT NOT NULL,
     redirect_uris TEXT NOT NULL
 ) STRICT;
@@ -12,6 +13,7 @@ CREATE TABLE mcp_grants (
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     client_id TEXT NOT NULL REFERENCES mcp_clients(id),
     resource TEXT NOT NULL,
+    scope TEXT NOT NULL CHECK (scope <> ''),
     redirect_uri TEXT NOT NULL,
     ledger_ids TEXT NOT NULL,
     access_hash TEXT NOT NULL UNIQUE,

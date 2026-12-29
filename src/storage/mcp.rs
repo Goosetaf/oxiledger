@@ -5,6 +5,13 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::StorageResult;
+use crate::models::mcp::ReadScopes;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClientMetadata {
+    pub callbacks: Vec<String>,
+    pub scopes: ReadScopes,
+}
 
 #[derive(Clone)]
 pub struct Grant {
@@ -12,6 +19,7 @@ pub struct Grant {
     pub user: Uuid,
     pub client: Uuid,
     pub ledgers: HashSet<Uuid>,
+    pub scopes: ReadScopes,
     pub redirect: String,
 }
 
@@ -28,15 +36,15 @@ pub trait McpRepository: Send + Sync {
         &self,
         client: Uuid,
         resource: String,
-        callbacks: Vec<String>,
+        metadata: ClientMetadata,
     ) -> StorageResult<()>;
-    async fn callbacks(&self, client: Uuid, resource: String)
-        -> StorageResult<Option<Vec<String>>>;
+    async fn client(&self, client: Uuid, resource: String)
+        -> StorageResult<Option<ClientMetadata>>;
     async fn issue(
         &self,
         resource: String,
         grant: Grant,
-        callbacks: Vec<String>,
+        metadata: ClientMetadata,
         tokens: TokenHashes,
     ) -> StorageResult<()>;
     async fn rotate(
@@ -44,8 +52,9 @@ pub trait McpRepository: Send + Sync {
         client: Uuid,
         resource: String,
         previous: String,
+        requested: Option<ReadScopes>,
         tokens: TokenHashes,
-    ) -> StorageResult<bool>;
+    ) -> StorageResult<Option<ReadScopes>>;
     async fn authenticate(&self, resource: String, access: String) -> StorageResult<Option<Grant>>;
     async fn connections(&self, user: Uuid) -> StorageResult<Vec<Grant>>;
     async fn revoke(&self, user: Uuid, grant: Uuid) -> StorageResult<()>;

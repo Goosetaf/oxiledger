@@ -1,5 +1,6 @@
-use crate::components::mcp::ToolPermissions;
+use crate::components::mcp::{AreaPermissions, Permissions};
 use crate::components::ui::{button, icon, Button, Card, Heading, Icon, Notice, Tone};
+use crate::models::mcp::ReadScopes;
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -14,6 +15,7 @@ struct Settings {
 struct Connection {
     id: Uuid,
     client: Uuid,
+    scopes: ReadScopes,
     callback: String,
     ledgers: Vec<(Uuid, String)>,
 }
@@ -51,6 +53,7 @@ async fn settings() -> Result<Option<Settings>, ServerFnError> {
                 Connection {
                     id: grant.id,
                     client: grant.client,
+                    scopes: grant.scopes,
                     callback: grant.redirect,
                     ledgers: shared,
                 }
@@ -79,7 +82,7 @@ pub(super) fn Agents() -> Element {
         Card {
             div { id: "agents", class: "flex scroll-mt-8 flex-col gap-2",
                 Heading { "Agents" }
-                p { class: "text-t2", "Add this address to your agent’s MCP settings, then choose which ledgers it can read." }
+                p { class: "text-t2", "Add this address to your agent’s MCP settings, then choose which ledgers and areas it can read." }
                 code { class: "self-start select-all rounded-sm bg-page px-3 py-2 text-sm text-lilac wrap-anywhere max-w-full", "{settings.endpoint}" }
             }
             if settings.connections.is_empty() {
@@ -110,7 +113,7 @@ pub(super) fn Agents() -> Element {
                             }
                         }
                     }
-                    ToolPermissions {}
+                    AreaPermissions { permissions: Permissions::Granted(connection.scopes) }
                 }
             }
         }

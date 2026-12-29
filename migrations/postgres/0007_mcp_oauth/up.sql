@@ -1,6 +1,7 @@
 CREATE TABLE mcp_clients (
     id UUID PRIMARY KEY NOT NULL,
     resource TEXT NOT NULL,
+    scope TEXT NOT NULL CHECK (scope <> ''),
     registered_at TIMESTAMPTZ NOT NULL,
     redirect_uris JSONB NOT NULL
 );
@@ -12,6 +13,7 @@ CREATE TABLE mcp_grants (
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     client_id UUID NOT NULL REFERENCES mcp_clients(id),
     resource TEXT NOT NULL,
+    scope TEXT NOT NULL CHECK (scope <> ''),
     redirect_uri TEXT NOT NULL,
     ledger_ids JSONB NOT NULL,
     access_hash TEXT NOT NULL UNIQUE,
