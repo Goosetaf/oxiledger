@@ -1549,6 +1549,159 @@ async fn reconnecting_an_existing_account_preserves_identity_name_and_sync_state
 }
 
 #[tokio::test]
+async fn delete_unused_connection_refuses_in_use_connections_and_returns_deleted_session() {
+    on_each_database(|storage| async move {
+        let id = user(&storage, "ada").await;
+        let other = user(&storage, "bob").await;
+        let conn = connection(&storage, id, None).await;
+        let bank_accounts = &storage.bank_accounts;
+
+        let bank_account_id = bank_accounts
+            .map_provider_account(id, conn, provider_account("uid-1", Some("Checking")), None)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            bank_accounts
+                .delete_unused_connection(other, conn)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            bank_accounts
+                .delete_unused_connection(id, conn)
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(bank_accounts
+            .find_connection(id, conn)
+            .await
+            .unwrap()
+            .is_some());
+
+        bank_accounts
+            .disconnect_from_provider(id, bank_account_id)
+            .await
+            .unwrap();
+        let deleted = bank_accounts
+            .delete_unused_connection(id, conn)
+            .await
+            .unwrap()
+            .expect("empty connection should be deleted");
+        assert_eq!(deleted.connection_id, conn);
+        assert_eq!(deleted.provider_id, "enable_banking");
+        assert_eq!(deleted.provider_session_id, "session-1");
+        assert!(bank_accounts
+            .find_connection(id, conn)
+            .await
+            .unwrap()
+            .is_none());
+
+        assert!(!bank_accounts
+            .connect_to_provider(id, bank_account_id, conn, provider_account("uid-1", None))
+            .await
+            .unwrap());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn reconnecting_with_new_uid_reconciles_fallback_transaction_ids() {
+    on_each_database(|storage| async move {
+        let id = user(&storage, "ada").await;
+        let old_conn = connection(&storage, id, None).await;
+        let new_conn = connection(&storage, id, None).await;
+        let bank_accounts = &storage.bank_accounts;
+
+        let bank_account_id = bank_accounts
+            .map_provider_account(id, old_conn, provider_account("old-uid", Some("Main")), None)
+            .await
+            .unwrap();
+
+        let tx = |external_id: &str, amount: &str| NewBankTransaction {
+            external_id: external_id.to_string(),
+            date: day(4),
+            amount: Money::parse(amount, "SEK").unwrap(),
+            original: None,
+            description: format!("Tx {external_id}"),
+            reference: None,
+        };
+
+        storage
+            .bank_transactions
+            .import(
+                id,
+                bank_account_id,
+                "SEK",
+                vec![
+                    tx("old-uid_0", "10"),
+                    tx("old-uid_1", "20"),
+                    tx("stable-tx-1", "30"),
+                    tx("old-uid_notdigits", "40"),
+                ],
+                None,
+                true,
+            )
+            .await
+            .unwrap();
+
+        assert!(bank_accounts
+            .connect_to_provider(
+                id,
+                bank_account_id,
+                new_conn,
+                provider_account("new-uid", Some("Main")),
+            )
+            .await
+            .unwrap());
+
+        let result = storage
+            .bank_transactions
+            .import(
+                id,
+                bank_account_id,
+                "SEK",
+                vec![
+                    tx("new-uid_0", "10"),
+                    tx("new-uid_1", "20"),
+                    tx("stable-tx-1", "30"),
+                    tx("new-uid_2", "50"),
+                ],
+                None,
+                true,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(result.new_count, 1);
+        assert_eq!(result.skipped_count, 3);
+
+        let mut external_ids: Vec<String> = storage
+            .bank_transactions
+            .list_pending(id, bank_account_id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|t| t.external_id)
+            .collect();
+        external_ids.sort();
+        assert_eq!(
+            external_ids,
+            [
+                "new-uid_0",
+                "new-uid_1",
+                "new-uid_2",
+                "old-uid_notdigits",
+                "stable-tx-1",
+            ]
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_bank_auth_state_can_be_consumed_once_by_its_user() {
     on_each_database(|storage| async move {
         let id = user(&storage, "ada").await;

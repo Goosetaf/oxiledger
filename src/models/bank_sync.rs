@@ -185,6 +185,11 @@ pub struct ConnectionMappingData {
     pub existing_accounts: Vec<BankAccountSummary>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LinkExistingResult {
+    pub cleanup_warning: Option<String>,
+}
+
 #[cfg(feature = "server")]
 pub use crate::bank_sync::provider::AspspInfo;
 

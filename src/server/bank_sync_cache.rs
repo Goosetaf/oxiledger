@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     future::pending,
     sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
@@ -41,6 +41,8 @@ static ACCOUNT_SYNC_LOCKS: LazyLock<Mutex<HashMap<Uuid, Arc<AsyncMutex<()>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static LAST_SYNC_ATTEMPT: LazyLock<Mutex<HashMap<Uuid, (SyncMappingKey, DateTime<Utc>)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+static PENDING_CONNECTION_CLEANUPS: LazyLock<Mutex<HashSet<(Uuid, Uuid)>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
 
 #[derive(Clone)]
 struct CachedAspspList {
@@ -304,6 +306,8 @@ pub fn preferred_balance(balances: &[ProviderBalance], expected_currency: &str) 
 }
 
 async fn sync_stale_accounts(storage: &Storage) -> Result<(), String> {
+    retry_pending_connection_cleanups(storage).await;
+
     let settings = BankSyncSettings::from_env();
     if settings.mode != BankSyncMode::Background {
         return Ok(());
@@ -515,7 +519,7 @@ async fn load_syncable_bank_account(
         .map_err(|err| err.to_string())
 }
 
-fn account_sync_lock(id: Uuid) -> Arc<AsyncMutex<()>> {
+pub fn account_sync_lock(id: Uuid) -> Arc<AsyncMutex<()>> {
     let mut locks = ACCOUNT_SYNC_LOCKS
         .lock()
         .expect("bank sync lock map should not be poisoned");
@@ -523,6 +527,50 @@ fn account_sync_lock(id: Uuid) -> Arc<AsyncMutex<()>> {
         .entry(id)
         .or_insert_with(|| Arc::new(AsyncMutex::new(())))
         .clone()
+}
+
+pub fn queue_connection_cleanup(user_id: Uuid, connection_id: Uuid) {
+    if let Ok(mut pending) = PENDING_CONNECTION_CLEANUPS.lock() {
+        pending.insert((user_id, connection_id));
+    }
+}
+
+pub async fn retry_pending_connection_cleanups(storage: &Storage) {
+    let pending: Vec<(Uuid, Uuid)> = match PENDING_CONNECTION_CLEANUPS.lock() {
+        Ok(set) => set.iter().copied().collect(),
+        Err(_) => return,
+    };
+
+    for (user_id, connection_id) in pending {
+        match storage
+            .bank_accounts
+            .delete_unused_connection(user_id, connection_id)
+            .await
+        {
+            Ok(Some(deleted_session)) => {
+                if let Ok(mut set) = PENDING_CONNECTION_CLEANUPS.lock() {
+                    set.remove(&(user_id, connection_id));
+                }
+                if let Ok(provider) =
+                    crate::bank_sync::get_provider(&deleted_session.provider_id).await
+                {
+                    let _ = provider
+                        .revoke_session(&deleted_session.provider_session_id)
+                        .await;
+                }
+            }
+            Ok(None) => {
+                if let Ok(mut set) = PENDING_CONNECTION_CLEANUPS.lock() {
+                    set.remove(&(user_id, connection_id));
+                }
+            }
+            Err(err) => {
+                eprintln!(
+                    "[bank-sync] Retry cleanup failed for connection {connection_id}: {err}"
+                );
+            }
+        }
+    }
 }
 
 fn sync_mapping_key(record: &SyncableBankAccount) -> Option<SyncMappingKey> {

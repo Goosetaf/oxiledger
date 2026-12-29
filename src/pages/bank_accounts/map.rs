@@ -4,7 +4,7 @@ use crate::components::ui::{
     button, Button, ButtonLink, Card, Chip, Field, Notice, Page, PageHeader, Select, Tone,
 };
 use crate::models::bank_sync::{
-    BankAccountSummary, ConnectionMappingData, ProviderBankAccountInfo,
+    BankAccountSummary, ConnectionMappingData, LinkExistingResult, ProviderBankAccountInfo,
 };
 use dioxus::prelude::*;
 use uuid::Uuid;
@@ -51,10 +51,26 @@ impl RowAction {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowMatch {
+    None,
+    Existing(Uuid),
+    AlreadyOnConnection(Uuid),
+}
+
+impl RowMatch {
+    fn existing_id(self) -> Option<Uuid> {
+        match self {
+            Self::None => None,
+            Self::Existing(id) | Self::AlreadyOnConnection(id) => Some(id),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq)]
 struct RowPlan {
     action: RowAction,
-    matched_existing_id: Option<Uuid>,
+    matched: RowMatch,
 }
 
 fn normalize_iban(iban: &str) -> Option<String> {
@@ -104,10 +120,23 @@ fn default_row_plans(
         }
     };
 
-    let mut matched: Vec<Option<Uuid>> = vec![None; provider_accounts.len()];
+    let mut matched: Vec<RowMatch> = vec![RowMatch::None; provider_accounts.len()];
     let mut claimed = HashSet::new();
 
     for (i, pa) in provider_accounts.iter().enumerate() {
+        if let Some(existing) = existing_accounts.iter().find(|a| {
+            a.bank_connection_id == Some(connection_id)
+                && a.provider_account_uid.as_deref() == Some(pa.uid.as_str())
+        }) {
+            matched[i] = RowMatch::AlreadyOnConnection(existing.id);
+            claimed.insert(existing.id);
+        }
+    }
+
+    for (i, pa) in provider_accounts.iter().enumerate() {
+        if matched[i] != RowMatch::None {
+            continue;
+        }
         let candidates: Vec<_> = existing_accounts
             .iter()
             .filter(|a| !claimed.contains(&a.id))
@@ -116,13 +145,13 @@ fn default_row_plans(
             .map(|a| (a, priority(a)))
             .collect();
         if let Some(id) = unique_best_candidate(candidates) {
-            matched[i] = Some(id);
+            matched[i] = RowMatch::Existing(id);
             claimed.insert(id);
         }
     }
 
     for (i, pa) in provider_accounts.iter().enumerate() {
-        if matched[i].is_some() {
+        if matched[i] != RowMatch::None {
             continue;
         }
         let Some(target_iban) = pa.iban.as_deref().and_then(normalize_iban) else {
@@ -133,30 +162,47 @@ fn default_row_plans(
             .filter(|a| !claimed.contains(&a.id))
             .filter(|a| a.bank_connection_id != Some(connection_id))
             .filter(|a| a.currency.eq_ignore_ascii_case(&pa.currency))
-            .filter(|a| a.iban.as_deref().and_then(normalize_iban).as_deref() == Some(target_iban.as_str()))
+            .filter(|a| {
+                a.iban.as_deref().and_then(normalize_iban).as_deref()
+                    == Some(target_iban.as_str())
+            })
             .map(|a| (a, priority(a)))
             .collect();
         if let Some(id) = unique_best_candidate(candidates) {
-            matched[i] = Some(id);
+            matched[i] = RowMatch::Existing(id);
             claimed.insert(id);
         }
     }
 
     if let Some(source_id) = source_bank_account_id {
         if provider_accounts.len() == 1
-            && matched[0].is_none()
+            && matched[0] == RowMatch::None
             && !claimed.contains(&source_id)
-            && existing_accounts.iter().any(|a| a.id == source_id)
         {
-            matched[0] = Some(source_id);
+            if let Some(source) = existing_accounts.iter().find(|a| a.id == source_id) {
+                let source_iban = source.iban.as_deref().and_then(normalize_iban);
+                let provider_iban = provider_accounts[0].iban.as_deref().and_then(normalize_iban);
+                let conflicting_iban = matches!(
+                    (source_iban.as_deref(), provider_iban.as_deref()),
+                    (Some(a), Some(b)) if a != b
+                );
+                let compatible_currency = source.is_manual
+                    || source
+                        .currency
+                        .eq_ignore_ascii_case(&provider_accounts[0].currency);
+                if !conflicting_iban && compatible_currency {
+                    matched[0] = RowMatch::Existing(source_id);
+                }
+            }
         }
     }
 
     matched
         .into_iter()
-        .map(|matched_existing_id| {
-            let action = match matched_existing_id {
-                Some(existing_id) => {
+        .map(|row_match| {
+            let action = match row_match {
+                RowMatch::AlreadyOnConnection(_) => RowAction::Skip,
+                RowMatch::Existing(existing_id) => {
                     let existing = existing_accounts.iter().find(|a| a.id == existing_id);
                     let should_link = source_bank_account_id.is_some()
                         || existing.is_some_and(|a| a.is_expired() || a.is_manual);
@@ -166,7 +212,7 @@ fn default_row_plans(
                         RowAction::Skip
                     }
                 }
-                None => {
+                RowMatch::None => {
                     if source_bank_account_id.is_some() {
                         RowAction::Skip
                     } else {
@@ -179,7 +225,7 @@ fn default_row_plans(
             };
             RowPlan {
                 action,
-                matched_existing_id,
+                matched: row_match,
             }
         })
         .collect()
@@ -265,37 +311,46 @@ pub async fn link_existing_bank_account(
     connection_id: Uuid,
     bank_account_id: Uuid,
     provider_account_uid: String,
-) -> Result<(), ServerFnError> {
+) -> Result<LinkExistingResult, ServerFnError> {
     #[cfg(feature = "server")]
     {
         let (storage, user_id) = crate::server::auth::auth_context().await?;
 
-        let existing = storage
-            .bank_accounts
-            .find_syncable(bank_account_id, Some(user_id))
-            .await?
-            .ok_or_else(|| ServerFnError::new("Bank account not found"))?;
+        let old_session = {
+            let lock = crate::server::bank_sync_cache::account_sync_lock(bank_account_id);
+            let _guard = lock.lock().await;
 
-        let account =
-            find_provider_account(&storage, user_id, connection_id, &provider_account_uid).await?;
+            let existing = storage
+                .bank_accounts
+                .find_syncable(bank_account_id, Some(user_id))
+                .await?
+                .ok_or_else(|| ServerFnError::new("Bank account not found"))?;
 
-        let updated = storage
-            .bank_accounts
-            .connect_to_provider(user_id, bank_account_id, connection_id, account)
-            .await?;
-        if !updated {
-            return Err(ServerFnError::new("Bank account not found"));
-        }
+            let account =
+                find_provider_account(&storage, user_id, connection_id, &provider_account_uid)
+                    .await?;
 
-        crate::server::bank_sync_cache::clear_sync_attempt(bank_account_id);
-
-        if let Some(old_session) = existing.session {
-            if old_session.connection_id != connection_id {
-                super::cleanup_unused_connection(&storage, user_id, old_session).await?;
+            let updated = storage
+                .bank_accounts
+                .connect_to_provider(user_id, bank_account_id, connection_id, account)
+                .await?;
+            if !updated {
+                return Err(ServerFnError::new("Bank account not found"));
             }
-        }
 
-        return Ok(());
+            crate::server::bank_sync_cache::clear_sync_attempt(bank_account_id);
+            existing.session
+        };
+
+        let cleanup_warning = match old_session {
+            Some(old_session) if old_session.connection_id != connection_id => {
+                super::cleanup_unused_connection(&storage, user_id, old_session.connection_id)
+                    .await
+            }
+            _ => None,
+        };
+
+        return Ok(LinkExistingResult { cleanup_warning });
     }
 
     #[allow(unreachable_code)]
@@ -386,6 +441,7 @@ pub fn BankAccountMap(connection_id: Uuid) -> Element {
 fn BankAccountMapForm(data: ConnectionMappingData) -> Element {
     let nav = use_navigator();
     let mut mapping_error = use_signal(|| None::<String>);
+    let mut mapping_warning = use_signal(|| None::<String>);
     let mut saving = use_signal(|| false);
 
     let connection_id = data.connection_id;
@@ -406,7 +462,9 @@ fn BankAccountMapForm(data: ConnectionMappingData) -> Element {
         .and_then(|source_id| existing_accounts.iter().find(|a| a.id == source_id));
     let is_reconnect = source_account.is_some_and(|a| !a.is_manual);
 
-    let has_matches = plans().iter().any(|plan| plan.matched_existing_id.is_some());
+    let has_matches = plans()
+        .iter()
+        .any(|plan| matches!(plan.matched, RowMatch::Existing(_)));
 
     let handle_save = {
         let provider_accounts = provider_accounts.clone();
@@ -418,13 +476,18 @@ fn BankAccountMapForm(data: ConnectionMappingData) -> Element {
                 }
                 saving.set(true);
                 mapping_error.set(None);
+                mapping_warning.set(None);
 
                 let current_plans = plans();
                 let mut seen_links = HashSet::new();
                 let mut link_ops = Vec::new();
                 let mut create_ops = Vec::new();
 
-                for (account, plan) in provider_accounts.iter().zip(current_plans.iter()) {
+                for (i, (account, plan)) in provider_accounts
+                    .iter()
+                    .zip(current_plans.iter())
+                    .enumerate()
+                {
                     let label = account
                         .name
                         .as_deref()
@@ -442,14 +505,14 @@ fn BankAccountMapForm(data: ConnectionMappingData) -> Element {
                                 saving.set(false);
                                 return;
                             }
-                            link_ops.push((account.uid.clone(), *bank_account_id));
+                            link_ops.push((i, account.uid.clone(), *bank_account_id));
                         }
                         RowAction::Create {
                             ledger_id,
                             internal_account_id,
                         } => match super::parse_assignment_selection(ledger_id, internal_account_id)
                         {
-                            Ok(assignment) => create_ops.push((account.uid.clone(), assignment)),
+                            Ok(assignment) => create_ops.push((i, account.uid.clone(), assignment)),
                             Err(err) => {
                                 mapping_error.set(Some(format!("{label}: {err}")));
                                 saving.set(false);
@@ -459,22 +522,40 @@ fn BankAccountMapForm(data: ConnectionMappingData) -> Element {
                     }
                 }
 
-                for (uid, bank_account_id) in link_ops {
-                    if let Err(e) =
-                        link_existing_bank_account(connection_id, bank_account_id, uid).await
-                    {
-                        mapping_error.set(Some(e.to_string()));
-                        saving.set(false);
-                        return;
+                let mut cleanup_warnings = Vec::new();
+                for (i, uid, bank_account_id) in link_ops {
+                    match link_existing_bank_account(connection_id, bank_account_id, uid).await {
+                        Ok(result) => {
+                            plans.write()[i].action = RowAction::Skip;
+                            if let Some(warning) = result.cleanup_warning {
+                                cleanup_warnings.push(warning);
+                            }
+                        }
+                        Err(e) => {
+                            mapping_error.set(Some(e.to_string()));
+                            saving.set(false);
+                            return;
+                        }
                     }
                 }
 
-                for (uid, assignment) in create_ops {
-                    if let Err(e) = map_bank_account(connection_id, uid, assignment).await {
-                        mapping_error.set(Some(e.to_string()));
-                        saving.set(false);
-                        return;
+                for (i, uid, assignment) in create_ops {
+                    match map_bank_account(connection_id, uid, assignment).await {
+                        Ok(_) => {
+                            plans.write()[i].action = RowAction::Skip;
+                        }
+                        Err(e) => {
+                            mapping_error.set(Some(e.to_string()));
+                            saving.set(false);
+                            return;
+                        }
                     }
+                }
+
+                if let Some(first_warning) = cleanup_warnings.into_iter().next() {
+                    mapping_warning.set(Some(first_warning));
+                    saving.set(false);
+                    return;
                 }
 
                 if let Some(target_id) = source_bank_account_id {
@@ -519,6 +600,10 @@ fn BankAccountMapForm(data: ConnectionMappingData) -> Element {
                 Notice { tone: Tone::Error, "{err}" }
             }
 
+            if let Some(warning) = mapping_warning() {
+                Notice { tone: Tone::Warning, "{warning}" }
+            }
+
             if has_matches && !is_reconnect {
                 Notice { tone: Tone::Warning,
                     "Some accounts match existing bank accounts. Choose to re-link them, skip them, or create new accounts."
@@ -534,8 +619,11 @@ fn BankAccountMapForm(data: ConnectionMappingData) -> Element {
                             {
                                 let plan = current_plans[i].clone();
                                 let matched_account = plan
-                                    .matched_existing_id
+                                    .matched
+                                    .existing_id()
                                     .and_then(|id| existing_accounts.iter().find(|a| a.id == id));
+                                let mapped_on_this_connection =
+                                    matches!(plan.matched, RowMatch::AlreadyOnConnection(_));
                                 let claimed_elsewhere: HashSet<Uuid> = current_plans
                                     .iter()
                                     .enumerate()
@@ -553,7 +641,9 @@ fn BankAccountMapForm(data: ConnectionMappingData) -> Element {
                                                     span { class: "font-medium wrap-anywhere",
                                                         {account.name.as_deref().unwrap_or("Unnamed")}
                                                     }
-                                                    if let Some(existing) = matched_account {
+                                                    if mapped_on_this_connection {
+                                                        Chip { tone: Tone::Success, "Mapped" }
+                                                    } else if let Some(existing) = matched_account {
                                                         if existing.is_expired() {
                                                             Chip { tone: Tone::Warning, "Expired match" }
                                                         } else if existing.is_manual {
@@ -573,7 +663,11 @@ fn BankAccountMapForm(data: ConnectionMappingData) -> Element {
                                                 }
                                                 if let Some(existing) = matched_account {
                                                     p { class: "mt-1 text-sm text-t2",
-                                                        "Matches {existing.display_name()} ({existing.status()})"
+                                                        if mapped_on_this_connection {
+                                                            "Already linked to {existing.display_name()} on this connection"
+                                                        } else {
+                                                            "Matches {existing.display_name()} ({existing.status()})"
+                                                        }
                                                     }
                                                 }
                                             }
@@ -826,7 +920,7 @@ mod tests {
 
         let plans = default_row_plans(new_conn, &provider, &existing, None);
         assert_eq!(plans[0].action, RowAction::Skip);
-        assert_eq!(plans[0].matched_existing_id, Some(checking));
+        assert_eq!(plans[0].matched, RowMatch::Existing(checking));
         assert!(matches!(plans[1].action, RowAction::Create { .. }));
     }
 
@@ -878,7 +972,7 @@ mod tests {
         )];
 
         let plans = default_row_plans(new_conn, &provider, &existing, None);
-        assert_eq!(plans[0].matched_existing_id, None);
+        assert_eq!(plans[0].matched, RowMatch::None);
         assert!(matches!(plans[0].action, RowAction::Create { .. }));
     }
 
@@ -908,5 +1002,99 @@ mod tests {
 
         let plans = default_row_plans(new_conn, &provider, &existing, Some(checking));
         assert_eq!(plans[0].action, RowAction::LinkExisting(checking));
+    }
+
+    #[test]
+    fn provider_uid_already_mapped_on_target_connection_defaults_to_skip() {
+        let old_conn = Uuid::new_v4();
+        let target_conn = Uuid::new_v4();
+        let already_mapped = Uuid::new_v4();
+        let expired_older = Uuid::new_v4();
+
+        let existing = vec![
+            existing_account(
+                already_mapped,
+                "Saved",
+                None,
+                "SEK",
+                TestConnection::Connected {
+                    connection_id: target_conn,
+                    uid: "uid-1",
+                    expired: false,
+                },
+            ),
+            existing_account(
+                expired_older,
+                "Old Checking",
+                None,
+                "SEK",
+                TestConnection::Connected {
+                    connection_id: old_conn,
+                    uid: "uid-1",
+                    expired: true,
+                },
+            ),
+        ];
+        let provider = vec![provider_account("uid-1", "Checking", None, "SEK")];
+
+        let plans = default_row_plans(target_conn, &provider, &existing, None);
+        assert_eq!(plans[0].action, RowAction::Skip);
+        assert_eq!(
+            plans[0].matched,
+            RowMatch::AlreadyOnConnection(already_mapped)
+        );
+    }
+
+    #[test]
+    fn reconnect_fallback_does_not_match_when_known_ibans_differ() {
+        let old_conn = Uuid::new_v4();
+        let new_conn = Uuid::new_v4();
+        let checking = Uuid::new_v4();
+
+        let existing = vec![existing_account(
+            checking,
+            "Checking",
+            Some("SE35 5000 0000 0549 1000 0003"),
+            "SEK",
+            TestConnection::Connected {
+                connection_id: old_conn,
+                uid: "old-1",
+                expired: true,
+            },
+        )];
+        let provider = vec![provider_account(
+            "new-1",
+            "Other Account",
+            Some("SE9950000000054910000004"),
+            "SEK",
+        )];
+
+        let plans = default_row_plans(new_conn, &provider, &existing, Some(checking));
+        assert_eq!(plans[0].matched, RowMatch::None);
+        assert_eq!(plans[0].action, RowAction::Skip);
+    }
+
+    #[test]
+    fn reconnect_fallback_does_not_match_when_connected_source_currency_differs() {
+        let old_conn = Uuid::new_v4();
+        let new_conn = Uuid::new_v4();
+        let checking = Uuid::new_v4();
+
+        let existing = vec![existing_account(
+            checking,
+            "Checking",
+            None,
+            "SEK",
+            TestConnection::Connected {
+                connection_id: old_conn,
+                uid: "old-1",
+                expired: true,
+            },
+        )];
+        let provider = vec![provider_account("new-1", "EUR Account", None, "EUR")];
+
+        let plans = default_row_plans(new_conn, &provider, &existing, Some(checking));
+        assert_eq!(plans[0].matched, RowMatch::None);
+        assert_eq!(plans[0].action, RowAction::Skip);
     }
 }

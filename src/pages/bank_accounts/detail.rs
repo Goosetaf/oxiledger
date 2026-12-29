@@ -229,24 +229,31 @@ pub async fn disconnect_bank_account(id: Uuid) -> Result<(), ServerFnError> {
     {
         let (storage, user_id) = crate::server::auth::auth_context().await?;
 
-        let account = storage
-            .bank_accounts
-            .find_syncable(id, Some(user_id))
-            .await?
-            .ok_or_else(|| ServerFnError::new("Bank account not found"))?;
+        let old_session = {
+            let lock = crate::server::bank_sync_cache::account_sync_lock(id);
+            let _guard = lock.lock().await;
 
-        if account.is_manual {
-            return Err(ServerFnError::new("This bank account is already manual"));
-        }
+            let account = storage
+                .bank_accounts
+                .find_syncable(id, Some(user_id))
+                .await?
+                .ok_or_else(|| ServerFnError::new("Bank account not found"))?;
 
-        storage
-            .bank_accounts
-            .disconnect_from_provider(user_id, id)
-            .await?;
-        crate::server::bank_sync_cache::clear_sync_attempt(id);
+            if account.is_manual {
+                return Err(ServerFnError::new("This bank account is already manual"));
+            }
 
-        if let Some(session) = account.session {
-            super::cleanup_unused_connection(&storage, user_id, session).await?;
+            storage
+                .bank_accounts
+                .disconnect_from_provider(user_id, id)
+                .await?;
+            crate::server::bank_sync_cache::clear_sync_attempt(id);
+            account.session
+        };
+
+        if let Some(session) = old_session {
+            let _ = super::cleanup_unused_connection(&storage, user_id, session.connection_id)
+                .await;
         }
     }
 

@@ -171,6 +171,12 @@ pub trait BankAccountRepository: Send + Sync {
 
     async fn delete_connection(&self, user_id: Uuid, id: Uuid) -> StorageResult<bool>;
 
+    async fn delete_unused_connection(
+        &self,
+        user_id: Uuid,
+        id: Uuid,
+    ) -> StorageResult<Option<ProviderSession>>;
+
     async fn create_auth_state(&self, state: BankAuthState) -> StorageResult<()>;
 
     async fn consume_auth_state(
