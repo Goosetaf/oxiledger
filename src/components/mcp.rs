@@ -55,38 +55,22 @@ fn area_row(area: Scope, permissions: &Permissions) -> Element {
             if !requested.contains(area) {
                 return rsx! {};
             }
-            if let Some(write) = writes {
-                return permission_row(
-                    area,
-                    label,
-                    writes,
-                    rsx! {
-                        for (scope, action) in [(area, "Read"), (write, "Write")] {
-                            label { class: "flex min-h-11 cursor-pointer items-center justify-center gap-2",
-                                input { class: "size-5 cursor-pointer", r#type: "checkbox", name: "scope",
-                                    aria_label: "Allow {action} access to {label}", value: scope.scope(),
-                                    checked: selected.as_ref().is_some_and(|set| set.contains(scope)),
-                                }
-                                span { class: "w-10 text-left", "{action}" }
-                            }
-                        }
-                    },
-                );
-            }
+            let chosen = |scope| selected.as_ref().is_some_and(|set| set.contains(scope));
+            let writing = writes.is_some_and(chosen);
             rsx! {
-                label { class: "flex min-h-11 cursor-pointer items-center justify-center gap-2",
-                    input {
-                        class: "peer size-5 cursor-pointer", r#type: "checkbox", name: "scope",
-                        aria_label: "Allow read access to {label}", value: area.scope(),
-                        checked: selected.as_ref().is_some_and(|set| set.contains(area)),
+                select {
+                    class: "mx-2 my-1 min-h-11 cursor-pointer rounded-sm border border-line bg-s2 px-2 font-medium hover:border-line-hover has-[option.read:checked]:text-pos has-[option.write:checked]:text-sun",
+                    name: "scope", aria_label: "{label} access",
+                    option { value: "", "None" }
+                    option { class: "read", value: area.scope(), selected: chosen(area) && !writing, "Read" }
+                    if let Some(write) = writes {
+                        option { class: "write", value: "{area.scope()} {write.scope()}", selected: writing, "Write" }
                     }
-                    span { class: "w-10 text-left text-t3 peer-checked:hidden", "None" }
-                    span { class: "hidden w-10 text-left font-semibold text-pos peer-checked:inline", "Read" }
                 }
             }
         }
         Permissions::Granted(_) if writes.is_some() => rsx! {
-            span { class: "font-semibold text-sun", "Read + Write" }
+            span { class: "font-semibold text-sun", "Write" }
         },
         Permissions::Granted(scopes) if scopes.contains(area) => rsx! {
             span { class: "font-semibold text-pos", "Read" }

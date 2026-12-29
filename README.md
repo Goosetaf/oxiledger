@@ -53,7 +53,7 @@ Set `MCP_ORIGIN` to the public HTTPS origin, or a loopback origin for local deve
 
 **Ledgers** (`ledgers:read`) lets the agent discover shared ledger IDs, names and currencies. Without it, give the agent a shared ledger ID from **Customize → Agents**. **Accounts** (`accounts:read`) includes balances and activity. **Transactions** (`transactions:read`) includes complete posted entries with account names. **Bank imports** (`bank_imports:read`) covers your stored imports, including pending items.
 
-**Writes are off by default.** Existing clients and grants remain read-only. For autonomous bookkeeping, register a new client requesting the desired write scopes alongside the corresponding reads. Select Read and Write for those areas during consent. Only share ledgers where you can edit. Once approved, the agent can make changes without further confirmation. It cannot delete transactions, move money or start a bank sync.
+**Writes are off by default.** Existing clients and grants remain read-only. For autonomous bookkeeping, register a new client requesting the desired write scopes alongside the corresponding reads. Choose **None**, **Read** or **Write** for each requested area. **Write** includes read access. **All read** sets every requested area to Read. **All write** selects Write wherever requested and Read for the remaining areas. Neither shortcut selects ledgers or approves access. Only share ledgers where you can edit. Once approved, the agent can make changes without further confirmation. It cannot delete transactions, move money or start a bank sync.
 
 | Additional scope | Access |
 | --- | --- |

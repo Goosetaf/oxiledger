@@ -103,6 +103,15 @@ impl Scopes {
         Self(Scope::READ.into())
     }
 
+    pub fn requested_reads(&self) -> Self {
+        Self(
+            Scope::READ
+                .into_iter()
+                .filter(|area| self.contains(*area))
+                .collect(),
+        )
+    }
+
     pub fn parse(scope: &str) -> Option<Self> {
         Self::from_names(scope.split(' '))
     }

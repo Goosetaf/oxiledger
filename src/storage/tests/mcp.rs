@@ -924,7 +924,7 @@ async fn empty_consent_allows_retrying_the_same_form() {
     let retry_form = first.text().await.unwrap();
     assert!(retry_form.contains("Select between 1 and 64 ledgers."));
     assert_eq!(field(&retry_form, "request"), nonce);
-    assert_eq!(retry_form.matches("checked=").count(), 1);
+    assert_eq!(retry_form.matches("selected=").count(), 1);
 }
 
 #[tokio::test]
@@ -1346,6 +1346,7 @@ async fn permission_matrix_matches_discovery_in_consent_and_customize() {
     }
     assert_eq!(consent.matches(">None<").count(), 4);
     assert!(consent.contains("It cannot make changes."));
+    assert!(consent.contains(">All read<") && !consent.contains(">All write<"));
     assert!(page.contains("revoke access and reconnect"));
     assert_eq!(consent.matches("name=\"scope\"").count(), 4);
     assert!(!page.contains("name=\"scope\""));

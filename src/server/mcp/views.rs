@@ -14,7 +14,10 @@ use crate::{
         },
     },
     layouts::auth::AuthFrame,
-    models::{mcp::Scopes, user::CurrentUser},
+    models::{
+        mcp::{Scope, Scopes},
+        user::CurrentUser,
+    },
     FAVICON, STYLING,
 };
 
@@ -78,6 +81,7 @@ pub(super) fn outcome(url: &Url, error: Option<&str>) -> Response {
 pub(super) struct Selection {
     pub ledgers: std::collections::HashSet<Uuid>,
     pub scopes: Option<Scopes>,
+    pub invalid_ledgers: bool,
 }
 
 pub(super) fn consent(
@@ -89,9 +93,7 @@ pub(super) fn consent(
 ) -> Response {
     let title = "Allow access?";
     let invalid_areas = retry.as_ref().is_some_and(|s| s.scopes.is_none());
-    let invalid_ledgers = retry
-        .as_ref()
-        .is_some_and(|s| !(1..=64).contains(&s.ledgers.len()));
+    let invalid_ledgers = retry.as_ref().is_some_and(|s| s.invalid_ledgers);
     let selected = retry.as_ref().and_then(|s| s.scopes.clone());
     page(
         title,
@@ -101,7 +103,9 @@ pub(super) fn consent(
                 Heading { "{title}" }
                 if requested.can_write() {
                     p { class: "text-t2", "Write lets the agent change every selected ledger without asking you again. Select only ledgers you can edit." }
-                    p { class: "text-sm text-t2", "Check Read for each Write choice. Writing bank imports only links them to entries and also requires Transactions read and write." }
+                    if requested.contains(Scope::LinkImports) {
+                        p { class: "text-sm text-t2", "To link bank imports, choose Write for both Bank imports and Transactions." }
+                    }
                 } else {
                     p { class: "text-t2", "Choose what the agent can read in each shared ledger. It cannot make changes." }
                 }
@@ -115,10 +119,30 @@ pub(super) fn consent(
             }
             form { class: "flex flex-col gap-4", method: "post", action: "/oauth/authorize",
                 input { r#type: "hidden", name: "request", value: "{nonce}" }
-                fieldset { class: "min-w-0",
+                fieldset { class: "min-w-0 scroll-mt-4", id: "permissions",
                     legend { class: "mb-2 font-semibold", "Permissions" }
+                    div { class: "mb-3 flex gap-2",
+                        button {
+                            class: button_classes(Kind::Neutral, Size::Small, "flex-1"),
+                            name: "decision", value: "all_read", formaction: "/oauth/authorize#permissions",
+                            "All read"
+                        }
+                        if requested.can_write() {
+                            button {
+                                class: button_classes(Kind::Neutral, Size::Small, "flex-1"),
+                                name: "decision", value: "all_write", formaction: "/oauth/authorize#permissions",
+                                "All write"
+                            }
+                        }
+                    }
                     if invalid_areas {
-                        Notice { tone: Tone::Error, class: "mb-2", "Select at least one area. Include the required read and write permissions." }
+                        Notice { tone: Tone::Error, class: "mb-2",
+                            if requested.contains(Scope::LinkImports) {
+                                "Select at least one area. Bank imports can only use Write when Transactions also has Write."
+                            } else {
+                                "Select at least one area."
+                            }
+                        }
                     }
                     AreaPermissions { permissions: Permissions::Choose { requested, selected } }
                     p { class: "mt-2 text-sm text-t3", "Without Ledgers, you’ll need to give the agent the ledger ID." }

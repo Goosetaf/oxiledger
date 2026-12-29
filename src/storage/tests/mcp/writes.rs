@@ -26,8 +26,10 @@ impl Server {
             .text()
             .await
             .unwrap();
-        assert_eq!(page.matches("name=\"scope\"").count(), 7);
-        assert!(!page.contains("checked="));
+        assert_eq!(page.matches("name=\"scope\"").count(), 4);
+        assert!(!page.contains("checked=") && !page.contains("selected="));
+        assert_eq!(page.matches(">Write<").count(), 3);
+        assert!(page.contains(">All read<") && page.contains(">All write<"));
         assert!(page.contains("without asking you again"));
         let code = self.approve_scopes(&page, ledger, scopes).await;
         let tokens = self
@@ -57,6 +59,86 @@ fn posting(cash: Uuid, food: Uuid) -> Value {
         {"account_id":cash,"entry_type":"Credit","amount":"12.50"},
         {"account_id":food,"entry_type":"Debit","amount":"12.50"}
     ]})
+}
+
+#[tokio::test]
+async fn consent_shortcuts_only_fill_requested_areas_until_explicit_approval() {
+    let db = Storage::connect(":memory:").await.unwrap();
+    let (owner, ledger) = user_ledger(&db, "owner").await;
+    let s = Server::start(&db, owner).await;
+    let registration = s
+        .http
+        .post(s.url("/oauth/register"))
+        .json(&json!({"redirect_uris":[CALLBACK], "scope":WRITE_SCOPES}))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let client = registration["client_id"].as_str().unwrap();
+    let requested = "accounts:read transactions:read accounts:write";
+    let page = s
+        .authorize_scopes(client, requested)
+        .header("Cookie", &s.cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(page.matches("<select ").count(), 2);
+    assert_eq!(page.matches(">Write<").count(), 1);
+    let nonce = field(&page, "request");
+    let submit = |decision: &str, values: &[&str], share: bool| {
+        let id = ledger.to_string();
+        let mut fields = vec![("request", nonce), ("decision", decision)];
+        if share {
+            fields.push(("ledger", &id));
+        }
+        fields.extend(values.iter().map(|value| ("scope", *value)));
+        s.http
+            .post(s.url("/oauth/authorize"))
+            .header("Cookie", &s.cookie)
+            .header("Origin", &s.origin)
+            .form(&fields)
+    };
+    let write = "accounts:read accounts:write";
+    let all = submit("all_write", &["", ""], false).send().await.unwrap();
+    assert_eq!(all.status(), 200);
+    let all = all.text().await.unwrap();
+    assert_eq!(field(&all, "request"), nonce);
+    assert!(all.contains(&format!("value=\"{write}\" selected=")));
+    assert!(all.contains("value=\"transactions:read\" selected="));
+    assert!(!all.contains("transactions:write") && !all.contains("checked="));
+    assert!(!all.contains("Select between 1 and 64 ledgers."));
+    let read = submit("all_read", &[write, "transactions:read"], true)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(read.status(), 200);
+    let read = read.text().await.unwrap();
+    assert!(read.contains("value=\"accounts:read\" selected="));
+    assert!(read.contains("value=\"transactions:read\" selected="));
+    assert_eq!(read.matches("selected=").count(), 2);
+    assert_eq!(read.matches("checked=").count(), 1);
+    assert!(db.mcp.connections(owner).await.unwrap().is_empty());
+    let excess = submit("allow", &["", "transactions:read transactions:write"], true)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(excess.status(), 403);
+    let allowed = submit("allow", &[write, ""], true).send().await.unwrap();
+    assert_eq!(allowed.status(), 303);
+    let redirect = Url::parse(allowed.headers()["location"].to_str().unwrap()).unwrap();
+    let code = redirect.query_pairs().find(|(k, _)| k == "code").unwrap().1;
+    let tokens = s
+        .exchange(client, &code, VERIFIER, &s.url("/mcp"))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(tokens["scope"], write);
 }
 
 #[tokio::test]
@@ -128,9 +210,7 @@ async fn oauth_writes_are_explicit_and_never_added_at_refresh() {
         "Gym"
     );
     let page = s.customize(&s.cookie).await;
-    assert!(
-        page.contains("Read + Write") && page.contains(MANAGE) && page.contains("Writes enabled")
-    );
+    assert!(page.contains(">Write<") && page.contains(MANAGE) && page.contains("Writes enabled"));
     let token = s.write_token(ledger).await;
     let list = s
         .rpc(&token, "tools/list", json!({}))

@@ -360,7 +360,7 @@ pub(super) async fn consent(
     let nonce: Uuid = value("request")
         .and_then(|v| v.parse().ok())
         .ok_or(StatusCode::BAD_REQUEST)?;
-    let allow = value("decision") == Some("allow");
+    let decision = value("decision");
     let ledgers = fields
         .iter()
         .filter(|(k, _)| k == "ledger")
@@ -371,7 +371,7 @@ pub(super) async fn consent(
     if owner != user {
         return Err(StatusCode::FORBIDDEN);
     }
-    if !allow {
+    if decision == Some("deny") {
         consume(&s.pending, &nonce).ok_or(StatusCode::BAD_REQUEST)?;
         let url = callback_url(
             &pending.redirect_uri,
@@ -382,19 +382,26 @@ pub(super) async fn consent(
         )?;
         return Ok(views::outcome(&url, None));
     }
-    let scopes = Scopes::from_names(
-        fields
-            .iter()
-            .filter(|(k, _)| k == "scope")
-            .map(|(_, v)| v.as_str()),
-    );
+    let scopes = match decision {
+        Some("all_read") => Some(pending.requested.requested_reads()),
+        Some("all_write") if pending.requested.can_write() => Some(pending.requested.clone()),
+        Some("allow") => Scopes::from_names(
+            fields
+                .iter()
+                .filter(|(k, _)| k == "scope")
+                .flat_map(|(_, v)| v.split_ascii_whitespace()),
+        ),
+        _ => return Err(StatusCode::BAD_REQUEST),
+    };
     if scopes
         .as_ref()
         .is_some_and(|set| !set.is_subset(&pending.requested))
     {
         return Err(StatusCode::FORBIDDEN);
     }
-    if scopes.is_none() || !(1..=64).contains(&ledgers.len()) {
+    let approving = decision == Some("allow");
+    let invalid_ledgers = approving && !(1..=64).contains(&ledgers.len());
+    if !approving || scopes.is_none() || invalid_ledgers {
         let current = db
             .users
             .find_current(user)
@@ -403,13 +410,21 @@ pub(super) async fn consent(
             .ok_or(StatusCode::UNAUTHORIZED)?;
         let redirect = web_url(&pending.redirect_uri).ok_or(StatusCode::BAD_REQUEST)?;
         return Ok((
-            StatusCode::BAD_REQUEST,
+            if approving {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::OK
+            },
             views::consent(
                 current,
                 &redirect,
                 nonce,
                 pending.requested,
-                Some(views::Selection { ledgers, scopes }),
+                Some(views::Selection {
+                    ledgers,
+                    scopes,
+                    invalid_ledgers,
+                }),
             ),
         )
             .into_response());
