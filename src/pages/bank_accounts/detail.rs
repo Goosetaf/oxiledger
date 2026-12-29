@@ -8,7 +8,7 @@ use crate::components::{
 };
 use crate::models::bank_sync::{
     BankAccountBalanceComparison, BankAccountBalanceView, BankAccountSummary, BankTransaction,
-    BankTransactionOverview,
+    BankTransactionOverview, LazySyncState,
 };
 use crate::models::currency::Money;
 use crate::Route;
@@ -34,14 +34,27 @@ pub async fn get_bank_account_detail(id: Uuid) -> Result<BankAccountSummary, Ser
     Err(ServerFnError::new("Server only"))
 }
 
+#[get("/api/bank-accounts/:id/sync-state")]
+pub async fn get_bank_account_sync_state(id: Uuid) -> Result<LazySyncState, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
+
+        return crate::server::bank_sync_cache::lazy_sync_state(&storage, user_id, id)
+            .await
+            .map_err(ServerFnError::new);
+    }
+
+    #[allow(unreachable_code)]
+    Ok(LazySyncState::Idle)
+}
+
 #[get("/api/bank-accounts/:id/balance")]
 pub async fn get_bank_account_balance(
     id: Uuid,
 ) -> Result<BankAccountBalanceView, ServerFnError> {
     #[cfg(feature = "server")]
     {
-        use crate::models::bank_sync::LazySyncState;
-
         let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         let lazy_sync = crate::server::bank_sync_cache::lazy_sync_state(&storage, user_id, id)
@@ -279,16 +292,33 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
         run,
         ..
     } = context;
+    let sync_state_resource = use_resource(move || {
+        let is_manual = accounts
+            .read()
+            .iter()
+            .find(|a| a.id == id)
+            .is_some_and(|a| a.is_manual);
+        async move {
+            if is_manual {
+                return Ok(LazySyncState::Idle);
+            }
+            get_bank_account_sync_state(id).await
+        }
+    });
     let balance_resource = use_resource(move || {
         accounts.read();
         get_bank_account_balance(id)
     });
     use_effect(move || {
-        let should_sync = matches!(
+        let state_due = matches!(
+            &*sync_state_resource.read(),
+            Some(Ok(state)) if state.should_refresh()
+        );
+        let balance_due = matches!(
             &*balance_resource.read(),
             Some(Ok(view)) if view.lazy_sync.should_refresh()
         );
-        if should_sync {
+        if state_due || balance_due {
             run((id, Action::Sync(SyncTrigger::Lazy)));
         }
     });

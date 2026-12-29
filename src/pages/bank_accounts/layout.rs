@@ -155,9 +155,26 @@ pub fn BankAccountsLayout() -> Element {
                         };
                         (true, update)
                     }
-                    Ok(LazySyncOutcome::RefreshedElsewhere | LazySyncOutcome::Skipped) => {
-                        (true, NoticeUpdate::Keep)
+                    Ok(LazySyncOutcome::RefreshedElsewhere { rejected_count }) => {
+                        let update = if rejected_count > 0 {
+                            NoticeUpdate::Set(AccountNotice::other(
+                                Tone::Warning,
+                                format!(
+                                    "Sync finished with warnings: {rejected_count} transaction(s) rejected. Last sync time was not advanced."
+                                ),
+                            ))
+                        } else {
+                            NoticeUpdate::ClearFailure
+                        };
+                        (true, update)
                     }
+                    Ok(LazySyncOutcome::FailedElsewhere(err)) => (
+                        false,
+                        NoticeUpdate::Set(AccountNotice::lazy_sync_failure(format!(
+                            "Could not reload latest data from bank: {err}"
+                        ))),
+                    ),
+                    Ok(LazySyncOutcome::Skipped) => (true, NoticeUpdate::Keep),
                     Err(err) => (
                         false,
                         NoticeUpdate::Set(AccountNotice::lazy_sync_failure(format!(

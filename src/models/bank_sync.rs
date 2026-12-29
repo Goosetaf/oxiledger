@@ -174,7 +174,11 @@ impl LazySyncState {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum LazySyncOutcome {
     Synced(SyncResult),
-    RefreshedElsewhere,
+    RefreshedElsewhere {
+        #[serde(default)]
+        rejected_count: u32,
+    },
+    FailedElsewhere(String),
     Skipped,
 }
 
