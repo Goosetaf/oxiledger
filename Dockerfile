@@ -28,7 +28,7 @@ ENV NO_DOWNLOADS=1
 WORKDIR /app
 COPY Cargo.toml Cargo.lock Dioxus.toml ./
 
-RUN wb_version="$(awk '/^name = "wasm-bindgen"$/{f=1;next} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.lock)" && \
+RUN wb_version="$(awk '/^name = .wasm-bindgen.$/{f=1;next} f && /^version = /{print substr($3, 2, length($3)-2); exit}' Cargo.lock)" && \
     arch="$(uname -m)" && \
     case "$arch" in \
       aarch64) wb_target="aarch64-unknown-linux-musl" ;; \
