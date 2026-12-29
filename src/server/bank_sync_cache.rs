@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::{
     bank_sync::provider::{AspspInfo, ProviderBalance},
     models::{
-        bank_sync::SyncResult,
+        bank_sync::{LazySyncOutcome, LazySyncState, SyncResult},
         currency::{Currency, Money},
     },
     storage::{
@@ -35,11 +35,25 @@ struct SyncMappingKey {
     provider_account_uid: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SyncAttemptOutcome {
+    InProgress,
+    Succeeded { rejected_count: u32 },
+    Failed(String),
+}
+
+#[derive(Clone, Debug)]
+struct SyncAttempt {
+    mapping: SyncMappingKey,
+    at: DateTime<Utc>,
+    outcome: SyncAttemptOutcome,
+}
+
 static ASPSP_CACHE: LazyLock<Mutex<HashMap<String, CachedAspspList>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static ACCOUNT_SYNC_LOCKS: LazyLock<Mutex<HashMap<Uuid, Arc<AsyncMutex<()>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-static LAST_SYNC_ATTEMPT: LazyLock<Mutex<HashMap<Uuid, (SyncMappingKey, DateTime<Utc>)>>> =
+static LAST_SYNC_ATTEMPT: LazyLock<Mutex<HashMap<Uuid, SyncAttempt>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[derive(Clone)]
@@ -168,36 +182,121 @@ pub async fn list_aspsps_cached(
     Ok(aspsps)
 }
 
-pub async fn maybe_lazy_sync_for_user(
+pub async fn lazy_sync_state(
     storage: &Storage,
     user_id: Uuid,
     id: Uuid,
-) -> Result<(), String> {
-    let lock = account_sync_lock(id);
-    let _guard = lock.lock().await;
-
+) -> Result<LazySyncState, String> {
     let settings = BankSyncSettings::from_env();
+    lazy_sync_state_with_settings(storage, user_id, id, &settings).await
+}
+
+async fn lazy_sync_state_with_settings(
+    storage: &Storage,
+    user_id: Uuid,
+    id: Uuid,
+    settings: &BankSyncSettings,
+) -> Result<LazySyncState, String> {
+    let lock = account_sync_lock(id);
+    if lock.try_lock().is_err() {
+        let Some(record) = load_syncable_bank_account(storage, id, Some(user_id)).await? else {
+            return Err("Bank account not found".to_string());
+        };
+        return Ok(if record.is_manual {
+            LazySyncState::Idle
+        } else {
+            LazySyncState::InProgress
+        });
+    }
+
     if settings.mode != BankSyncMode::Lazy {
-        return Ok(());
+        return Ok(LazySyncState::Idle);
     }
 
     let Some(record) = load_syncable_bank_account(storage, id, Some(user_id)).await? else {
         return Err("Bank account not found".to_string());
     };
 
-    let mapping = sync_mapping_key(&record);
-    if record.is_manual
-        || !settings.should_lazy_sync(effective_sync_timestamp(
-            record.id,
-            mapping.as_ref(),
-            record.last_synced_at,
-        ))
-    {
-        return Ok(());
+    if is_lazy_sync_due(settings, &record) {
+        Ok(LazySyncState::Stale)
+    } else {
+        Ok(LazySyncState::Idle)
+    }
+}
+
+pub async fn maybe_lazy_sync_for_user(
+    storage: &Storage,
+    user_id: Uuid,
+    id: Uuid,
+) -> Result<LazySyncOutcome, String> {
+    let settings = BankSyncSettings::from_env();
+    maybe_lazy_sync_with_settings(storage, user_id, id, &settings).await
+}
+
+async fn maybe_lazy_sync_with_settings(
+    storage: &Storage,
+    user_id: Uuid,
+    id: Uuid,
+    settings: &BankSyncSettings,
+) -> Result<LazySyncOutcome, String> {
+    let lock = account_sync_lock(id);
+    let (waited, _guard) = match lock.try_lock() {
+        Ok(guard) => (false, guard),
+        Err(_) => {
+            if load_syncable_bank_account(storage, id, Some(user_id))
+                .await?
+                .is_none()
+            {
+                return Err("Bank account not found".to_string());
+            }
+            (true, lock.lock().await)
+        }
+    };
+
+    let Some(record) = load_syncable_bank_account(storage, id, Some(user_id)).await? else {
+        return Err("Bank account not found".to_string());
+    };
+
+    if settings.mode != BankSyncMode::Lazy || !is_lazy_sync_due(settings, &record) {
+        return Ok(if waited {
+            outcome_after_wait(id, sync_mapping_key(&record).as_ref())
+        } else {
+            LazySyncOutcome::Skipped
+        });
     }
 
-    sync_bank_account_record(storage, record, true).await?;
-    Ok(())
+    let result = sync_bank_account_record(storage, record, true).await?;
+    Ok(LazySyncOutcome::Synced(result))
+}
+
+fn outcome_after_wait(id: Uuid, mapping: Option<&SyncMappingKey>) -> LazySyncOutcome {
+    let attempt = mapping.and_then(|mapping| last_sync_attempt(id, mapping));
+
+    match attempt.map(|attempt| attempt.outcome) {
+        Some(SyncAttemptOutcome::Failed(err)) => LazySyncOutcome::FailedElsewhere(err),
+        Some(SyncAttemptOutcome::Succeeded { rejected_count }) => {
+            LazySyncOutcome::RefreshedElsewhere { rejected_count }
+        }
+        Some(SyncAttemptOutcome::InProgress) | None => {
+            LazySyncOutcome::RefreshedElsewhere { rejected_count: 0 }
+        }
+    }
+}
+
+fn is_lazy_sync_due(settings: &BankSyncSettings, record: &SyncableBankAccount) -> bool {
+    if record.is_manual {
+        return false;
+    }
+
+    let Some(mapping) = sync_mapping_key(record) else {
+        return false;
+    };
+
+    settings.should_lazy_sync(effective_sync_timestamp(
+        record.id,
+        Some(&mapping),
+        record.last_synced_at,
+    ))
 }
 
 pub async fn sync_bank_account_for_user(
@@ -368,35 +467,88 @@ async fn sync_bank_account_record(
         provider_session_id: provider_session_id.clone(),
         provider_account_uid: provider_account_uid.clone(),
     };
+    let started_at = Utc::now();
+    record_sync_attempt(
+        record.id,
+        mapping.clone(),
+        started_at,
+        SyncAttemptOutcome::InProgress,
+    );
 
-    let provider = crate::bank_sync::get_provider(&provider_id)
+    let outcome = perform_bank_account_sync(
+        storage,
+        record.user_id,
+        record.id,
+        &record.currency,
+        record.last_synced_at,
+        &provider_id,
+        &provider_session_id,
+        &provider_account_uid,
+    )
+    .await;
+
+    match &outcome {
+        Ok(result) => {
+            record_sync_attempt(
+                record.id,
+                mapping,
+                Utc::now(),
+                SyncAttemptOutcome::Succeeded {
+                    rejected_count: result.rejected_count,
+                },
+            );
+        }
+        Err(err) => {
+            record_sync_attempt(
+                record.id,
+                mapping,
+                started_at,
+                SyncAttemptOutcome::Failed(err.clone()),
+            );
+        }
+    }
+
+    outcome
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn perform_bank_account_sync(
+    storage: &Storage,
+    user_id: Uuid,
+    account_id: Uuid,
+    account_currency: &str,
+    last_synced_at: Option<DateTime<Utc>>,
+    provider_id: &str,
+    provider_session_id: &str,
+    provider_account_uid: &str,
+) -> Result<SyncResult, String> {
+    let provider = crate::bank_sync::get_provider(provider_id)
         .await
         .map_err(|err| err.to_string())?;
 
-    let since = record.last_synced_at.map(|dt| dt.date_naive());
+    let since = last_synced_at.map(|dt| dt.date_naive());
     let transactions = provider
-        .fetch_transactions(&provider_session_id, &provider_account_uid, since)
+        .fetch_transactions(provider_session_id, provider_account_uid, since)
         .await
         .map_err(|err| err.to_string())?;
     let balances = provider
-        .get_balances(&provider_session_id, &provider_account_uid)
+        .get_balances(provider_session_id, provider_account_uid)
         .await
         .map_err(|err| err.to_string())?;
 
     let mut currency_cache = HashMap::new();
-    let balance = match preferred_balance(&balances, &record.currency) {
+    let balance = match preferred_balance(&balances, account_currency) {
         Some(amount) => {
             let balance =
-                match resolve_currency(storage, &mut currency_cache, &record.currency).await? {
+                match resolve_currency(storage, &mut currency_cache, account_currency).await? {
                     Some(currency) => currency.money(amount),
-                    None => Money::from_decimal(amount, &record.currency),
+                    None => Money::from_decimal(amount, account_currency),
                 };
             match balance {
                 Ok(money) => Some(money),
                 Err(err) => {
                     eprintln!(
-                        "[bank-sync] Clearing cached balance for account {}: out-of-range balance ({err})",
-                        record.id
+                        "[bank-sync] Clearing cached balance for account {account_id}: out-of-range balance ({err})"
                     );
                     None
                 }
@@ -405,8 +557,7 @@ async fn sync_bank_account_record(
         None => {
             if !balances.is_empty() {
                 eprintln!(
-                    "[bank-sync] Clearing cached balance for account {}: no provider balance matched currency {}",
-                    record.id, record.currency
+                    "[bank-sync] Clearing cached balance for account {account_id}: no provider balance matched currency {account_currency}"
                 );
             }
             None
@@ -419,8 +570,8 @@ async fn sync_bank_account_record(
         let Some(currency) = resolve_currency(storage, &mut currency_cache, &txn.currency).await?
         else {
             eprintln!(
-                "[bank-sync] Skipping transaction {} for account {}: unknown currency '{}'",
-                txn.external_id, record.id, txn.currency
+                "[bank-sync] Skipping transaction {} for account {account_id}: unknown currency '{}'",
+                txn.external_id, txn.currency
             );
             rejected_count += 1;
             continue;
@@ -429,8 +580,8 @@ async fn sync_bank_account_record(
             Ok(money) => money,
             Err(err) => {
                 eprintln!(
-                    "[bank-sync] Skipping transaction {} for account {}: {err}",
-                    txn.external_id, record.id
+                    "[bank-sync] Skipping transaction {} for account {account_id}: {err}",
+                    txn.external_id
                 );
                 rejected_count += 1;
                 continue;
@@ -462,24 +613,22 @@ async fn sync_bank_account_record(
 
     if rejected_count > 0 {
         eprintln!(
-            "[bank-sync] Holding sync cursor for account {}: {rejected_count} transaction(s) rejected",
-            record.id
+            "[bank-sync] Holding sync cursor for account {account_id}: {rejected_count} transaction(s) rejected"
         );
     }
 
     let mut result = storage
         .bank_transactions
         .import(
-            record.user_id,
-            record.id,
-            &record.currency,
+            user_id,
+            account_id,
+            account_currency,
             mapped,
             balance,
             rejected_count == 0,
         )
         .await
         .map_err(|err| err.to_string())?;
-    record_sync_attempt(record.id, mapping, Utc::now());
     result.rejected_count = rejected_count;
     Ok(result)
 }
@@ -549,18 +698,30 @@ pub fn clear_sync_attempt(id: Uuid) {
     }
 }
 
-fn record_sync_attempt(id: Uuid, mapping: SyncMappingKey, at: DateTime<Utc>) {
+fn record_sync_attempt(
+    id: Uuid,
+    mapping: SyncMappingKey,
+    at: DateTime<Utc>,
+    outcome: SyncAttemptOutcome,
+) {
     if let Ok(mut attempts) = LAST_SYNC_ATTEMPT.lock() {
-        attempts.insert(id, (mapping, at));
+        attempts.insert(
+            id,
+            SyncAttempt {
+                mapping,
+                at,
+                outcome,
+            },
+        );
     }
 }
 
-fn last_sync_attempt(id: Uuid, mapping: &SyncMappingKey) -> Option<DateTime<Utc>> {
+fn last_sync_attempt(id: Uuid, mapping: &SyncMappingKey) -> Option<SyncAttempt> {
     LAST_SYNC_ATTEMPT
         .lock()
         .ok()
         .and_then(|attempts| match attempts.get(&id) {
-            Some((recorded_mapping, at)) if recorded_mapping == mapping => Some(*at),
+            Some(attempt) if &attempt.mapping == mapping => Some(attempt.clone()),
             _ => None,
         })
 }
@@ -570,7 +731,7 @@ fn effective_sync_timestamp(
     mapping: Option<&SyncMappingKey>,
     last_synced_at: Option<DateTime<Utc>>,
 ) -> Option<DateTime<Utc>> {
-    let attempted = mapping.and_then(|mapping| last_sync_attempt(id, mapping));
+    let attempted = mapping.and_then(|mapping| last_sync_attempt(id, mapping).map(|a| a.at));
     match (last_synced_at, attempted) {
         (Some(synced), Some(attempted)) => Some(synced.max(attempted)),
         (synced, attempted) => synced.or(attempted),
@@ -600,6 +761,92 @@ fn normalize_cron_schedule(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        bank_sync::provider::ProviderBankAccount,
+        storage::{
+            bank_accounts::{BankAccountDetails, NewBankConnection, ProviderAccount},
+            users::NewUser,
+        },
+    };
+    use std::path::PathBuf;
+
+    struct TempSqlite {
+        storage: Storage,
+        path: PathBuf,
+    }
+
+    impl Drop for TempSqlite {
+        fn drop(&mut self) {
+            for suffix in ["", "-wal", "-shm"] {
+                let mut file = self.path.clone().into_os_string();
+                file.push(suffix);
+                let _ = std::fs::remove_file(file);
+            }
+        }
+    }
+
+    async fn temp_storage() -> TempSqlite {
+        let path = std::env::temp_dir().join(format!("oxiledger-sync-test-{}.db", Uuid::new_v4()));
+        let storage = Storage::connect(&format!("sqlite://{}", path.display()))
+            .await
+            .unwrap();
+        TempSqlite { storage, path }
+    }
+
+    async fn create_user(storage: &Storage, name: &str) -> Uuid {
+        storage
+            .users
+            .create(NewUser {
+                username: name.to_string(),
+                email: format!("{name}@example.com"),
+                password_hash: Some("hash".to_string()),
+                oidc: None,
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn create_connected_account(
+        storage: &Storage,
+        user_id: Uuid,
+        provider_id: &str,
+    ) -> Uuid {
+        let connection_id = storage
+            .bank_accounts
+            .create_connection(NewBankConnection {
+                user_id,
+                provider_id: provider_id.to_string(),
+                provider_session_id: format!("session-{}", Uuid::new_v4()),
+                aspsp_name: Some("Test Bank".to_string()),
+                aspsp_country: Some("SE".to_string()),
+                access_valid_until: Utc::now() + chrono::Duration::days(90),
+                provider_accounts: vec![ProviderBankAccount {
+                    uid: "uid-1".to_string(),
+                    name: Some("Checking".to_string()),
+                    iban: None,
+                    currency: "SEK".to_string(),
+                }],
+                source_bank_account_id: None,
+            })
+            .await
+            .unwrap();
+
+        storage
+            .bank_accounts
+            .map_provider_account(
+                user_id,
+                connection_id,
+                ProviderAccount {
+                    uid: "uid-1".to_string(),
+                    name: Some("Checking".to_string()),
+                    iban: None,
+                    currency: "SEK".to_string(),
+                },
+                None,
+            )
+            .await
+            .unwrap()
+    }
 
     fn mapping(connection_id: Uuid, session_id: &str, uid: &str) -> SyncMappingKey {
         SyncMappingKey {
@@ -626,7 +873,12 @@ mod tests {
         )));
 
         let now = Utc::now();
-        record_sync_attempt(account_id, active_mapping.clone(), now);
+        record_sync_attempt(
+            account_id,
+            active_mapping.clone(),
+            now,
+            SyncAttemptOutcome::Succeeded { rejected_count: 0 },
+        );
         assert!(!settings.should_lazy_sync(effective_sync_timestamp(
             account_id,
             Some(&active_mapping),
@@ -644,6 +896,7 @@ mod tests {
             account_id,
             active_mapping.clone(),
             now - chrono::Duration::seconds(301),
+            SyncAttemptOutcome::Succeeded { rejected_count: 0 },
         );
         assert!(settings.should_lazy_sync(effective_sync_timestamp(
             account_id,
@@ -663,7 +916,12 @@ mod tests {
             schedule: None,
         };
 
-        record_sync_attempt(account_id, old_mapping.clone(), Utc::now());
+        record_sync_attempt(
+            account_id,
+            old_mapping.clone(),
+            Utc::now(),
+            SyncAttemptOutcome::Succeeded { rejected_count: 0 },
+        );
         assert!(!settings.should_lazy_sync(effective_sync_timestamp(
             account_id,
             Some(&old_mapping),
@@ -681,5 +939,177 @@ mod tests {
             Some(&old_mapping),
             None,
         )));
+    }
+
+    #[tokio::test]
+    async fn lazy_sync_state_honors_configured_sync_mode_and_lock() {
+        let db = temp_storage().await;
+        let user_id = create_user(&db.storage, "alice").await;
+        let other_user_id = create_user(&db.storage, "bob").await;
+        let connected_id = create_connected_account(&db.storage, user_id, "enable_banking").await;
+        let manual_id = db
+            .storage
+            .bank_accounts
+            .create_manual(
+                user_id,
+                BankAccountDetails {
+                    name: "Cash".to_string(),
+                    iban: None,
+                    currency: "SEK".to_string(),
+                    assignment: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let off = BankSyncSettings {
+            mode: BankSyncMode::Off,
+            ttl_seconds: Some(300),
+            schedule: None,
+        };
+        let background = BankSyncSettings {
+            mode: BankSyncMode::Background,
+            ttl_seconds: Some(300),
+            schedule: Some("0 0 * * * *".to_string()),
+        };
+        let lazy_no_ttl = BankSyncSettings {
+            mode: BankSyncMode::Lazy,
+            ttl_seconds: None,
+            schedule: None,
+        };
+        let lazy = BankSyncSettings {
+            mode: BankSyncMode::Lazy,
+            ttl_seconds: Some(300),
+            schedule: None,
+        };
+
+        assert_eq!(
+            lazy_sync_state_with_settings(&db.storage, user_id, connected_id, &off)
+                .await
+                .unwrap(),
+            LazySyncState::Idle
+        );
+        assert_eq!(
+            lazy_sync_state_with_settings(&db.storage, user_id, connected_id, &background)
+                .await
+                .unwrap(),
+            LazySyncState::Idle
+        );
+        assert_eq!(
+            lazy_sync_state_with_settings(&db.storage, user_id, connected_id, &lazy_no_ttl)
+                .await
+                .unwrap(),
+            LazySyncState::Idle
+        );
+        assert_eq!(
+            lazy_sync_state_with_settings(&db.storage, user_id, manual_id, &lazy)
+                .await
+                .unwrap(),
+            LazySyncState::Idle
+        );
+        assert_eq!(
+            lazy_sync_state_with_settings(&db.storage, user_id, connected_id, &lazy)
+                .await
+                .unwrap(),
+            LazySyncState::Stale
+        );
+
+        let lock = account_sync_lock(connected_id);
+        let guard = lock.lock().await;
+        assert_eq!(
+            lazy_sync_state_with_settings(&db.storage, user_id, connected_id, &background)
+                .await
+                .unwrap(),
+            LazySyncState::InProgress
+        );
+        assert!(
+            lazy_sync_state_with_settings(&db.storage, other_user_id, connected_id, &background)
+                .await
+                .is_err()
+        );
+        drop(guard);
+    }
+
+    #[tokio::test]
+    async fn failed_lazy_sync_records_attempt_cooldown_and_waiter_refreshes_without_resync() {
+        let db = temp_storage().await;
+        let user_id = create_user(&db.storage, "carol").await;
+        let account_id = create_connected_account(&db.storage, user_id, "unknown_provider").await;
+
+        let off = BankSyncSettings {
+            mode: BankSyncMode::Off,
+            ttl_seconds: Some(300),
+            schedule: None,
+        };
+        assert_eq!(
+            maybe_lazy_sync_with_settings(&db.storage, user_id, account_id, &off)
+                .await
+                .unwrap(),
+            LazySyncOutcome::Skipped
+        );
+
+        let lazy = BankSyncSettings {
+            mode: BankSyncMode::Lazy,
+            ttl_seconds: Some(300),
+            schedule: None,
+        };
+        assert!(
+            maybe_lazy_sync_with_settings(&db.storage, user_id, account_id, &lazy)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            lazy_sync_state_with_settings(&db.storage, user_id, account_id, &lazy)
+                .await
+                .unwrap(),
+            LazySyncState::Idle
+        );
+        assert_eq!(
+            maybe_lazy_sync_with_settings(&db.storage, user_id, account_id, &lazy)
+                .await
+                .unwrap(),
+            LazySyncOutcome::Skipped
+        );
+
+        let lock = account_sync_lock(account_id);
+        let guard = lock.lock().await;
+        let storage = db.storage.clone();
+        let waiter_settings = lazy.clone();
+        let waiter = tokio::spawn(async move {
+            maybe_lazy_sync_with_settings(&storage, user_id, account_id, &waiter_settings).await
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!waiter.is_finished());
+        drop(guard);
+
+        assert!(matches!(
+            waiter.await.unwrap().unwrap(),
+            LazySyncOutcome::FailedElsewhere(err) if err.contains("unknown_provider")
+        ));
+
+        let record = load_syncable_bank_account(&db.storage, account_id, Some(user_id))
+            .await
+            .unwrap()
+            .unwrap();
+        let active_mapping = sync_mapping_key(&record).unwrap();
+        record_sync_attempt(
+            account_id,
+            active_mapping,
+            Utc::now(),
+            SyncAttemptOutcome::Succeeded { rejected_count: 2 },
+        );
+        let guard = lock.lock().await;
+        let storage = db.storage.clone();
+        let waiter = tokio::spawn(async move {
+            maybe_lazy_sync_with_settings(&storage, user_id, account_id, &lazy).await
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!waiter.is_finished());
+        drop(guard);
+
+        assert_eq!(
+            waiter.await.unwrap().unwrap(),
+            LazySyncOutcome::RefreshedElsewhere { rejected_count: 2 }
+        );
     }
 }

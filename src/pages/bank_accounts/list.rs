@@ -2,7 +2,7 @@ use super::layout::BankAccountsContext;
 use crate::components::ui::{
     button, icon, page_title, ButtonLink, EmptyState, Icon, ListPanel, ListRow, PageHeader,
 };
-use crate::models::bank_sync::{BankAccountSummary, SyncResult};
+use crate::models::bank_sync::{BankAccountSummary, LazySyncOutcome, SyncResult};
 use crate::Route;
 use dioxus::prelude::*;
 use uuid::Uuid;
@@ -40,6 +40,21 @@ pub async fn sync_bank_account(id: Uuid, force: Option<bool>) -> Result<SyncResu
     Ok(SyncResult::default())
 }
 
+#[post("/api/bank-accounts/:id/lazy-sync")]
+pub async fn lazy_sync_bank_account(id: Uuid) -> Result<LazySyncOutcome, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
+
+        return crate::server::bank_sync_cache::maybe_lazy_sync_for_user(&storage, user_id, id)
+            .await
+            .map_err(ServerFnError::new);
+    }
+
+    #[allow(unreachable_code)]
+    Ok(LazySyncOutcome::Skipped)
+}
+
 #[post("/api/bank-accounts/:id/delete")]
 pub async fn delete_bank_account(id: Uuid) -> Result<(), ServerFnError> {
     #[cfg(feature = "server")]
@@ -56,8 +71,8 @@ pub async fn delete_bank_account(id: Uuid) -> Result<(), ServerFnError> {
 
 #[component]
 pub fn BankAccounts(selected: Option<Uuid>) -> Element {
-    let BankAccountsContext { accounts, .. } = use_context();
-    let accounts = accounts.read();
+    let context = use_context::<BankAccountsContext>();
+    let accounts = context.accounts.read();
 
     rsx! {
         PageHeader {
@@ -86,25 +101,40 @@ pub fn BankAccounts(selected: Option<Uuid>) -> Element {
         } else {
             ListPanel {
                 for account in accounts.iter() {
-                    ListRow {
-                        key: "{account.id}",
-                        name: account.display_name(),
-                        code: account.secondary_iban().map(last_digits),
-                        icon: rsx! {
-                            Icon { kind: icon::Kind::Bank }
-                        },
-                        selected: selected == Some(account.id),
-                        to: Route::BankAccountDetail {
-                            id: account.id,
-                        },
-                        span {
-                            class: "block font-body text-sm",
-                            class: if account.is_expired() { "text-warn" } else { "text-t2" },
-                            "{account.status()}"
-                        }
-                        if let Some(bank) = account.aspsp_name.as_deref() {
-                            span { class: "block max-w-20 truncate phone:max-w-32 font-body text-xs text-t3",
-                                "{bank}"
+                    {
+                        let syncing = context.is_syncing(account.id);
+                        rsx! {
+                            ListRow {
+                                key: "{account.id}",
+                                name: account.display_name(),
+                                code: account.secondary_iban().map(last_digits),
+                                icon: rsx! {
+                                    Icon { kind: icon::Kind::Bank }
+                                },
+                                selected: selected == Some(account.id),
+                                to: Route::BankAccountDetail {
+                                    id: account.id,
+                                },
+                                span {
+                                    class: "block font-body text-sm",
+                                    class: if syncing {
+                                        "text-lilac"
+                                    } else if account.is_expired() {
+                                        "text-warn"
+                                    } else {
+                                        "text-t2"
+                                    },
+                                    if syncing {
+                                        "Syncing..."
+                                    } else {
+                                        "{account.status()}"
+                                    }
+                                }
+                                if let Some(bank) = account.aspsp_name.as_deref() {
+                                    span { class: "block max-w-20 truncate phone:max-w-32 font-body text-xs text-t3",
+                                        "{bank}"
+                                    }
+                                }
                             }
                         }
                     }

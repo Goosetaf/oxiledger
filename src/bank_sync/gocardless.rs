@@ -58,6 +58,8 @@ impl GoCardlessProvider {
         };
 
         let http = Client::builder()
+            .connect_timeout(crate::bank_sync::CONNECT_TIMEOUT)
+            .timeout(crate::bank_sync::REQUEST_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| BankSyncError::Http(e.to_string()))?;

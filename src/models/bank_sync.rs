@@ -100,7 +100,7 @@ pub struct BankTransaction {
     pub imported_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SyncResult {
     pub new_count: u32,
     pub skipped_count: u32,
@@ -157,12 +157,45 @@ pub struct BankTransactionPrefill {
     pub internal_account_name: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum LazySyncState {
+    #[default]
+    Idle,
+    Stale,
+    InProgress,
+}
+
+impl LazySyncState {
+    pub fn should_refresh(self) -> bool {
+        matches!(self, Self::Stale | Self::InProgress)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum LazySyncOutcome {
+    Synced(SyncResult),
+    RefreshedElsewhere {
+        #[serde(default)]
+        rejected_count: u32,
+    },
+    FailedElsewhere(String),
+    Skipped,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BankAccountBalanceComparison {
     pub bank_account_id: Uuid,
     pub internal_balance: Money,
     pub bank_balance: Option<Money>,
     pub difference: Option<Money>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BankAccountBalanceView {
+    pub comparison: BankAccountBalanceComparison,
+    pub last_synced_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub lazy_sync: LazySyncState,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -16,6 +16,12 @@ pub use enable_banking::EnableBankingProvider;
 pub use gocardless::GoCardlessProvider;
 
 #[cfg(feature = "server")]
+pub(crate) const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[cfg(feature = "server")]
+pub(crate) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[cfg(feature = "server")]
 pub enum AnyBankSyncProvider {
     EnableBanking(EnableBankingProvider),
     GoCardless(GoCardlessProvider),

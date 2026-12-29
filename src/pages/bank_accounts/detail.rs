@@ -1,4 +1,4 @@
-use super::layout::{Action, BankAccountsContext};
+use super::layout::{Action, BankAccountsContext, SyncTrigger};
 use crate::components::{
     currency::figure::AmountFigure,
     ui::{
@@ -7,7 +7,8 @@ use crate::components::{
     },
 };
 use crate::models::bank_sync::{
-    BankAccountBalanceComparison, BankAccountSummary, BankTransaction, BankTransactionOverview,
+    BankAccountBalanceComparison, BankAccountBalanceView, BankAccountSummary, BankTransaction,
+    BankTransactionOverview, LazySyncState,
 };
 use crate::models::currency::Money;
 use crate::Route;
@@ -33,15 +34,30 @@ pub async fn get_bank_account_detail(id: Uuid) -> Result<BankAccountSummary, Ser
     Err(ServerFnError::new("Server only"))
 }
 
-#[get("/api/bank-accounts/:id/balance")]
-pub async fn get_bank_account_balance(
-    id: Uuid,
-) -> Result<BankAccountBalanceComparison, ServerFnError> {
+#[get("/api/bank-accounts/:id/sync-state")]
+pub async fn get_bank_account_sync_state(id: Uuid) -> Result<LazySyncState, ServerFnError> {
     #[cfg(feature = "server")]
     {
         let (storage, user_id) = crate::server::auth::auth_context().await?;
 
-        crate::server::bank_sync_cache::maybe_lazy_sync_for_user(&storage, user_id, id)
+        return crate::server::bank_sync_cache::lazy_sync_state(&storage, user_id, id)
+            .await
+            .map_err(ServerFnError::new);
+    }
+
+    #[allow(unreachable_code)]
+    Ok(LazySyncState::Idle)
+}
+
+#[get("/api/bank-accounts/:id/balance")]
+pub async fn get_bank_account_balance(
+    id: Uuid,
+) -> Result<BankAccountBalanceView, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
+
+        let lazy_sync = crate::server::bank_sync_cache::lazy_sync_state(&storage, user_id, id)
             .await
             .map_err(ServerFnError::new)?;
 
@@ -63,11 +79,15 @@ pub async fn get_bank_account_balance(
         let internal_balance = Money::new(internal_amount, account.currency.clone());
 
         if account.is_manual {
-            return Ok(BankAccountBalanceComparison {
-                bank_account_id: id,
-                internal_balance,
-                bank_balance: None,
-                difference: None,
+            return Ok(BankAccountBalanceView {
+                comparison: BankAccountBalanceComparison {
+                    bank_account_id: id,
+                    internal_balance,
+                    bank_balance: None,
+                    difference: None,
+                },
+                last_synced_at: account.last_synced_at,
+                lazy_sync: LazySyncState::Idle,
             });
         }
 
@@ -76,11 +96,15 @@ pub async fn get_bank_account_balance(
             _ => None,
         };
 
-        return Ok(BankAccountBalanceComparison {
-            bank_account_id: id,
-            internal_balance,
-            bank_balance: account.balance,
-            difference,
+        return Ok(BankAccountBalanceView {
+            comparison: BankAccountBalanceComparison {
+                bank_account_id: id,
+                internal_balance,
+                bank_balance: account.balance,
+                difference,
+            },
+            last_synced_at: account.last_synced_at,
+            lazy_sync,
         });
     }
 
@@ -93,10 +117,6 @@ pub async fn list_bank_transactions(id: Uuid) -> Result<Vec<BankTransaction>, Se
     #[cfg(feature = "server")]
     {
         let (storage, user_id) = crate::server::auth::auth_context().await?;
-
-        crate::server::bank_sync_cache::maybe_lazy_sync_for_user(&storage, user_id, id)
-            .await
-            .map_err(ServerFnError::new)?;
 
         return Ok(storage.bank_transactions.list_pending(user_id, id).await?);
     }
@@ -112,10 +132,6 @@ pub async fn list_all_bank_transactions(
     #[cfg(feature = "server")]
     {
         let (storage, user_id) = crate::server::auth::auth_context().await?;
-
-        crate::server::bank_sync_cache::maybe_lazy_sync_for_user(&storage, user_id, id)
-            .await
-            .map_err(ServerFnError::new)?;
 
         return Ok(storage.bank_transactions.list_overview(user_id, id).await?);
     }
@@ -276,12 +292,34 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
         run,
         ..
     } = context;
+    let sync_state_resource = use_resource(move || {
+        let is_manual = accounts
+            .read()
+            .iter()
+            .find(|a| a.id == id)
+            .is_some_and(|a| a.is_manual);
+        async move {
+            if is_manual {
+                return Ok(LazySyncState::Idle);
+            }
+            get_bank_account_sync_state(id).await
+        }
+    });
     let balance_resource = use_resource(move || {
         accounts.read();
-        async move {
-            let comparison = get_bank_account_balance(id).await?;
-            let latest = get_bank_account_detail(id).await.ok();
-            Ok::<_, ServerFnError>((comparison, latest))
+        get_bank_account_balance(id)
+    });
+    use_effect(move || {
+        let state_due = matches!(
+            &*sync_state_resource.read(),
+            Some(Ok(state)) if state.should_refresh()
+        );
+        let balance_due = matches!(
+            &*balance_resource.read(),
+            Some(Ok(view)) if view.lazy_sync.should_refresh()
+        );
+        if state_due || balance_due {
+            run((id, Action::Sync(SyncTrigger::Lazy)));
         }
     });
     let mut confirm_disconnect = use_signal(|| false);
@@ -300,9 +338,9 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
     let bank = account.aspsp_name.as_deref().unwrap_or("Unknown bank");
     let action = context.action(id);
     let busy = action.is_some();
-    let syncing = action == Some(Action::Sync);
+    let syncing = action.is_some_and(Action::is_sync);
     let last_synced_at = match &*balance_resource.read() {
-        Some(Ok((_, Some(latest)))) => latest.last_synced_at,
+        Some(Ok(view)) => view.last_synced_at,
         _ => account.last_synced_at,
     };
     let label = match account.aspsp_country.as_deref() {
@@ -323,10 +361,10 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                     IconButton {
                         label: if syncing { "Syncing..." } else { "Sync now" },
                         disabled: busy,
-                        onclick: move |_| run((id, Action::Sync)),
+                        onclick: move |_| run((id, Action::Sync(SyncTrigger::Manual))),
                         Icon {
                             kind: icon::Kind::Sync,
-                            class: if syncing { "size-5.5 animate-spin" } else { "size-5.5" },
+                            class: if syncing { "size-5.5 animate-[spin_1s_linear_infinite_reverse]" } else { "size-5.5" },
                         }
                     }
                 }
@@ -351,8 +389,8 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                 }
             }
 
-            if let Some((tone, message)) = notices.read().get(&id) {
-                Notice { tone: *tone, "{message}" }
+            if let Some(notice) = notices.read().get(&id) {
+                Notice { tone: notice.tone, "{notice.message}" }
             }
 
             div { class: "grid items-start gap-8 @3xl:grid-cols-2",
@@ -365,11 +403,11 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
                     Some(Err(err)) => rsx! {
                         Notice { tone: Tone::Warning, "Could not load bank balance: {err}" }
                     },
-                    Some(Ok((comparison, _))) => rsx! {
+                    Some(Ok(view)) => rsx! {
                         Balance {
                             bank: (!account.is_manual).then(|| bank.to_string()),
                             assigned,
-                            comparison: comparison.clone(),
+                            comparison: view.comparison.clone(),
                         }
                     },
                 }
@@ -570,6 +608,14 @@ fn BankTransactions(account: BankAccountSummary) -> Element {
         accounts.read();
         list_all_bank_transactions(id)
     });
+    let mut cached_transactions = use_signal(|| None::<Vec<BankTransactionOverview>>);
+    use_effect(move || {
+        if let Some(Ok(list)) = transactions.read().as_ref() {
+            if cached_transactions.peek().as_deref() != Some(list.as_slice()) {
+                cached_transactions.set(Some(list.clone()));
+            }
+        }
+    });
     let mut filter = use_signal(|| TransactionFilter::Pending);
     let mut adding = use_signal(|| false);
     let mut confirming = use_signal(|| None::<Uuid>);
@@ -583,7 +629,7 @@ fn BankTransactions(account: BankAccountSummary) -> Element {
         match dismiss_bank_transaction(txn_id).await {
             Ok(_) => transactions.restart(),
             Err(err) => {
-                notices.write().insert(id, (Tone::Error, err.to_string()));
+                notices.write().insert(id, super::layout::AccountNotice::other(Tone::Error, err.to_string()));
             }
         }
         working.write().remove(&txn_id);
@@ -598,15 +644,25 @@ fn BankTransactions(account: BankAccountSummary) -> Element {
         match restore_bank_transaction(txn_id).await {
             Ok(_) => transactions.restart(),
             Err(err) => {
-                notices.write().insert(id, (Tone::Error, err.to_string()));
+                notices.write().insert(id, super::layout::AccountNotice::other(Tone::Error, err.to_string()));
             }
         }
         working.write().remove(&txn_id);
     };
 
-    let all: Vec<BankTransactionOverview> = transactions().and_then(Result::ok).unwrap_or_default();
-    let matching =
-        |wanted: TransactionFilter| all.iter().filter(move |txn| txn.status == wanted.status());
+    let current = transactions.read();
+    let cached = cached_transactions.read();
+    let (load_error, items) = match &*current {
+        Some(Ok(list)) => (None, Some(list.as_slice())),
+        Some(Err(err)) => (Some(err), cached.as_deref()),
+        None => (None, cached.as_deref()),
+    };
+    let matching = |wanted: TransactionFilter| {
+        items
+            .into_iter()
+            .flat_map(|list| list.iter())
+            .filter(move |txn| txn.status == wanted.status())
+    };
 
     rsx! {
         DetailSection { title: "Transactions",
@@ -620,8 +676,10 @@ fn BankTransactions(account: BankAccountSummary) -> Element {
                             aria_pressed: filter() == option,
                             onclick: move |_| filter.set(option),
                             {option.label()}
-                            span { class: "font-figures tabular-nums opacity-75",
-                                {matching(option).count().to_string()}
+                            if items.is_some() {
+                                span { class: "font-figures tabular-nums opacity-75",
+                                    {matching(option).count().to_string()}
+                                }
                             }
                         }
                     }
@@ -651,31 +709,42 @@ fn BankTransactions(account: BankAccountSummary) -> Element {
                 }
             }
 
-            if transactions.read().is_none() {
-                Notice { class: "mt-4", "Loading transactions..." }
-            } else if matching(filter()).next().is_none() {
-                div { class: "mt-5",
-                    p { class: "font-medium", "No {filter().status()} transactions" }
-                    p { class: "mt-1 text-sm text-t2", {filter().empty_message()} }
+            if let Some(err) = load_error {
+                Notice { tone: Tone::Warning, class: "mt-4",
+                    "Could not load transactions: {err}"
                 }
-            } else {
-                ul {
-                    class: "mt-3 @max-lg:divide-y @max-lg:divide-line",
-                    role: "list",
-                    for txn in matching(filter()) {
-                        TransactionRow {
-                            key: "{txn.id}",
-                            txn: txn.clone(),
-                            filter: filter(),
-                            multi_ledger,
-                            assigned_ledger_id,
-                            confirming,
-                            working: working.read().contains(&txn.id),
-                            ondismiss: handle_dismiss,
-                            onrestore: handle_restore,
+            }
+
+            match items {
+                None if load_error.is_some() => rsx! {},
+                None => rsx! {
+                    Notice { class: "mt-4", "Loading transactions..." }
+                },
+                Some(_) if matching(filter()).next().is_none() => rsx! {
+                    div { class: "mt-5",
+                        p { class: "font-medium", "No {filter().status()} transactions" }
+                        p { class: "mt-1 text-sm text-t2", {filter().empty_message()} }
+                    }
+                },
+                Some(_) => rsx! {
+                    ul {
+                        class: "mt-3 @max-lg:divide-y @max-lg:divide-line",
+                        role: "list",
+                        for txn in matching(filter()) {
+                            TransactionRow {
+                                key: "{txn.id}",
+                                txn: txn.clone(),
+                                filter: filter(),
+                                multi_ledger,
+                                assigned_ledger_id,
+                                confirming,
+                                working: working.read().contains(&txn.id),
+                                ondismiss: handle_dismiss,
+                                onrestore: handle_restore,
+                            }
                         }
                     }
-                }
+                },
             }
         }
     }
