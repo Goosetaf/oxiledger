@@ -15,7 +15,7 @@ use crate::models::bank_sync::{
 use crate::models::currency::Money;
 use crate::storage::bank_transactions::{
     BankSearch, BankTransactionLinkInfo, BankTransactionRepository, BankTransactionSummary,
-    NewBankTransaction,
+    ImportedTransaction, NewBankTransaction,
 };
 use crate::storage::{StorageError, StorageResult};
 
@@ -111,7 +111,9 @@ impl NewBankTransactionRow {
             user_id: Id(user_id),
             assignment_id,
             ledger_id,
-            external_id: transaction.external_id,
+            external_id: transaction
+                .external_id
+                .unwrap_or_else(generated_external_id),
             date: transaction.date,
             amount: MinorUnits(transaction.amount.amount),
             currency: transaction.amount.currency,
@@ -123,6 +125,41 @@ impl NewBankTransactionRow {
             imported_at,
         }
     }
+}
+
+fn generated_external_id() -> String {
+    format!("generated-{}", Uuid::new_v4())
+}
+
+fn imported_since(
+    conn: &mut DbConnection,
+    bank_account_id: Uuid,
+    date: NaiveDate,
+) -> QueryResult<Vec<ImportedTransaction>> {
+    let rows = bank_transactions::table
+        .filter(bank_transactions::bank_account_id.eq(Id(bank_account_id)))
+        .filter(bank_transactions::date.ge(date))
+        .order((bank_transactions::date, bank_transactions::id))
+        .select((
+            bank_transactions::external_id,
+            bank_transactions::date,
+            bank_transactions::amount,
+            bank_transactions::currency,
+            bank_transactions::description,
+        ))
+        .load::<(String, NaiveDate, MinorUnits, String, String)>(conn)?;
+
+    Ok(rows
+        .into_iter()
+        .map(
+            |(external_id, date, amount, currency, description)| ImportedTransaction {
+                external_id,
+                date,
+                amount: Money::new(amount.0, currency),
+                description,
+            },
+        )
+        .collect())
 }
 
 fn active_assignment_stamp(
@@ -490,10 +527,22 @@ impl BankTransactionRepository for BankTransactionStore {
                 }
 
                 let stamp = active_assignment_stamp(conn, bank_account_id)?;
-                let mut result = SyncResult::default();
+                let fetched_count = transactions.len();
+                let new_transactions = match transactions.iter().map(|t| t.date).min() {
+                    Some(first_date) => NewBankTransaction::without_imported(
+                        transactions,
+                        imported_since(conn, bank_account_id, first_date)?,
+                    ),
+                    None => transactions,
+                };
+                let result = SyncResult {
+                    new_count: new_transactions.len() as u32,
+                    skipped_count: (fetched_count - new_transactions.len()) as u32,
+                    ..SyncResult::default()
+                };
 
-                for transaction in transactions {
-                    let row = NewBankTransactionRow::pending(
+                for transaction in new_transactions {
+                    let mut row = NewBankTransactionRow::pending(
                         user_id,
                         bank_account_id,
                         stamp.as_ref(),
@@ -511,10 +560,11 @@ impl BankTransactionRepository for BankTransactionStore {
                             .do_nothing()
                             .execute(c))?;
 
-                    if inserted > 0 {
-                        result.new_count += 1;
-                    } else {
-                        result.skipped_count += 1;
+                    if inserted == 0 {
+                        row.external_id = generated_external_id();
+                        diesel::insert_into(bank_transactions::table)
+                            .values(&row)
+                            .execute(conn)?;
                     }
                 }
 

@@ -12,12 +12,68 @@ use crate::models::currency::Money;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct NewBankTransaction {
-    pub external_id: String,
+    pub external_id: Option<String>,
     pub date: NaiveDate,
     pub amount: Money,
     pub original: Option<Money>,
     pub description: String,
     pub reference: Option<String>,
+}
+
+pub struct ImportedTransaction {
+    pub external_id: String,
+    pub date: NaiveDate,
+    pub amount: Money,
+    pub description: String,
+}
+
+type Match = fn(&ImportedTransaction, &NewBankTransaction) -> bool;
+
+// https://enablebanking.com/blog/2024/10/29/how-to-sync-account-transactions-from-open-banking-apis-without-unique-transaction-ids
+const MATCHES_BY_CERTAINTY: [Match; 4] = [
+    |old, new| new.has_id_of(old) && new.has_booking_of(old) && new.has_text_of(old),
+    |old, new| new.has_booking_of(old) && new.has_text_of(old),
+    |old, new| new.has_id_of(old) && new.has_booking_of(old),
+    |old, new| new.has_id_of(old) && new.amount == old.amount,
+];
+
+impl NewBankTransaction {
+    fn has_id_of(&self, imported: &ImportedTransaction) -> bool {
+        self.external_id.as_ref() == Some(&imported.external_id)
+    }
+
+    fn has_booking_of(&self, imported: &ImportedTransaction) -> bool {
+        self.date == imported.date && self.amount == imported.amount
+    }
+
+    fn has_text_of(&self, imported: &ImportedTransaction) -> bool {
+        self.description == imported.description
+    }
+
+    pub fn without_imported(
+        mut fetched: Vec<Self>,
+        mut imported: Vec<ImportedTransaction>,
+    ) -> Vec<Self> {
+        for matches in MATCHES_BY_CERTAINTY {
+            fetched.retain(|new| {
+                let found = imported.iter().position(|old| matches(old, new));
+                found.map(|index| imported.remove(index)).is_none()
+            });
+        }
+
+        let is_reworded = |new: &Self| {
+            let same_booking = fetched
+                .iter()
+                .filter(|other| new.date == other.date && new.amount == other.amount);
+            let candidates = imported.iter().filter(|old| new.has_booking_of(old));
+            new.external_id.is_none() && same_booking.count() <= candidates.count()
+        };
+        fetched
+            .iter()
+            .filter(|new| !is_reworded(new))
+            .cloned()
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

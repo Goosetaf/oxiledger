@@ -72,6 +72,16 @@ impl GoCardlessProvider {
         })
     }
 
+    #[cfg(test)]
+    pub fn for_test(base_url: &str) -> Self {
+        Self {
+            base_url: format!("{base_url}/gocardless"),
+            secret_id: "test-id".to_string(),
+            secret_key: "test-key".to_string(),
+            http: Client::new(),
+        }
+    }
+
     pub fn is_configured() -> bool {
         std::env::var("GOCARDLESS_SECRET_ID").is_ok()
             && std::env::var("GOCARDLESS_SECRET_KEY").is_ok()
@@ -576,10 +586,7 @@ impl BankSyncProvider for GoCardlessProvider {
         let data: TransactionsResponse = self.authorized_get(url).await?;
 
         let mut results = Vec::new();
-        for (i, txn) in data.transactions.booked.into_iter().enumerate() {
-            let external_id = txn
-                .stable_id()
-                .unwrap_or_else(|| format!("{account_uid}_{i}"));
+        for txn in data.transactions.booked {
             let Some(date) = txn.date() else {
                 continue;
             };
@@ -589,7 +596,7 @@ impl BankSyncProvider for GoCardlessProvider {
 
             let (original_amount, original_currency) = txn.original_purchase(amount);
             results.push(ProviderTransaction {
-                external_id,
+                external_id: txn.stable_id(),
                 date,
                 amount,
                 currency: txn.transaction_amount.currency.clone(),

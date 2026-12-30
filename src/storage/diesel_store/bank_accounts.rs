@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use async_trait::async_trait;
 use diesel::dsl::exists;
@@ -410,45 +410,6 @@ fn lock_connection(
     }
 }
 
-fn reconcile_fallback_transaction_ids(
-    conn: &mut DbConnection,
-    bank_account_id: Uuid,
-    old_uid: &str,
-    new_uid: &str,
-) -> QueryResult<()> {
-    use super::schema::bank_transactions;
-
-    let rows = bank_transactions::table
-        .filter(bank_transactions::bank_account_id.eq(Id(bank_account_id)))
-        .select((bank_transactions::id, bank_transactions::external_id))
-        .load::<(Id, String)>(conn)?;
-
-    let prefix = format!("{old_uid}_");
-    let mut existing_ids: HashSet<String> = rows.iter().map(|(_, ext_id)| ext_id.clone()).collect();
-    let mut renames = Vec::new();
-
-    for (txn_id, ext_id) in rows {
-        let Some(suffix) = ext_id.strip_prefix(&prefix) else {
-            continue;
-        };
-        if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
-        let renamed = format!("{new_uid}_{suffix}");
-        if existing_ids.insert(renamed.clone()) {
-            renames.push((txn_id, renamed));
-        }
-    }
-
-    for (txn_id, renamed) in renames {
-        diesel::update(bank_transactions::table.find(txn_id))
-            .set(bank_transactions::external_id.eq(renamed))
-            .execute(conn)?;
-    }
-
-    Ok(())
-}
-
 fn save_provider_account(
     conn: &mut DbConnection,
     user_id: Uuid,
@@ -726,7 +687,7 @@ impl BankAccountRepository for BankAccountStore {
                         return Ok(false);
                     }
                     let currency = normalize_provider_currency(&account.currency)?;
-                    let Some((was_manual, old_currency, existing_name, existing_iban, old_uid)) =
+                    let Some((was_manual, old_currency, existing_name, existing_iban)) =
                         bank_accounts::table
                             .filter(bank_accounts::id.eq(Id(id)))
                             .filter(bank_accounts::user_id.eq(Id(user_id)))
@@ -735,15 +696,8 @@ impl BankAccountRepository for BankAccountStore {
                                 bank_accounts::currency,
                                 bank_accounts::name,
                                 bank_accounts::iban,
-                                bank_accounts::provider_account_uid,
                             ))
-                            .first::<(
-                                bool,
-                                String,
-                                Option<String>,
-                                Option<String>,
-                                Option<String>,
-                            )>(conn)
+                            .first::<(bool, String, Option<String>, Option<String>)>(conn)
                             .optional()?
                     else {
                         return Ok(false);
@@ -787,12 +741,6 @@ impl BankAccountRepository for BankAccountStore {
                         ))
                         .execute(conn)?
                     };
-
-                    if updated > 0 {
-                        if let Some(old_uid) = old_uid.filter(|old| old != &account.uid) {
-                            reconcile_fallback_transaction_ids(conn, id, &old_uid, &account.uid)?;
-                        }
-                    }
 
                     Ok(updated > 0)
                 })

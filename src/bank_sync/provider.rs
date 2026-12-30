@@ -21,7 +21,7 @@ pub struct ProviderBalance {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderTransaction {
-    pub external_id: String,
+    pub external_id: Option<String>,
     pub date: NaiveDate,
     pub amount: Decimal,
     pub currency: String,

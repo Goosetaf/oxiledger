@@ -5,14 +5,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_cron_scheduler::{Job, JobScheduler};
 use uuid::Uuid;
 
 use crate::{
-    bank_sync::provider::{AspspInfo, ProviderBalance},
+    bank_sync::{
+        provider::{AspspInfo, ProviderBalance},
+        AnyBankSyncProvider,
+    },
     models::{
         bank_sync::{LazySyncOutcome, LazySyncState, SyncResult},
         currency::{Currency, Money},
@@ -27,6 +30,8 @@ use dioxus::prelude::ServerFnError;
 
 const DEFAULT_ASPSP_CACHE_TTL_SECONDS: u64 = 60 * 60;
 const DEFAULT_BACKGROUND_SCHEDULE: &str = "0 0 * * * *";
+const LATE_BOOKING_OVERLAP: chrono::Duration = chrono::Duration::days(14);
+const AVAILABLE_HISTORY: chrono::Duration = chrono::Duration::days(89);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SyncMappingKey {
@@ -479,17 +484,22 @@ async fn sync_bank_account_record(
         SyncAttemptOutcome::InProgress,
     );
 
-    let outcome = perform_bank_account_sync(
-        storage,
-        record.user_id,
-        record.id,
-        &record.currency,
-        record.last_synced_at,
-        &provider_id,
-        &provider_session_id,
-        &provider_account_uid,
-    )
-    .await;
+    let outcome = match crate::bank_sync::get_provider(&provider_id).await {
+        Ok(provider) => {
+            perform_bank_account_sync(
+                storage,
+                record.user_id,
+                record.id,
+                &record.currency,
+                record.last_synced_at,
+                &provider,
+                &provider_session_id,
+                &provider_account_uid,
+            )
+            .await
+        }
+        Err(err) => Err(err.to_string()),
+    };
 
     match &outcome {
         Ok(result) => {
@@ -515,6 +525,11 @@ async fn sync_bank_account_record(
     outcome
 }
 
+fn fetch_from(last_synced: NaiveDate, today: NaiveDate) -> NaiveDate {
+    let with_overlap = last_synced - LATE_BOOKING_OVERLAP;
+    last_synced.min(with_overlap.max(today - AVAILABLE_HISTORY))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn perform_bank_account_sync(
     storage: &Storage,
@@ -522,15 +537,11 @@ async fn perform_bank_account_sync(
     account_id: Uuid,
     account_currency: &str,
     last_synced_at: Option<DateTime<Utc>>,
-    provider_id: &str,
+    provider: &AnyBankSyncProvider,
     provider_session_id: &str,
     provider_account_uid: &str,
 ) -> Result<SyncResult, String> {
-    let provider = crate::bank_sync::get_provider(provider_id)
-        .await
-        .map_err(|err| err.to_string())?;
-
-    let since = last_synced_at.map(|dt| dt.date_naive());
+    let since = last_synced_at.map(|at| fetch_from(at.date_naive(), Utc::now().date_naive()));
     let transactions = provider
         .fetch_transactions(provider_session_id, provider_account_uid, since)
         .await
@@ -571,11 +582,12 @@ async fn perform_bank_account_sync(
     let mut mapped = Vec::with_capacity(transactions.len());
     let mut rejected_count = 0u32;
     for txn in transactions {
+        let label = txn.external_id.as_deref().unwrap_or("without an ID");
         let Some(currency) = resolve_currency(storage, &mut currency_cache, &txn.currency).await?
         else {
             eprintln!(
-                "[bank-sync] Skipping transaction {} for account {account_id}: unknown currency '{}'",
-                txn.external_id, txn.currency
+                "[bank-sync] Skipping transaction {label} for account {account_id}: unknown currency '{}'",
+                txn.currency
             );
             rejected_count += 1;
             continue;
@@ -584,8 +596,7 @@ async fn perform_bank_account_sync(
             Ok(money) => money,
             Err(err) => {
                 eprintln!(
-                    "[bank-sync] Skipping transaction {} for account {account_id}: {err}",
-                    txn.external_id
+                    "[bank-sync] Skipping transaction {label} for account {account_id}: {err}"
                 );
                 rejected_count += 1;
                 continue;
@@ -810,12 +821,16 @@ fn normalize_cron_schedule(value: &str) -> String {
 mod tests {
     use super::*;
     use crate::{
-        bank_sync::provider::ProviderBankAccount,
+        bank_sync::{
+            provider::ProviderBankAccount, EnableBankingProvider, GoCardlessProvider,
+        },
         storage::{
             bank_accounts::{BankAccountDetails, NewBankConnection, ProviderAccount},
             users::NewUser,
         },
+        testing::bank::StubBank,
     };
+    use serde_json::json;
     use std::path::PathBuf;
 
     struct TempSqlite {
@@ -1159,5 +1174,235 @@ mod tests {
             waiter.await.unwrap().unwrap(),
             LazySyncOutcome::RefreshedElsewhere { rejected_count: 2 }
         );
+    }
+
+    struct SyncedAccount {
+        db: TempSqlite,
+        bank: StubBank,
+        provider: AnyBankSyncProvider,
+        user_id: Uuid,
+        id: Uuid,
+    }
+
+    impl SyncedAccount {
+        async fn enable_banking() -> Self {
+            Self::open("enable_banking", |url| {
+                AnyBankSyncProvider::EnableBanking(EnableBankingProvider::for_test(url))
+            })
+            .await
+        }
+
+        async fn gocardless() -> Self {
+            Self::open("gocardless", |url| {
+                AnyBankSyncProvider::GoCardless(GoCardlessProvider::for_test(url))
+            })
+            .await
+        }
+
+        async fn open(
+            provider_id: &str,
+            provider: impl FnOnce(&str) -> AnyBankSyncProvider,
+        ) -> Self {
+            let db = temp_storage().await;
+            let bank = StubBank::open().await;
+            let user_id = create_user(&db.storage, "dana").await;
+            let id = create_connected_account(&db.storage, user_id, provider_id).await;
+            Self {
+                provider: provider(&bank.base_url),
+                db,
+                bank,
+                user_id,
+                id,
+            }
+        }
+
+        async fn record(&self) -> SyncableBankAccount {
+            load_syncable_bank_account(&self.db.storage, self.id, Some(self.user_id))
+                .await
+                .unwrap()
+                .unwrap()
+        }
+
+        async fn sync(&self) -> Result<SyncResult, String> {
+            let record = self.record().await;
+            perform_bank_account_sync(
+                &self.db.storage,
+                record.user_id,
+                record.id,
+                &record.currency,
+                record.last_synced_at,
+                &self.provider,
+                &record.session.unwrap().provider_session_id,
+                &record.provider_account_uid.unwrap(),
+            )
+            .await
+        }
+
+        async fn descriptions(&self) -> Vec<String> {
+            let mut descriptions: Vec<String> = self
+                .db
+                .storage
+                .bank_transactions
+                .list_pending(self.user_id, self.id)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|transaction| transaction.description)
+                .collect();
+            descriptions.sort();
+            descriptions
+        }
+    }
+
+    fn days_ago(days: i64) -> String {
+        (Utc::now().date_naive() - chrono::Duration::days(days)).to_string()
+    }
+
+    fn purchase(date: String, text: &str, ids: serde_json::Value) -> serde_json::Value {
+        let mut transaction = json!({
+            "booking_date": date,
+            "credit_debit_indicator": "DBIT",
+            "transaction_amount": { "amount": "39.00", "currency": "SEK" },
+            "remittance_information": [text],
+        });
+        transaction
+            .as_object_mut()
+            .unwrap()
+            .extend(ids.as_object().unwrap().clone());
+        transaction
+    }
+
+    fn gocardless_purchase(date: String, text: &str) -> serde_json::Value {
+        json!({
+            "bookingDate": date,
+            "transactionAmount": { "amount": "-39.00", "currency": "SEK" },
+            "remittanceInformationUnstructured": text,
+        })
+    }
+
+    #[tokio::test]
+    async fn every_page_is_imported_including_those_behind_an_empty_page() {
+        let account = SyncedAccount::enable_banking().await;
+        account.bank.page_size(2);
+        account.bank.empty_pages_first(1);
+        account.bank.booked(
+            (0..5)
+                .map(|i| {
+                    let reference = json!({ "entry_reference": format!("ref-{i}") });
+                    purchase(days_ago(i), &format!("Purchase {i}"), reference)
+                })
+                .collect(),
+        );
+
+        assert_eq!(account.sync().await.unwrap().new_count, 5);
+        assert_eq!(account.descriptions().await.len(), 5);
+
+        let mut requests = account.bank.requests();
+        assert_eq!(requests.len(), 4);
+        assert_eq!(requests[0].get("continuation_key"), None);
+        for request in &mut requests[1..] {
+            assert!(request.remove("continuation_key").is_some());
+        }
+        assert!(requests.iter().all(|request| request == &requests[0]));
+    }
+
+    #[tokio::test]
+    async fn a_sync_that_fails_between_pages_is_repeated_in_full() {
+        let account = SyncedAccount::enable_banking().await;
+        account.bank.page_size(1);
+        account.bank.fail_request(2);
+        account.bank.booked(vec![
+            purchase(days_ago(1), "New", json!({ "entry_reference": "b" })),
+            purchase(days_ago(40), "Old", json!({ "entry_reference": "a" })),
+        ]);
+
+        assert!(account.sync().await.is_err());
+        assert_eq!(account.record().await.last_synced_at, None);
+
+        assert_eq!(account.sync().await.unwrap().new_count, 2);
+        assert_eq!(account.descriptions().await, ["New", "Old"]);
+    }
+
+    #[tokio::test]
+    async fn a_changed_transaction_id_does_not_import_the_transaction_again() {
+        let account = SyncedAccount::enable_banking().await;
+        for ids in [
+            json!({ "transaction_id": "first", "entry_reference": "ref" }),
+            json!({ "transaction_id": "second", "entry_reference": "ref" }),
+        ] {
+            account.bank.booked(vec![purchase(days_ago(0), "Bus", ids)]);
+            account.sync().await.unwrap();
+        }
+        assert_eq!(account.descriptions().await, ["Bus"]);
+
+        let account = SyncedAccount::enable_banking().await;
+        for id in ["first", "second"] {
+            let ids = json!({ "transaction_id": id });
+            account.bank.booked(vec![purchase(days_ago(0), "Bus", ids)]);
+            account.sync().await.unwrap();
+        }
+        assert_eq!(account.descriptions().await, ["Bus"]);
+    }
+
+    #[tokio::test]
+    async fn transactions_without_ids_are_kept_when_newer_ones_are_listed_first() {
+        let account = SyncedAccount::enable_banking().await;
+        let bus = || purchase(days_ago(0), "Bus", json!({}));
+        let coffee = || purchase(days_ago(0), "Coffee", json!({}));
+
+        account.bank.booked(vec![bus()]);
+        account.sync().await.unwrap();
+        account.bank.booked(vec![coffee(), bus(), bus()]);
+        let second = account.sync().await.unwrap();
+        account.sync().await.unwrap();
+
+        assert_eq!((second.new_count, second.skipped_count), (2, 1));
+        assert_eq!(account.descriptions().await, ["Bus", "Bus", "Coffee"]);
+    }
+
+    #[tokio::test]
+    async fn gocardless_transactions_without_ids_are_kept_when_newer_ones_are_listed_first() {
+        let account = SyncedAccount::gocardless().await;
+        let bus = || gocardless_purchase(days_ago(0), "Bus");
+        let coffee = || gocardless_purchase(days_ago(0), "Coffee");
+
+        account.bank.booked(vec![bus()]);
+        account.sync().await.unwrap();
+        account.bank.booked(vec![coffee(), bus(), bus()]);
+        account.sync().await.unwrap();
+
+        assert_eq!(account.descriptions().await, ["Bus", "Bus", "Coffee"]);
+    }
+
+    #[tokio::test]
+    async fn transactions_published_after_their_booking_date_are_imported() {
+        let account = SyncedAccount::enable_banking().await;
+        let on_time = purchase(days_ago(1), "On time", json!({ "entry_reference": "a" }));
+        let late = purchase(days_ago(7), "Late", json!({ "entry_reference": "b" }));
+
+        account.bank.booked(vec![on_time.clone()]);
+        account.sync().await.unwrap();
+        account.bank.booked(vec![on_time, late]);
+        account.sync().await.unwrap();
+
+        assert_eq!(account.descriptions().await, ["Late", "On time"]);
+
+        let account = SyncedAccount::gocardless().await;
+        account.sync().await.unwrap();
+        account.bank.booked(vec![gocardless_purchase(days_ago(7), "Late")]);
+        account.sync().await.unwrap();
+
+        assert_eq!(account.descriptions().await, ["Late"]);
+    }
+
+    #[test]
+    fn the_overlap_does_not_reach_past_the_history_banks_keep_available() {
+        let today = NaiveDate::from_ymd_opt(2026, 6, 30).unwrap();
+        let synced = |days| today - chrono::Duration::days(days);
+
+        assert_eq!(fetch_from(synced(0), today), synced(14));
+        assert_eq!(fetch_from(synced(75), today), synced(89));
+        assert_eq!(fetch_from(synced(80), today), synced(89));
+        assert_eq!(fetch_from(synced(100), today), synced(100));
     }
 }

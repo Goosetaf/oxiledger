@@ -209,7 +209,7 @@ pub async fn create_manual_bank_transaction(
                 user_id,
                 id,
                 NewBankTransaction {
-                    external_id: format!("manual-{}", Uuid::new_v4()),
+                    external_id: Some(format!("manual-{}", Uuid::new_v4())),
                     date,
                     amount,
                     original: None,
