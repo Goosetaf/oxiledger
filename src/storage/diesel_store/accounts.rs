@@ -80,7 +80,9 @@ fn load_accounts(
 }
 
 enum BalanceSelection {
-    Active,
+    Ordered {
+        active_only: bool,
+    },
     All {
         limit: i64,
         after: Option<(String, Uuid)>,
@@ -106,10 +108,15 @@ fn load_balances(
             sum(journal_entries::amount.nullable()),
         ))
         .into_boxed();
+    let ordered = matches!(selection, BalanceSelection::Ordered { .. });
     let query = match selection {
-        BalanceSelection::Active => query
-            .filter(accounts::is_active.eq(true))
-            .order((coalesce(accounts::code, ""), accounts::name)),
+        BalanceSelection::Ordered { active_only } => {
+            let mut query = query.order((coalesce(accounts::code, ""), accounts::name));
+            if active_only {
+                query = query.filter(accounts::is_active.eq(true));
+            }
+            query
+        }
         BalanceSelection::All { limit, after } => {
             let mut query = query.order((accounts::name, accounts::id)).limit(limit);
             if let Some((name, id)) = after {
@@ -124,13 +131,17 @@ fn load_balances(
         BalanceSelection::One(id) => query.filter(accounts::id.eq(id)),
     };
     let rows = query.load::<(AccountRow, Option<MinorSum>)>(conn)?;
-    Ok(rows
+    let mut accounts: Vec<AccountWithBalance> = rows
         .into_iter()
         .map(|(account, amount)| AccountWithBalance {
             account: account.into(),
             amount: amount.map_or(0, |n| n.0),
         })
-        .collect())
+        .collect();
+    if ordered {
+        accounts.sort_by_key(|row| type_rank(row.account.account_type));
+    }
+    Ok(accounts)
 }
 
 fn period(conn: &DbConnection, interval: Interval) -> &'static str {
@@ -367,8 +378,8 @@ impl AccountRepository for AccountStore {
     async fn balances(&self, ledger_id: Uuid) -> StorageResult<Vec<AccountBalance>> {
         self.db
             .run(move |conn| {
-                let mut accounts = load_balances(conn, ledger_id, BalanceSelection::Active)?;
-                accounts.sort_by_key(|row| type_rank(row.account.account_type));
+                let accounts =
+                    load_balances(conn, ledger_id, BalanceSelection::Ordered { active_only: true })?;
                 let currency = ledger_currency(conn, ledger_id)?;
                 Ok(accounts
                     .into_iter()
@@ -380,6 +391,18 @@ impl AccountRepository for AccountStore {
                         account_type: account.account_type,
                     })
                     .collect())
+            })
+            .await
+    }
+
+    async fn all_balances(&self, ledger_id: Uuid) -> StorageResult<Vec<AccountWithBalance>> {
+        self.db
+            .run(move |conn| {
+                Ok(load_balances(
+                    conn,
+                    ledger_id,
+                    BalanceSelection::Ordered { active_only: false },
+                )?)
             })
             .await
     }

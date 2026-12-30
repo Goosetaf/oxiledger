@@ -1,10 +1,7 @@
 use crate::components::{
     currency::figure::AmountFigure,
-    ui::{
-        ButtonLink, Card, EmptyState, Fact, Facts, Heading, ListPanel, ListRow, Page, PageHeader,
-    },
+    ui::{Card, Fact, Facts, Page, PageHeader},
 };
-use crate::layouts::signed_in::use_active_ledger;
 use crate::models::{
     currency::Money,
     transaction::{net_position, AccountBalance},
@@ -41,12 +38,10 @@ async fn get_account_balances(ledger_id: Uuid) -> Result<DashboardBalances, Serv
 
 #[component]
 pub fn Dashboard(ledger_id: Uuid) -> Element {
-    let active_ledger = use_active_ledger();
     let data = use_loader(use_reactive!(|ledger_id| get_account_balances(ledger_id)))?
         .read()
         .clone();
     let balances = data.balances;
-    let can_write = active_ledger.can_write(ledger_id);
 
     let active_accounts = balances.len();
     let positive_accounts = balances
@@ -80,34 +75,6 @@ pub fn Dashboard(ledger_id: Uuid) -> Element {
                     Facts {
                         Fact { label: "Active accounts", "{active_accounts}" }
                         Fact { label: "Positive balances", "{positive_accounts}" }
-                    }
-                }
-            }
-
-            section { class: "max-w-6xl",
-                Heading { class: "mb-4", "Account balances" }
-
-                if balances.is_empty() {
-                    EmptyState {
-                        title: "No accounts yet",
-                        description: "Create your first account to start seeing balances here.",
-                        if can_write {
-                            ButtonLink {
-                                to: crate::Route::Accounts { ledger_id },
-                                "Create an account"
-                            }
-                        }
-                    }
-                } else {
-                    ListPanel {
-                        for account in balances {
-                            ListRow {
-                                key: "{account.account_id}",
-                                name: account.account_name,
-                                code: account.account_code,
-                                "{account.balance}"
-                            }
-                        }
                     }
                 }
             }
