@@ -29,7 +29,10 @@ pub struct ImportedTransaction {
 
 type Match = fn(&ImportedTransaction, &NewBankTransaction) -> bool;
 
-// https://enablebanking.com/blog/2024/10/29/how-to-sync-account-transactions-from-open-banking-apis-without-unique-transaction-ids
+/* Banks may omit, change or reuse transaction references, so a reference alone cannot tell whether
+   a fetched transaction is already imported. Each rule pairs fetched transactions with stored ones
+   one to one, strictest first, so that identical purchases on the same day are all kept.
+   https://enablebanking.com/blog/2024/10/29/how-to-sync-account-transactions-from-open-banking-apis-without-unique-transaction-ids */
 const MATCHES_BY_CERTAINTY: [Match; 4] = [
     |old, new| new.has_id_of(old) && new.has_booking_of(old) && new.has_text_of(old),
     |old, new| new.has_booking_of(old) && new.has_text_of(old),
