@@ -41,6 +41,11 @@ impl Scope {
         }
     }
 
+    #[cfg(feature = "server")]
+    fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|area| area.scope() == name)
+    }
+
     pub fn scope(self) -> &'static str {
         match self {
             Self::Ledgers => "ledgers:read",
@@ -116,10 +121,12 @@ impl Scopes {
         Self::from_names(scope.split(' '))
     }
 
+    pub fn parse_known(scope: &str) -> Option<Self> {
+        Self::from_names(scope.split(' ').filter(|name| Scope::named(name).is_some()))
+    }
+
     pub fn from_names<'a>(names: impl Iterator<Item = &'a str>) -> Option<Self> {
-        let areas = names
-            .map(|name| Scope::ALL.into_iter().find(|area| area.scope() == name))
-            .collect::<Option<BTreeSet<_>>>()?;
+        let areas = names.map(Scope::named).collect::<Option<BTreeSet<_>>>()?;
         let scopes = Self(areas);
         let valid = !scopes.0.is_empty()
             && Scope::READ.into_iter().all(|read| {

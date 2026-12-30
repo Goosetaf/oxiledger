@@ -210,7 +210,9 @@ pub(super) async fn register(
         return Err(invalid("invalid_redirect_uri"));
     }
     let scopes = match r.scope {
-        Some(scope) => Scopes::parse(&scope).ok_or_else(|| invalid("invalid_client_metadata"))?,
+        Some(scope) => {
+            Scopes::parse_known(&scope).ok_or_else(|| invalid("invalid_client_metadata"))?
+        }
         None => Scopes::read_only(),
     };
     let scope = scopes.scope();
@@ -292,7 +294,7 @@ pub(super) async fn authorize(
         _ => return Err(invalid("invalid_request")),
     };
     let requested = match q.scope {
-        Some(scope) => Scopes::parse(&scope).filter(|scopes| scopes.is_subset(&metadata.scopes)),
+        Some(scope) => Scopes::parse_known(&scope),
         None => Some(metadata.scopes.clone()),
     };
     let error = if q.resource != s.resource() {

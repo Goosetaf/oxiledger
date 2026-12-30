@@ -331,7 +331,7 @@ async fn oauth_consent_denials_discovery_and_revocation() {
         .contains("/login"));
     for (old, new) in [
         ("S256", "plain"),
-        ("ledgers%3Aread", "ledgers%3Awrite"),
+        ("accounts%3Aread", "accounts%3Awrite"),
         ("callback", "different"),
         ("mcp", "different"),
     ] {
@@ -1230,7 +1230,112 @@ async fn check_area_access(db: Storage) {
 }
 
 #[tokio::test]
-async fn consent_cannot_exceed_registration_or_request_and_requires_an_area() {
+async fn read_only_registrations_can_request_every_advertised_scope() {
+    on_each_database(check_advertised_scopes).await;
+}
+
+async fn check_advertised_scopes(db: Storage) {
+    let (user, ledger) = user_ledger(&db, "advertised").await;
+    let s = Server::start(&db, user).await;
+    let registration = s.register(CALLBACK).await.json::<Value>().await.unwrap();
+    assert_eq!(registration["scope"], ALL_SCOPES);
+    let client = registration["client_id"].as_str().unwrap();
+    let metadata = s
+        .http
+        .get(s.url("/.well-known/oauth-protected-resource/mcp"))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let advertised = metadata["scopes_supported"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|scope| scope.as_str().unwrap())
+        .collect::<Vec<_>>()
+        .join(" ");
+    for granted in [ALL_SCOPES, "accounts:read accounts:write"] {
+        let response = s
+            .authorize_scopes(client, &advertised)
+            .header("Cookie", &s.cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let page = response.text().await.unwrap();
+        assert_eq!(page.matches(">Write<").count(), 3);
+        assert_eq!(page.matches("value=\"\" checked=").count(), 4);
+        let code = s.approve_scopes(&page, ledger, granted).await;
+        let issued = s
+            .exchange(client, &code, VERIFIER, &s.url("/mcp"))
+            .await
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(issued["scope"], granted);
+        let renewed = s
+            .refresh(client, issued["refresh_token"].as_str().unwrap())
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(renewed["scope"], granted);
+    }
+}
+
+#[tokio::test]
+async fn unknown_scopes_are_ignored_beside_a_known_one() {
+    let db = Storage::connect(":memory:").await.unwrap();
+    let (user, _) = user_ledger(&db, "unknown").await;
+    let s = Server::start(&db, user).await;
+    for (scope, registered) in [
+        ("accounts:read offline_access", Some("accounts:read")),
+        ("offline_access", None),
+        ("accounts:write offline_access", None),
+    ] {
+        let response = s
+            .http
+            .post(s.url("/oauth/register"))
+            .json(&json!({"redirect_uris":[CALLBACK], "scope":scope}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            if registered.is_some() { 201 } else { 400 }
+        );
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["scope"].as_str(),
+            registered
+        );
+    }
+    let registration = s.register(CALLBACK).await.json::<Value>().await.unwrap();
+    let client = registration["client_id"].as_str().unwrap();
+    for (scope, areas) in [
+        ("accounts:read offline_access", 1),
+        ("openid accounts:read transactions:read", 2),
+        ("offline_access", 0),
+        ("accounts:write offline_access", 0),
+    ] {
+        let response = s
+            .authorize_scopes(client, scope)
+            .header("Cookie", &s.cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), if areas > 0 { 200 } else { 400 });
+        let page = response.text().await.unwrap();
+        assert_eq!(page.matches("role=\"radiogroup\"").count(), areas);
+        assert_eq!(page.contains("invalid_scope"), areas == 0);
+    }
+}
+
+#[tokio::test]
+async fn consent_cannot_exceed_the_request_and_requires_an_area() {
     let db = Storage::connect(":memory:").await.unwrap();
     let (user, ledger) = user_ledger(&db, "limited").await;
     let s = Server::start(&db, user).await;
@@ -1251,7 +1356,6 @@ async fn consent_cannot_exceed_registration_or_request_and_requires_an_area() {
         .await
         .unwrap();
     let client = registration["client_id"].as_str().unwrap();
-    assert_eq!(s.authorize(client).send().await.unwrap().status(), 400);
     let page = s
         .authorize_scopes(client, "accounts:read")
         .header("Cookie", &s.cookie)
