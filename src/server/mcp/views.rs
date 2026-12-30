@@ -149,7 +149,6 @@ pub(super) fn consent(
                     button { class: button_classes(Kind::Primary, Size::Regular, "flex-1"), name: "decision", value: "allow", "Allow access" }
                 }
             }
-            a { class: "self-center text-sm font-bold text-sun", href: "/customize#agents", target: "_blank", rel: "noopener", "Edit or revoke access in Customize → Agents" }
         },
     )
 }
