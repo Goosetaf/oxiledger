@@ -1461,9 +1461,16 @@ async fn permission_matrix_matches_discovery_in_consent_and_customize() {
             assert_eq!(matrix.matches(name).count(), 1, "{name}");
         }
         let accounts = matrix
+            .split_once("<details")
+            .unwrap()
+            .1
             .split("<h4")
             .skip(1)
-            .find(|section| section.contains("Accounts"))
+            .find(|section| {
+                section
+                    .split_once("</h4>")
+                    .is_some_and(|(heading, _)| heading.contains("Accounts"))
+            })
             .unwrap();
         assert!(accounts.contains("list_accounts") && accounts.contains("get_account_activity"));
     }

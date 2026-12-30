@@ -66,7 +66,7 @@ pub fn AreaPermissions(permissions: Permissions) -> Element {
     };
     let areas = Scope::READ.into_iter().filter_map(|area| {
         let (label, kind) = match area {
-            Scope::Ledgers => ("Ledgers", icon::Kind::Ledger),
+            Scope::Ledgers => ("Ledger list", icon::Kind::Ledger),
             Scope::Accounts => ("Accounts", icon::Kind::Accounts),
             Scope::Transactions => ("Transactions", icon::Kind::Transactions),
             Scope::BankImports => ("Bank imports", icon::Kind::Bank),
@@ -83,7 +83,11 @@ pub fn AreaPermissions(permissions: Permissions) -> Element {
     rsx! {
         div { class: "mcp-permissions group @container min-w-0 text-sm",
             div { class: "mb-2 flex flex-col gap-3 @min-[26rem]:flex-row @min-[26rem]:items-center @min-[26rem]:justify-between",
-                h3 { class: "text-lg font-semibold", "Permissions" }
+                if granted || editor.is_some() {
+                    h4 { class: "text-base font-semibold", "Permissions" }
+                } else {
+                    h3 { class: "text-base font-semibold", "Permissions" }
+                }
                 if !granted {
                     div { class: "flex gap-2",
                         button {
@@ -233,6 +237,18 @@ fn access(
     }
 }
 
+pub fn ledger_label(ledger: &LedgerSummary) -> Element {
+    rsx! {
+        span { class: "flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5",
+            bdi { class: "min-w-0 font-medium wrap-anywhere @max-[18rem]:basis-full", "{ledger.name}" }
+            span { class: "text-xs text-t3", "{ledger.base_currency}" }
+            if ledger.archived {
+                span { class: "text-xs text-t3", "Archived" }
+            }
+        }
+    }
+}
+
 #[component]
 pub fn LedgerChoices(
     ledgers: Vec<LedgerSummary>,
@@ -240,7 +256,7 @@ pub fn LedgerChoices(
     ontoggle: Option<EventHandler<Uuid>>,
 ) -> Element {
     rsx! {
-        div { class: "flex flex-col gap-2",
+        div { class: "@container flex flex-col gap-2",
             for ledger in ledgers {
                 label { key: "{ledger.id}", class: "flex cursor-pointer items-center gap-3 rounded-md border-2 border-line bg-page p-3 hover:border-line-hover has-checked:border-sun has-checked:bg-selected",
                     input {
@@ -248,14 +264,9 @@ pub fn LedgerChoices(
                         checked: selected.contains(&ledger.id),
                         onchange: move |_| if let Some(handler) = ontoggle { handler.call(ledger.id); },
                     }
-                    span { class: "flex min-w-0 flex-1 items-baseline justify-between gap-2 font-medium wrap-anywhere",
-                        bdi { "{ledger.name}" }
-                        if ledger.archived {
-                            span { class: "text-sm text-t3", "Archived · Read only" }
-                        } else if !ledger.can_write() {
-                            span { class: "shrink-0 text-sm text-t3", "Read only" }
-                        }
-                        span { class: "shrink-0 text-sm text-t2", "{ledger.base_currency}" }
+                    {ledger_label(&ledger)}
+                    if !ledger.can_write() {
+                        span { class: "ml-auto shrink-0 text-sm text-t3", "Read only" }
                     }
                 }
             }

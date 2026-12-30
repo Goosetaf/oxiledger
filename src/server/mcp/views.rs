@@ -127,6 +127,16 @@ pub(super) fn consent(
                 if let Some(error) = name_error {
                     Notice { tone: Tone::Error, "{error}" }
                 }
+                fieldset { class: "min-w-0",
+                    legend { class: "mb-2 font-semibold", "Ledgers to share" }
+                    if invalid_ledgers {
+                        Notice { tone: Tone::Error, class: "mb-2", "Select between 1 and 64 ledgers." }
+                    }
+                    LedgerChoices {
+                        ledgers: current.ledgers,
+                        selected: retry.map(|s| s.ledgers.into_iter().collect()).unwrap_or_default(),
+                    }
+                }
                 fieldset { class: "group/permissions min-w-0 scroll-mt-4", id: "permissions",
                     legend { class: "sr-only", "Permissions for each shared ledger" }
                     if invalid_areas {
@@ -139,17 +149,7 @@ pub(super) fn consent(
                         }
                     }
                     AreaPermissions { permissions: Permissions::Choose { requested, selected } }
-                    p { class: "mt-2 text-sm text-t3 group-has-[[value='ledgers:read']:checked]/permissions:hidden", "Enable Ledgers so the agent can find your shared ledgers by name." }
-                }
-                fieldset { class: "min-w-0",
-                    legend { class: "mb-2 font-semibold", "Ledgers to share" }
-                    if invalid_ledgers {
-                        Notice { tone: Tone::Error, class: "mb-2", "Select between 1 and 64 ledgers." }
-                    }
-                    LedgerChoices {
-                        ledgers: current.ledgers,
-                        selected: retry.map(|s| s.ledgers.into_iter().collect()).unwrap_or_default(),
-                    }
+                    p { class: "mt-2 text-sm text-t3 group-has-[[value='ledgers:read']:checked]/permissions:hidden", "Enable Ledger list so the agent can find shared ledgers by name." }
                 }
                 p { class: "text-sm text-t3", "Access ends when you revoke it or the agent goes {REFRESH_DAYS} days without renewing." }
                 div { class: "flex gap-3",

@@ -1,4 +1,8 @@
-use crate::components::mcp::{AgentName, AreaPermissions, LedgerChoices, Permissions};
+use std::collections::BTreeSet;
+
+use crate::components::mcp::{
+    ledger_label, AgentName, AreaPermissions, LedgerChoices, Permissions,
+};
 use crate::components::ui::{button, icon, Button, Card, Heading, Icon, Notice, Tone};
 use crate::models::{
     ledger::LedgerSummary,
@@ -23,7 +27,7 @@ struct Connection {
     current_origin: bool,
     version: i32,
     scopes: Scopes,
-    ledgers: Vec<(Uuid, String)>,
+    ledgers: BTreeSet<Uuid>,
 }
 
 #[cfg(feature = "server")]
@@ -60,51 +64,22 @@ async fn settings() -> Result<Option<Settings>, ServerFnError> {
         );
         let mut connections: Vec<_> = grants
             .into_iter()
-            .map(|grant| {
-                let mut shared: Vec<_> = grant
-                    .ledgers
-                    .into_iter()
-                    .map(|id| {
-                        let name = ledgers
-                            .iter()
-                            .find(|l| l.id == id)
-                            .map(|l| {
-                                let effective = if l.archived {
-                                    "Archived · Read only"
-                                } else if grant.scopes.can_write() && l.can_write() {
-                                    "Writes enabled"
-                                } else {
-                                    "Read only"
-                                };
-                                format!("{} · {} · {effective}", l.name, l.base_currency)
-                            })
-                            .unwrap_or_else(|| "Ledger unavailable".into());
-                        (id, name)
-                    })
-                    .collect();
-                shared.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
-                Connection {
-                    id: grant.id,
-                    current_origin: grant.resource == resource,
-                    title: if grant.name.is_empty() {
-                        default_title(&grant.redirect)
-                    } else {
-                        grant.name.clone()
-                    },
-                    name: grant.name,
-                    version: grant.version,
-                    scopes: grant.scopes,
-                    ledgers: shared,
-                }
+            .map(|grant| Connection {
+                id: grant.id,
+                current_origin: grant.resource == resource,
+                title: if grant.name.is_empty() {
+                    default_title(&grant.redirect)
+                } else {
+                    grant.name.clone()
+                },
+                name: grant.name,
+                version: grant.version,
+                scopes: grant.scopes,
+                ledgers: grant.ledgers.into_iter().collect(),
             })
             .collect();
         distinguish_names(connections.iter_mut().map(|c| &mut c.title));
-        ledgers.retain(|l| {
-            !l.archived
-                || connections
-                    .iter()
-                    .any(|c| c.ledgers.iter().any(|(id, _)| *id == l.id))
-        });
+        ledgers.retain(|l| !l.archived || connections.iter().any(|c| c.ledgers.contains(&l.id)));
         Ok(Some(Settings {
             endpoint: resource,
             connections,
@@ -174,9 +149,9 @@ pub(super) fn Agents() -> Element {
                 div { key: "{connection.id}",
                     class: "flex min-w-0 flex-col gap-3 rounded-md border border-line bg-s2 p-4",
                     div { class: "flex flex-wrap items-center justify-between gap-3",
-                        div { class: "flex min-w-0 flex-1 basis-64 items-start gap-3 wrap-anywhere",
-                            Icon { kind: icon::Kind::Link, class: "size-5 mt-0.5 text-lilac" }
-                            bdi { class: "min-w-0 font-semibold", "{connection.title}" }
+                        h3 { class: "flex min-w-0 flex-1 basis-64 items-start gap-2.5 text-lg font-semibold wrap-anywhere",
+                            Icon { kind: icon::Kind::Link, class: "size-5 mt-1 text-lilac" }
+                            bdi { class: "min-w-0", "{connection.title}" }
                         }
                         if editing() != Some(connection.id) {
                             div { class: "flex flex-wrap gap-2",
@@ -207,7 +182,7 @@ pub(super) fn Agents() -> Element {
                                 id: connection.id,
                                 name: connection.name,
                                 version: connection.version,
-                                ledgers: connection.ledgers.iter().map(|(id, _)| *id).collect(),
+                                ledgers: connection.ledgers,
                                 scopes: connection.scopes,
                             },
                             ledgers: settings.ledgers.clone(),
@@ -225,13 +200,40 @@ pub(super) fn Agents() -> Element {
                         if saved() == Some(connection.id) {
                             p { role: "status", class: "text-sm text-pos", "Connection updated." }
                         }
-                        div { class: "flex flex-col gap-2 wrap-anywhere",
-                            h3 { class: "text-sm font-medium text-t2", "Shared ledgers" }
-                            for (id, name) in connection.ledgers {
-                                p { key: "{id}", class: "text-sm", "{name}" }
-                            }
-                        }
+                        {shared_ledgers(&connection, &settings.ledgers)}
                         AreaPermissions { permissions: Permissions::Granted(connection.scopes) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn shared_ledgers(connection: &Connection, ledgers: &[LedgerSummary]) -> Element {
+    let shared: Vec<_> = ledgers
+        .iter()
+        .filter(|l| connection.ledgers.contains(&l.id))
+        .collect();
+    let unavailable = connection.ledgers.len() - shared.len();
+    rsx! {
+        div { class: "flex flex-col gap-2",
+            h4 { class: "font-semibold", "Shared ledgers" }
+            ul { class: "@container divide-y divide-line rounded-sm bg-s1 px-3", aria_label: "Shared ledgers",
+                for ledger in shared {
+                    li { key: "{ledger.id}", class: "flex min-h-12 items-center justify-between gap-3 py-2",
+                        {ledger_label(ledger)}
+                        if !connection.current_origin {
+                            span { class: "shrink-0 text-sm text-t3", "Inactive" }
+                        } else if connection.scopes.can_write() && ledger.can_write() {
+                            span { class: "shrink-0 text-sm font-medium text-sun", "Writes enabled" }
+                        } else {
+                            span { class: "shrink-0 text-sm font-medium text-pos", "Read only" }
+                        }
+                    }
+                }
+                if unavailable > 0 {
+                    li { class: "py-3 text-sm text-t3",
+                        if unavailable == 1 { "1 unavailable ledger" } else { "{unavailable} unavailable ledgers" }
                     }
                 }
             }
@@ -246,10 +248,11 @@ fn AccessEditor(
     oncancel: EventHandler<()>,
     onsaved: EventHandler<()>,
 ) -> Element {
-    let ledgers: Vec<_> = ledgers
+    let mut ledgers: Vec<_> = ledgers
         .into_iter()
         .filter(|l| !l.archived || initial.ledgers.contains(&l.id))
         .collect();
+    ledgers.sort_by_key(|l| !initial.ledgers.contains(&l.id));
     let mut draft = use_signal(|| {
         let mut draft = initial.clone();
         draft
@@ -294,21 +297,28 @@ fn AccessEditor(
                     value: selection.name.clone(),
                     oninput: move |name| draft.write().name = name,
                 }
+                fieldset { class: "min-w-0",
+                    legend { class: "mb-2 w-full",
+                        span { class: "flex items-baseline justify-between gap-2",
+                            span { class: "font-semibold", "Ledgers to share" }
+                            span { class: "text-sm text-t3", "{selection.ledgers.len()} selected" }
+                        }
+                    }
+                    if unavailable {
+                        Notice { tone: Tone::Warning, "Unavailable ledgers will be removed when you save." }
+                    }
+                    LedgerChoices {
+                        ledgers,
+                        selected: selection.ledgers.clone(),
+                        ontoggle: move |id| {
+                            let mut change = draft.write();
+                            if !change.ledgers.remove(&id) { change.ledgers.insert(id); }
+                        },
+                    }
+                }
                 AreaPermissions { permissions: Permissions::Edit(draft) }
                 if !selection.scopes.contains(crate::models::mcp::Scope::Ledgers) {
-                    p { class: "text-sm text-t3", "Enable Ledgers so the agent can find your shared ledgers by name." }
-                }
-                h3 { class: "font-semibold", "Ledgers to share" }
-                if unavailable {
-                    Notice { tone: Tone::Warning, "Unavailable ledgers will be removed when you save." }
-                }
-                LedgerChoices {
-                    ledgers,
-                    selected: selection.ledgers.clone(),
-                    ontoggle: move |id| {
-                        let mut change = draft.write();
-                        if !change.ledgers.remove(&id) { change.ledgers.insert(id); }
-                    },
+                    p { class: "text-sm text-t3", "Enable Ledger list so the agent can find shared ledgers by name." }
                 }
                 if let Some(message) = invalid {
                     p { role: "status", class: "text-sm text-sun", "{message}" }
@@ -363,7 +373,7 @@ fn editor_preselects_the_grant_and_offers_every_area() {
                 }
             }
         },
-        (initial, vec![ledger, other]),
+        (initial, vec![other, ledger]),
     );
     dom.rebuild_in_place();
     let html = dioxus::ssr::render(&dom);
@@ -375,6 +385,9 @@ fn editor_preselects_the_grant_and_offers_every_area() {
     };
     assert!(html.contains("value=\"Budget assistant\""));
     assert!(!html.contains(&format!(">{selected}<")));
+    assert!(html.find("Ledgers to share").unwrap() < html.find("Permissions").unwrap());
+    assert!(html.contains("1 selected"));
+    assert!(html.find(&selected.to_string()).unwrap() < html.find(&available.to_string()).unwrap());
     assert!(checked(&selected.to_string()));
     assert!(!checked(&available.to_string()));
     assert!(checked("accounts:read"));

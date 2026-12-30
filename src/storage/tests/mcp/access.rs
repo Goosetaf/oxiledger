@@ -58,7 +58,19 @@ async fn customize_changes_live_access_without_reconnecting() {
         assert_eq!(s.tools(token).await.len(), 5);
         assert_eq!(s.save(&change).await, 200);
         let updated = s.customize(&s.cookie).await;
-        assert!(updated.contains("Writes enabled") && updated.contains("manage_accounts"));
+        assert!(updated.contains("manage_accounts"));
+        let rows: Vec<_> = updated
+            .split("aria-label=\"Shared ledgers\"")
+            .skip(1)
+            .map(|list| list.split_once("</ul>").unwrap().0)
+            .collect();
+        assert_eq!(rows.len(), 2);
+        let expanded = rows.iter().find(|row| row.contains(">Second<")).unwrap();
+        assert_eq!(expanded.matches(">Writes enabled<").count(), 2);
+        assert!(expanded.contains(">EUR<"));
+        let unchanged = rows.iter().find(|row| !row.contains(">Second<")).unwrap();
+        assert_eq!(unchanged.matches(">Read only<").count(), 1);
+        assert!(!unchanged.contains(">Writes enabled<"));
         assert_eq!(s.tools(token).await.len(), 8);
         assert_eq!(s.tools(&other).await.len(), 5);
         assert_eq!(
@@ -408,6 +420,12 @@ async fn archived_ledgers_can_stay_shared_after_renaming() {
             ledgers: [ledger].into(),
         };
         assert_eq!(s.save(&change).await, 200);
+        let page = s.customize(&s.cookie).await;
+        assert!(
+            page.contains(">History<")
+                && page.contains(">Archived<")
+                && page.contains(">Read only<")
+        );
         assert!(!s
             .call(&token, "list_accounts", json!({"ledger_id":ledger}))
             .await
