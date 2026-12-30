@@ -1,13 +1,13 @@
 use super::{
     detail::{disconnect_bank_account, BankAccountDetail},
     list::{
-        delete_bank_account, lazy_sync_bank_account, list_bank_accounts, sync_bank_account,
-        BankAccounts,
+        delete_bank_account, lazy_sync_bank_account, list_bank_accounts, sync_all_bank_accounts,
+        sync_bank_account, BankAccounts,
     },
 };
 use crate::{
     components::ui::{ListDetail, Page, Tone},
-    models::bank_sync::{BankAccountSummary, LazySyncOutcome},
+    models::bank_sync::{AccountSyncResult, BankAccountSummary, LazySyncOutcome, SyncResult},
     Route,
 };
 use dioxus::{fullstack::Loader, prelude::*};
@@ -36,6 +36,7 @@ impl Action {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum NoticeSource {
     LazySyncFailure,
+    SyncAll,
     Other,
 }
 
@@ -47,6 +48,61 @@ pub(super) struct AccountNotice {
 }
 
 impl AccountNotice {
+    fn sync(result: Result<SyncResult, String>) -> Self {
+        match result {
+            Ok(result) => {
+                let tone = if result.rejected_count > 0 {
+                    Tone::Warning
+                } else {
+                    Tone::Success
+                };
+                Self::other(tone, result.summary_message())
+            }
+            Err(message) => Self::other(Tone::Error, message),
+        }
+    }
+
+    fn sync_all(accounts: &[BankAccountSummary], results: &[AccountSyncResult]) -> Self {
+        if results.is_empty() {
+            return Self::other(Tone::Info, "No connected accounts to sync.");
+        }
+        let mut failed = Vec::new();
+        let mut rejected = 0u64;
+        let mut imported = 0u64;
+        for outcome in results {
+            match &outcome.result {
+                Ok(result) => {
+                    imported += u64::from(result.new_count);
+                    rejected += u64::from(result.rejected_count);
+                }
+                Err(_) => failed.push(
+                    accounts
+                        .iter()
+                        .find(|account| account.id == outcome.id)
+                        .map_or("Unknown account", BankAccountSummary::display_name),
+                ),
+            }
+        }
+        let total = results.len();
+        let synced = total - failed.len();
+        let mut message =
+            format!("Accounts synced: {synced} of {total}. New transactions: {imported}.");
+        if rejected > 0 {
+            message.push_str(&format!(" Rejected transactions: {rejected}."));
+        }
+        if !failed.is_empty() {
+            message.push_str(&format!(" Failed to sync: {}.", failed.join(", ")));
+        }
+        let tone = if synced == 0 {
+            Tone::Error
+        } else if rejected > 0 || !failed.is_empty() {
+            Tone::Warning
+        } else {
+            Tone::Success
+        };
+        Self::other(tone, message)
+    }
+
     pub(super) fn other(tone: Tone, message: impl Into<String>) -> Self {
         Self {
             source: NoticeSource::Other,
@@ -64,15 +120,27 @@ impl AccountNotice {
     }
 }
 
+pub(super) enum SyncAllState {
+    Idle,
+    Running,
+    Finished(AccountNotice),
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct BankAccountsContext {
     pub(super) accounts: Loader<Vec<BankAccountSummary>>,
     pub(super) notices: Signal<HashMap<Uuid, AccountNotice>>,
     pub(super) run: Callback<(Uuid, Action)>,
+    pub(super) sync_all: Callback<()>,
+    pub(super) sync_all_state: Signal<SyncAllState>,
     running: Signal<HashMap<Uuid, Action>>,
 }
 
 impl BankAccountsContext {
+    pub(super) fn busy(&self) -> bool {
+        !self.running.read().is_empty()
+    }
+
     pub(super) fn action(&self, id: Uuid) -> Option<Action> {
         self.running.read().get(&id).copied()
     }
@@ -116,33 +184,76 @@ pub fn BankAccountsLayout() -> Element {
     let mut accounts = use_loader(list_bank_accounts)?;
     let mut running = use_signal(HashMap::new);
     let mut notices = use_signal(HashMap::new);
+    let mut sync_all_state = use_signal(|| SyncAllState::Idle);
+    let sync_all = use_callback(move |()| {
+        if !running.peek().is_empty() {
+            return;
+        }
+        let ids: Vec<_> = accounts
+            .read()
+            .iter()
+            .filter(|account| account.can_sync())
+            .map(|account| account.id)
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        sync_all_state.set(SyncAllState::Running);
+        {
+            let mut notices = notices.write();
+            let mut running = running.write();
+            for &id in &ids {
+                notices.remove(&id);
+                running.insert(id, Action::Sync(SyncTrigger::Manual));
+            }
+        }
+        spawn(async move {
+            let summary = match sync_all_bank_accounts().await {
+                Ok(results) => {
+                    let summary = AccountNotice::sync_all(&accounts.read(), &results);
+                    let mut notices = notices.write();
+                    for outcome in results {
+                        let notice = AccountNotice {
+                            source: NoticeSource::SyncAll,
+                            ..AccountNotice::sync(outcome.result)
+                        };
+                        notices.insert(outcome.id, notice);
+                    }
+                    accounts.restart();
+                    summary
+                }
+                Err(err) => AccountNotice::other(Tone::Error, err.to_string()),
+            };
+            running.with_mut(|running| {
+                for id in ids {
+                    running.remove(&id);
+                }
+            });
+            sync_all_state.set(SyncAllState::Finished(summary));
+        });
+    });
     let run = use_callback(move |(id, action): (Uuid, Action)| {
         if running.peek().contains_key(&id) {
             return;
         }
         if action != Action::Sync(SyncTrigger::Lazy) {
+            if matches!(*sync_all_state.peek(), SyncAllState::Finished(_)) {
+                sync_all_state.set(SyncAllState::Idle);
+            }
             notices.write().remove(&id);
         }
         running.write().insert(id, action);
         spawn(async move {
             let (refresh, notice_update) = match action {
-                Action::Sync(SyncTrigger::Manual) => match sync_bank_account(id, Some(true)).await {
-                    Ok(result) => {
-                        let tone = if result.rejected_count > 0 {
-                            Tone::Warning
-                        } else {
-                            Tone::Success
-                        };
-                        (
-                            true,
-                            NoticeUpdate::Set(AccountNotice::other(tone, result.summary_message())),
-                        )
-                    }
-                    Err(err) => (
-                        false,
-                        NoticeUpdate::Set(AccountNotice::other(Tone::Error, err.to_string())),
-                    ),
-                },
+                Action::Sync(SyncTrigger::Manual) => {
+                    let result = sync_bank_account(id, Some(true))
+                        .await
+                        .map_err(|err| err.to_string());
+                    (
+                        result.is_ok(),
+                        NoticeUpdate::Set(AccountNotice::sync(result)),
+                    )
+                }
                 Action::Sync(SyncTrigger::Lazy) => match lazy_sync_bank_account(id).await {
                     Ok(LazySyncOutcome::Synced(result)) => {
                         let update = if result.rejected_count > 0 {
@@ -219,6 +330,8 @@ pub fn BankAccountsLayout() -> Element {
         accounts,
         notices,
         run,
+        sync_all,
+        sync_all_state,
         running,
     });
 
@@ -260,5 +373,44 @@ pub fn BankAccountsLayout() -> Element {
             },
             BankAccounts { selected }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_all_reports_imports_rejections_and_partial_failures() {
+        let mut results = vec![AccountSyncResult {
+            id: Uuid::new_v4(),
+            result: Ok(SyncResult {
+                new_count: 2,
+                ..Default::default()
+            }),
+        }];
+        assert!(AccountNotice::sync_all(&[], &results).tone == Tone::Success);
+
+        results.push(AccountSyncResult {
+            id: Uuid::new_v4(),
+            result: Ok(SyncResult {
+                new_count: 3,
+                rejected_count: 1,
+                ..Default::default()
+            }),
+        });
+        let warning = AccountNotice::sync_all(&[], &results);
+        assert!(warning.tone == Tone::Warning);
+        assert!(warning.message.contains("Rejected transactions: 1"));
+
+        results.push(AccountSyncResult {
+            id: Uuid::new_v4(),
+            result: Err("Bank unavailable".into()),
+        });
+        let partial = AccountNotice::sync_all(&[], &results);
+        assert!(partial.tone == Tone::Warning);
+        assert!(partial.message.contains("2 of 3"));
+        assert!(partial.message.contains("New transactions: 5"));
+        assert!(AccountNotice::sync_all(&[], &results[2..]).tone == Tone::Error);
     }
 }
