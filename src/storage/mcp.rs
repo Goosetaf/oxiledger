@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::StorageResult;
-use crate::models::mcp::Scopes;
+use crate::models::mcp::{AccessChange, Scopes};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClientMetadata {
@@ -17,6 +17,9 @@ pub struct ClientMetadata {
 
 #[derive(Clone)]
 pub struct Grant {
+    pub resource: String,
+    pub name: String,
+    pub version: i32,
     pub id: Uuid,
     pub user: Uuid,
     pub client: Uuid,
@@ -50,9 +53,9 @@ pub trait McpRepository: Send + Sync {
         -> StorageResult<Option<ClientMetadata>>;
     async fn issue(
         &self,
-        resource: String,
         grant: Grant,
         metadata: ClientMetadata,
+        requested: Scopes,
         tokens: TokenHashes,
     ) -> StorageResult<()>;
     async fn rotate(
@@ -65,5 +68,11 @@ pub trait McpRepository: Send + Sync {
     ) -> StorageResult<Option<Scopes>>;
     async fn authenticate(&self, resource: String, access: String) -> StorageResult<Option<Grant>>;
     async fn connections(&self, user: Uuid) -> StorageResult<Vec<Grant>>;
+    async fn update_access(
+        &self,
+        user: Uuid,
+        resource: String,
+        change: AccessChange,
+    ) -> StorageResult<()>;
     async fn revoke(&self, user: Uuid, grant: Uuid) -> StorageResult<()>;
 }

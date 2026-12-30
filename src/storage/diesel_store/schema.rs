@@ -311,6 +311,11 @@ diesel::table! {
         access_expires_at -> DbTimestamp,
         refresh_hash -> Text,
         refresh_expires_at -> DbTimestamp,
+        access_version -> Integer,
+        issued_scope -> Nullable<Text>,
+        initial_scope -> Nullable<Text>,
+        requested_scope -> Nullable<Text>,
+        name -> Text,
     }
 }
 

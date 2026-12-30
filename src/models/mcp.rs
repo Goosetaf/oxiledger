@@ -21,7 +21,6 @@ impl Scope {
         Self::BankImports,
     ];
 
-    #[cfg(feature = "server")]
     pub const ALL: [Self; 7] = [
         Self::Ledgers,
         Self::Accounts,
@@ -100,21 +99,61 @@ impl Scopes {
     pub fn can_write(&self) -> bool {
         self.contains(Scope::WriteAccounts) || self.contains(Scope::WriteTransactions)
     }
+
+    pub fn all() -> Self {
+        Self(Scope::ALL.into())
+    }
+
+    pub fn set_access(&mut self, area: Scope, level: Option<Scope>) {
+        self.0.remove(&area);
+        if let Some(write) = area.write() {
+            self.0.remove(&write);
+        }
+        if let Some(scope) = level {
+            self.0.extend([area, scope]);
+        }
+    }
+
+    pub fn validation_error(&self) -> Option<&'static str> {
+        if self.0.is_empty() {
+            return Some("Select at least one area.");
+        }
+        if Scope::READ
+            .into_iter()
+            .any(|area| area.write().is_some_and(|w| self.contains(w)) && !self.contains(area))
+        {
+            return Some("Write access requires read access to the same area.");
+        }
+        if self.contains(Scope::LinkImports) && !self.contains(Scope::WriteTransactions) {
+            return Some("To link imports, set Transactions to Write.");
+        }
+        None
+    }
+
+    pub fn read_only() -> Self {
+        Self(Scope::READ.into())
+    }
 }
 
 #[cfg(feature = "server")]
 impl Scopes {
-    pub fn read_only() -> Self {
-        Self(Scope::READ.into())
-    }
-
-    pub fn requested_reads(&self) -> Self {
-        Self(
-            Scope::READ
-                .into_iter()
-                .filter(|area| self.contains(*area))
-                .collect(),
-        )
+    pub fn from_choices<'a>(choice: impl Fn(&str) -> Option<&'a str>) -> Option<Self> {
+        let mut scopes = Self(BTreeSet::new());
+        for area in Scope::READ {
+            let level = match choice(area.scope()) {
+                None | Some("") => continue,
+                Some(value) if value == area.scope() => area,
+                Some(value) => {
+                    let write = area.write()?;
+                    if value != format!("{} {}", area.scope(), write.scope()) {
+                        return None;
+                    }
+                    write
+                }
+            };
+            scopes.set_access(area, Some(level));
+        }
+        scopes.validation_error().is_none().then_some(scopes)
     }
 
     pub fn parse(scope: &str) -> Option<Self> {
@@ -125,19 +164,10 @@ impl Scopes {
         Self::from_names(scope.split(' ').filter(|name| Scope::named(name).is_some()))
     }
 
-    pub fn from_names<'a>(names: impl Iterator<Item = &'a str>) -> Option<Self> {
+    fn from_names<'a>(names: impl Iterator<Item = &'a str>) -> Option<Self> {
         let areas = names.map(Scope::named).collect::<Option<BTreeSet<_>>>()?;
         let scopes = Self(areas);
-        let valid = !scopes.0.is_empty()
-            && Scope::READ.into_iter().all(|read| {
-                !read.write().is_some_and(|w| scopes.contains(w)) || scopes.contains(read)
-            })
-            && (!scopes.contains(Scope::LinkImports) || scopes.contains(Scope::WriteTransactions));
-        valid.then_some(scopes)
-    }
-
-    pub fn is_subset(&self, other: &Self) -> bool {
-        self.0.is_subset(&other.0)
+        scopes.validation_error().is_none().then_some(scopes)
     }
 
     pub fn permits(&self, tool: &str) -> bool {
@@ -152,5 +182,30 @@ impl Scopes {
             .map(|area| area.scope())
             .collect::<Vec<_>>()
             .join(" ")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessChange {
+    pub name: String,
+    pub id: uuid::Uuid,
+    pub version: i32,
+    pub ledgers: BTreeSet<uuid::Uuid>,
+    pub scopes: Scopes,
+}
+
+pub const AGENT_NAME_LIMIT: usize = 64;
+
+pub fn agent_name_error(name: &str) -> Option<&'static str> {
+    (name.chars().any(char::is_control) || name.encode_utf16().count() > AGENT_NAME_LIMIT)
+        .then_some("Use a single line of up to 64 characters for the agent name.")
+}
+
+impl AccessChange {
+    pub fn validation_error(&self) -> Option<&'static str> {
+        if !(1..=64).contains(&self.ledgers.len()) {
+            return Some("Select between 1 and 64 ledgers.");
+        }
+        agent_name_error(&self.name).or_else(|| self.scopes.validation_error())
     }
 }

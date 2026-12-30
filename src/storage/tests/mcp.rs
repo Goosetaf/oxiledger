@@ -109,12 +109,16 @@ impl Server {
     }
 
     fn authorize_scopes(&self, client: &str, scopes: &str) -> reqwest::RequestBuilder {
+        self.authorize_without_scope(client)
+            .query(&[("scope", scopes)])
+    }
+
+    fn authorize_without_scope(&self, client: &str) -> reqwest::RequestBuilder {
         self.http.get(self.url("/oauth/authorize")).query(&[
             ("resource", self.url("/mcp").as_str()),
             ("client_id", client),
             ("redirect_uri", CALLBACK),
             ("response_type", "code"),
-            ("scope", scopes),
             ("state", "return"),
             ("code_challenge_method", "S256"),
             (
@@ -724,6 +728,7 @@ async fn distinguish_duplicate_ledger_names_in_consent_and_revocation() {
     let user = user(&db, "owner").await;
     let a = shared_ledger(&db, user, "Home", "EUR").await.id;
     let b = shared_ledger(&db, user, "Home", "EUR").await.id;
+    shared_ledger(&db, user, "Home (2)", "EUR").await;
     let s = Server::start(&db, user).await;
     let first = s.connect(a).await;
     let second = s.connect(b).await;
@@ -739,13 +744,16 @@ async fn distinguish_duplicate_ledger_names_in_consent_and_revocation() {
         .unwrap();
     let connections = s.customize(&s.cookie).await;
     for id in [a, b] {
-        assert!(page.contains(&format!(">{id}<")));
-        assert!(connections.contains(&format!(">{id}<")));
+        assert!(!page.contains(&format!(">{id}<")));
+        assert!(!connections.contains(&format!(">{id}<")));
+    }
+    for label in ["Home (1)", "Home (3)"] {
+        assert!(page.contains(label) && connections.contains(label));
     }
     let grant = connections
         .split("<form")
         .skip(1)
-        .find(|s| s.contains(&a.to_string()))
+        .find(|s| s.contains("Home (1)"))
         .unwrap();
     s.http
         .post(s.url("/customize/mcp/revoke"))
@@ -920,6 +928,7 @@ async fn empty_consent_allows_retrying_the_same_form() {
             .form(
                 &[
                     ("request", nonce),
+                    ("name", "My assistant"),
                     ("decision", "allow"),
                     ("ledger", ledger),
                     ("ledgers:read", "ledgers:read"),
@@ -936,6 +945,7 @@ async fn empty_consent_allows_retrying_the_same_form() {
     let retry_form = first.text().await.unwrap();
     assert!(retry_form.contains("Select between 1 and 64 ledgers."));
     assert_eq!(field(&retry_form, "request"), nonce);
+    assert!(retry_form.contains("value=\"My assistant\""));
     assert!(retry_form.contains("value=\"ledgers:read\" checked="));
 }
 
@@ -1023,8 +1033,10 @@ async fn oauth_refresh_respects_expiry_and_only_one_exchange_can_win() {
         for (access, refresh, days) in [("old", "expired", -1), ("recent", "usable", 1)] {
             db.mcp
                 .issue(
-                    s.url("/mcp"),
                     Grant {
+                        resource: s.url("/mcp"),
+                        name: String::new(),
+                        version: 0,
                         client,
                         id: Uuid::new_v4(),
                         user,
@@ -1033,6 +1045,7 @@ async fn oauth_refresh_respects_expiry_and_only_one_exchange_can_win() {
                         redirect: CALLBACK.into(),
                     },
                     metadata.clone(),
+                    Scopes::read_only(),
                     TokenHashes {
                         access: digest(access),
                         access_expires_at: Utc::now() - Duration::days(2),
@@ -1175,7 +1188,7 @@ async fn check_area_access(db: Storage) {
                 ("client_id", client),
                 ("refresh_token", refresh),
                 ("resource", &s.url("/mcp")),
-                ("scope", ALL_SCOPES),
+                ("scope", WRITE_SCOPES),
             ])
             .send()
             .await
@@ -1266,7 +1279,11 @@ async fn check_advertised_scopes(db: Storage) {
         assert_eq!(response.status(), 200);
         let page = response.text().await.unwrap();
         assert_eq!(page.matches(">Write<").count(), 3);
-        assert_eq!(page.matches("value=\"\" checked=").count(), 4);
+        assert!(page.contains("value=\"ledgers:read\" checked="));
+        for area in ["accounts", "transactions", "bank_imports"] {
+            assert!(page.contains(&format!("value=\"{area}:read {area}:write\" checked=")));
+        }
+        assert_eq!(page.matches("checked=").count(), 4);
         let code = s.approve_scopes(&page, ledger, granted).await;
         let issued = s
             .exchange(client, &code, VERIFIER, &s.url("/mcp"))
@@ -1329,13 +1346,21 @@ async fn unknown_scopes_are_ignored_beside_a_known_one() {
             .unwrap();
         assert_eq!(response.status(), if areas > 0 { 200 } else { 400 });
         let page = response.text().await.unwrap();
-        assert_eq!(page.matches("role=\"radiogroup\"").count(), areas);
+        if areas > 0 {
+            assert_eq!(page.matches("role=\"radiogroup\"").count(), 4);
+            assert_eq!(page.matches("value=\"\" checked=").count(), 4 - areas);
+            assert!(page.contains("value=\"accounts:read\" checked="));
+            assert_eq!(
+                page.contains("value=\"transactions:read\" checked="),
+                areas == 2
+            );
+        }
         assert_eq!(page.contains("invalid_scope"), areas == 0);
     }
 }
 
 #[tokio::test]
-async fn consent_cannot_exceed_the_request_and_requires_an_area() {
+async fn owners_can_grant_any_area_and_must_choose_at_least_one() {
     let db = Storage::connect(":memory:").await.unwrap();
     let (user, ledger) = user_ledger(&db, "limited").await;
     let s = Server::start(&db, user).await;
@@ -1365,14 +1390,18 @@ async fn consent_cannot_exceed_the_request_and_requires_an_area() {
         .text()
         .await
         .unwrap();
-    assert_eq!(page.matches("role=\"radiogroup\"").count(), 1);
-    assert!(page.contains("list_accounts") && !page.contains("search_transactions"));
+    assert_eq!(page.matches("role=\"radiogroup\"").count(), 4);
+    assert!(page.contains("list_accounts") && page.contains("search_transactions"));
+    assert!(page.contains("value=\"accounts:read\" checked="));
+    assert_eq!(page.matches("value=\"\" checked=").count(), 3);
+    assert_eq!(page.matches("checked=").count(), 4);
     let ledger_id = ledger.to_string();
     let nonce = field(&page, "request");
-    for (scope, status) in [
-        (Some("transactions:read"), 403),
-        (Some("accounts:write"), 400),
-        (None, 400),
+    for scope in [
+        Some("transactions:read"),
+        Some("accounts:write"),
+        Some("unknown"),
+        None,
     ] {
         let mut fields = vec![
             ("request", nonce),
@@ -1391,22 +1420,23 @@ async fn consent_cannot_exceed_the_request_and_requires_an_area() {
             .send()
             .await
             .unwrap();
-        assert_eq!(response.status(), status);
+        assert_eq!(response.status(), 400);
         if scope.is_none() {
             let retry = response.text().await.unwrap();
             assert!(retry.contains("Select at least one area."));
             assert_eq!(field(&retry, "request"), nonce);
-            assert_eq!(retry.matches("checked=").count(), 2);
+            assert_eq!(retry.matches("value=\"\" checked=").count(), 4);
+            assert_eq!(retry.matches("checked=").count(), 5);
         }
     }
-    let code = s.approve_scopes(&page, ledger, "accounts:read").await;
+    let code = s.approve_scopes(&page, ledger, WRITE_SCOPES).await;
     let tokens = s
         .exchange(client, &code, VERIFIER, &s.url("/mcp"))
         .await
         .json::<Value>()
         .await
         .unwrap();
-    assert_eq!(tokens["scope"], "accounts:read");
+    assert_eq!(tokens["scope"], WRITE_SCOPES);
 }
 
 #[tokio::test]
@@ -1446,23 +1476,37 @@ async fn permission_matrix_matches_discovery_in_consent_and_customize() {
             .split_once("</details>")
             .unwrap()
             .0;
-        assert!(matrix.contains(">Read<") && !matrix.contains(">Write<"));
+        assert!(matrix.contains(">Read<"));
         assert!(matrix.contains(">View tools<"));
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
             assert_eq!(matrix.matches(name).count(), 1, "{name}");
         }
         let accounts = matrix
+            .split_once("<details")
+            .unwrap()
+            .1
             .split("<h4")
             .skip(1)
-            .find(|section| section.contains("Accounts"))
+            .find(|section| {
+                section
+                    .split_once("</h4>")
+                    .is_some_and(|(heading, _)| heading.contains("Accounts"))
+            })
             .unwrap();
         assert!(accounts.contains("list_accounts") && accounts.contains("get_account_activity"));
     }
     assert_eq!(consent.matches(">None<").count(), 4);
-    assert!(consent.contains("It cannot make changes."));
-    assert!(consent.contains(">All read<") && !consent.contains(">All write<"));
-    assert!(page.contains("revoke access and reconnect"));
+    assert_eq!(consent.matches(">Write<").count(), 3);
+    for scope in ALL_SCOPES.split(' ') {
+        assert!(consent.contains(&format!("value=\"{scope}\" checked=")));
+    }
+    assert_eq!(consent.matches("checked=").count(), 4);
+    assert!(consent.contains("without asking you again"));
+    assert!(consent.contains("manage_accounts"));
+    assert!(!page.contains(">Write<") && !page.contains("manage_accounts"));
+    assert!(consent.contains(">All read<") && consent.contains(">All write<"));
+    assert!(page.contains(">Edit access<"));
     assert_eq!(consent.matches("role=\"radiogroup\"").count(), 4);
     assert!(!page.contains("role=\"radiogroup\""));
 }
@@ -1524,8 +1568,10 @@ async fn customize_identifies_clients_with_the_same_callback_and_ledger() {
     assert!(agents.contains("id=\"agents\"") && agents.contains(">Agents<"));
     assert!(page.contains(&s.url("/mcp")));
     for client in [first, second] {
-        assert!(page.contains(&format!(">{client}<")));
+        assert!(!page.contains(&format!(">{client}<")));
     }
+    assert!(page.contains("Local agent (1)") && page.contains("Local agent (2)"));
+    assert!(!page.contains("Client ID") && !page.contains(CALLBACK));
 }
 
 #[tokio::test]
@@ -1645,4 +1691,5 @@ async fn registration_pressure_preserves_pending_consent_and_codes() {
     }
 }
 
+mod access;
 mod writes;

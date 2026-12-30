@@ -1,0 +1,2 @@
+ALTER TABLE mcp_grants ADD COLUMN name TEXT NOT NULL DEFAULT '';
+ALTER TABLE mcp_grants ADD COLUMN initial_scope TEXT;

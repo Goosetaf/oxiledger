@@ -17,7 +17,7 @@ use tower_cookies::Cookies;
 use uuid::Uuid;
 
 use crate::{
-    models::mcp::{Scope, Scopes},
+    models::mcp::{agent_name_error, Scope, Scopes},
     server::auth,
     storage::{
         mcp::{ClientMetadata, Grant, TokenHashes},
@@ -52,12 +52,13 @@ fn server_error(_: StorageError) -> Error {
 
 #[derive(Clone)]
 struct Code {
+    requested: Scopes,
     metadata: ClientMetadata,
     grant: Grant,
     challenge: String,
 }
 
-pub(super) struct Issuer {
+pub(crate) struct Issuer {
     pub origin: String,
     pub authority: String,
     pending: Cache<Uuid, (Uuid, Approval)>,
@@ -145,7 +146,7 @@ impl Issuer {
         Some(digest(token))
     }
 
-    pub(super) fn same_origin(&self, headers: &HeaderMap) -> Result<(), StatusCode> {
+    pub(crate) fn same_origin(&self, headers: &HeaderMap) -> Result<(), StatusCode> {
         if headers.get_all(header::ORIGIN).iter().count() == 1
             && headers
                 .get(header::ORIGIN)
@@ -293,8 +294,8 @@ pub(super) async fn authorize(
         (None, [only]) => only.clone(),
         _ => return Err(invalid("invalid_request")),
     };
-    let requested = match q.scope {
-        Some(scope) => Scopes::parse_known(&scope),
+    let requested = match q.scope.as_deref() {
+        Some(scope) => Scopes::parse_known(scope),
         None => Some(metadata.scopes.clone()),
     };
     let error = if q.resource != s.resource() {
@@ -320,7 +321,7 @@ pub(super) async fn authorize(
     let requested = requested.ok_or_else(|| invalid("invalid_scope"))?;
     let approval = Approval {
         metadata,
-        requested: requested.clone(),
+        requested,
         client_id: q.client_id,
         redirect_uri: callback,
         state: q.state,
@@ -338,8 +339,12 @@ pub(super) async fn authorize(
         .ok_or_else(|| invalid("server_error"))?;
     let nonce = Uuid::new_v4();
     let redirect = web_url(&approval.redirect_uri).ok_or_else(|| invalid("invalid_request"))?;
+    let selection = q.scope.map(|_| views::Selection {
+        scopes: Some(approval.requested.clone()),
+        ..Default::default()
+    });
     s.pending.insert(nonce, (user, approval));
-    Ok(views::consent(current, &redirect, nonce, requested, None))
+    Ok(views::consent(current, &redirect, nonce, selection))
 }
 
 pub(super) async fn consent(
@@ -353,7 +358,7 @@ pub(super) async fn consent(
     let user = auth::require_auth(&db, &cookies)
         .await
         .map_err(|_| StatusCode::UNAUTHORIZED)?;
-    let value = |key| {
+    let value = |key: &str| {
         fields
             .iter()
             .find(|(k, _)| k == key)
@@ -385,31 +390,33 @@ pub(super) async fn consent(
         return Ok(views::outcome(&url, None));
     }
     let scopes = match decision {
-        Some("all_read") => Some(pending.requested.requested_reads()),
-        Some("all_write") if pending.requested.can_write() => Some(pending.requested.clone()),
-        Some("allow") => Scopes::from_names(
-            Scope::READ
-                .into_iter()
-                .filter_map(|area| value(area.scope()))
-                .flat_map(str::split_ascii_whitespace),
-        ),
+        Some("all_read") => Some(Scopes::read_only()),
+        Some("all_write") => Some(Scopes::all()),
+        Some("allow") => Scopes::from_choices(value),
         _ => return Err(StatusCode::BAD_REQUEST),
     };
-    if scopes
-        .as_ref()
-        .is_some_and(|set| !set.is_subset(&pending.requested))
-    {
-        return Err(StatusCode::FORBIDDEN);
-    }
+    let name = value("name").unwrap_or_default();
     let approving = decision == Some("allow");
-    let invalid_ledgers = approving && !(1..=64).contains(&ledgers.len());
-    if !approving || scopes.is_none() || invalid_ledgers {
-        let current = db
-            .users
-            .find_current(user)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-            .ok_or(StatusCode::UNAUTHORIZED)?;
+    let current = db
+        .users
+        .find_current(user)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let ledger_error = if approving && !(1..=64).contains(&ledgers.len()) {
+        Some("Select between 1 and 64 ledgers.")
+    } else if scopes.as_ref().is_some_and(Scopes::can_write)
+        && current
+            .ledgers
+            .iter()
+            .any(|l| ledgers.contains(&l.id) && !l.can_write())
+    {
+        Some("To grant Write access, select only ledgers you can edit.")
+    } else {
+        None
+    };
+    if !approving || scopes.is_none() || ledger_error.is_some() || agent_name_error(name).is_some()
+    {
         let redirect = web_url(&pending.redirect_uri).ok_or(StatusCode::BAD_REQUEST)?;
         return Ok((
             if approving {
@@ -421,11 +428,11 @@ pub(super) async fn consent(
                 current,
                 &redirect,
                 nonce,
-                pending.requested,
                 Some(views::Selection {
+                    name: name.to_owned(),
                     ledgers,
                     scopes,
-                    invalid_ledgers,
+                    ledger_error,
                 }),
             ),
         )
@@ -433,16 +440,10 @@ pub(super) async fn consent(
     }
     let scopes = scopes.ok_or(StatusCode::BAD_REQUEST)?;
     let (_, q) = consume(&s.pending, &nonce).ok_or(StatusCode::BAD_REQUEST)?;
-    let allowed = db
-        .ledgers
-        .list_for_user(user, false)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    if !ledgers.iter().all(|id| {
-        allowed
-            .iter()
-            .any(|l| l.id == *id && (!scopes.can_write() || l.can_write()))
-    }) {
+    if !ledgers
+        .iter()
+        .all(|id| current.ledgers.iter().any(|l| l.id == *id))
+    {
         return Err(StatusCode::FORBIDDEN);
     }
     let code = secret();
@@ -451,6 +452,9 @@ pub(super) async fn consent(
         digest(&code),
         Code {
             grant: Grant {
+                resource: s.resource(),
+                name: name.trim().to_owned(),
+                version: 0,
                 user,
                 ledgers,
                 scopes,
@@ -458,6 +462,7 @@ pub(super) async fn consent(
                 client: q.client_id,
                 redirect: q.redirect_uri,
             },
+            requested: q.requested,
             metadata: q.metadata,
             challenge: q.code_challenge,
         },
@@ -500,7 +505,7 @@ pub(super) async fn token(
     }
     let requested = q
         .scope
-        .map(|scope| Scopes::parse(&scope).ok_or_else(|| invalid("invalid_scope")))
+        .map(|scope| Scopes::parse_known(&scope).ok_or_else(|| invalid("invalid_scope")))
         .transpose()?;
     let access = secret();
     let refresh = secret();
@@ -529,11 +534,11 @@ pub(super) async fn token(
                 return Err(invalid("invalid_grant"));
             }
             let scopes = code.grant.scopes.clone();
-            if requested.is_some_and(|set| set != scopes) {
+            if requested.is_some_and(|set| set != scopes && set != code.requested) {
                 return Err(invalid("invalid_scope"));
             }
             db.mcp
-                .issue(q.resource, code.grant, code.metadata, tokens)
+                .issue(code.grant, code.metadata, code.requested, tokens)
                 .await
                 .map_err(server_error)?;
             scopes
@@ -611,6 +616,9 @@ async fn expired_code_is_rejected_without_cache_maintenance() {
         digest(&code),
         Code {
             grant: Grant {
+                resource: resource.clone(),
+                name: String::new(),
+                version: 0,
                 user: Uuid::new_v4(),
                 client,
                 ledgers: HashSet::new(),
@@ -618,6 +626,7 @@ async fn expired_code_is_rejected_without_cache_maintenance() {
                 id: Uuid::new_v4(),
                 redirect: "https://client.example.org".into(),
             },
+            requested: Scopes::read_only(),
             metadata: ClientMetadata {
                 callbacks: vec!["https://client.example.org".into()],
                 scopes: Scopes::read_only(),
