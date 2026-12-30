@@ -15,3 +15,7 @@ Try to encapsulate things *where it makes sense*. Keep things to modules channel
 ## Designing Systems
 
 When you write systems, channel both "yagni" and "measure twice, cut once". Aim for the simplest possible model that makes the correct behaviour unsurprising.
+
+## Pull Requests
+
+When opening or updating a pull request that changes the UI, **always** embed screenshots fo the change UI in the PR description at the bottom. These screenshots should show the before (if appropriate) and after, or just the new screen(s). Do not go overboard with screenshots, aim for as few as possible, that show the main changes and critical flows. Show it for both desktop and mobile. Add it under a `## Screenshots` section. Make sure the screenshots are not part of the feature branch, but instead can be pushed to a combined `docs/pr-screenshots` branch to hold all the screenshots. Verify the images load and refresh them after any visual changes.
