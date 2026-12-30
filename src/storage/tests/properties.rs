@@ -280,7 +280,7 @@ fn overlapping_bank_syncs_import_each_transaction_exactly_once() {
                     .collect();
                 let result = storage
                     .bank_transactions
-                    .import(user_id, bank_account_id, "EUR", batch, None, true)
+                    .import(user_id, bank_account_id, "EUR", bank_statement(batch), None, true)
                     .await
                     .unwrap();
 

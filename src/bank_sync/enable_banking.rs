@@ -3,7 +3,7 @@ use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use reqwest::Client;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use std::str::FromStr;
+use std::{str::FromStr, time::Duration};
 
 use super::{
     error::BankSyncError,
@@ -14,6 +14,10 @@ use super::{
 
 const SANDBOX_BASE_URL: &str = "https://api.enablebanking.com";
 const PRODUCTION_BASE_URL: &str = "https://api.enablebanking.com";
+
+const FIRST_EMPTY_PAGE_DELAY: Duration = Duration::from_secs(1);
+const LONGEST_EMPTY_PAGE_DELAY: Duration = Duration::from_secs(30);
+const ALL_PAGES_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug, Serialize)]
 struct JwtClaims {
@@ -68,6 +72,18 @@ impl EnableBankingProvider {
         })
     }
 
+    #[cfg(test)]
+    pub fn for_test(base_url: &str) -> Self {
+        Self {
+            app_id: "test-app".to_string(),
+            encoding_key: EncodingKey::from_rsa_der(include_bytes!(
+                "../testing/bank_signing_key.der"
+            )),
+            base_url: base_url.to_string(),
+            http: Client::new(),
+        }
+    }
+
     pub fn is_configured() -> bool {
         std::env::var("ENABLE_BANKING_APP_ID").is_ok()
             && std::env::var("ENABLE_BANKING_PRIVATE_KEY_PATH").is_ok()
@@ -99,6 +115,66 @@ impl EnableBankingProvider {
             404 => Err(BankSyncError::NotFound(body)),
             429 => Err(BankSyncError::RateLimit),
             _ => Err(BankSyncError::Provider(format!("HTTP {status}: {body}"))),
+        }
+    }
+
+    async fn fetch_page(
+        &self,
+        session_id: &str,
+        account_uid: &str,
+        query: &TransactionsQuery,
+    ) -> Result<TransactionsResponse, BankSyncError> {
+        let jwt = self.make_jwt()?;
+        let resp = self
+            .http
+            .get(format!(
+                "{}/accounts/{account_uid}/transactions",
+                self.base_url
+            ))
+            .query(query)
+            .bearer_auth(&jwt)
+            .header("Session-Id", session_id)
+            .send()
+            .await
+            .map_err(|e| BankSyncError::Http(e.to_string()))?;
+
+        Self::check_response(resp)
+            .await?
+            .json()
+            .await
+            .map_err(|e| BankSyncError::Parse(e.to_string()))
+    }
+
+    async fn fetch_all_pages(
+        &self,
+        session_id: &str,
+        account_uid: &str,
+        since: Option<NaiveDate>,
+    ) -> Result<Vec<EnableBankingTransaction>, BankSyncError> {
+        let mut query = TransactionsQuery {
+            transaction_status: "BOOK",
+            date_from: since,
+            continuation_key: None,
+        };
+        let mut transactions = Vec::new();
+        let mut empty_page_delay = FIRST_EMPTY_PAGE_DELAY;
+
+        loop {
+            let page = self.fetch_page(session_id, account_uid, &query).await?;
+            let is_empty = page.transactions.is_empty();
+            transactions.extend(page.transactions);
+
+            query.continuation_key = page.continuation_key;
+            if query.continuation_key.is_none() {
+                return Ok(transactions);
+            }
+
+            if is_empty {
+                tokio::time::sleep(empty_page_delay).await;
+                empty_page_delay = (empty_page_delay * 2).min(LONGEST_EMPTY_PAGE_DELAY);
+            } else {
+                empty_page_delay = FIRST_EMPTY_PAGE_DELAY;
+            }
         }
     }
 }
@@ -186,10 +262,19 @@ struct AmountValue {
     currency: String,
 }
 
+#[derive(Serialize)]
+struct TransactionsQuery {
+    transaction_status: &'static str,
+    date_from: Option<NaiveDate>,
+    continuation_key: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct TransactionsResponse {
     #[serde(default)]
     transactions: Vec<EnableBankingTransaction>,
+    #[serde(default)]
+    continuation_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -215,8 +300,6 @@ impl TransactionDirection {
 #[derive(Deserialize)]
 struct EnableBankingTransaction {
     #[serde(default)]
-    transaction_id: Option<String>,
-    #[serde(default)]
     entry_reference: Option<String>,
     transaction_amount: AmountValue,
     #[serde(default)]
@@ -236,12 +319,6 @@ struct EnableBankingTransaction {
 }
 
 impl EnableBankingTransaction {
-    fn stable_id(&self) -> Option<String> {
-        self.transaction_id
-            .clone()
-            .or_else(|| self.entry_reference.clone())
-    }
-
     fn date(&self) -> Option<NaiveDate> {
         self.booking_date
             .as_deref()
@@ -452,38 +529,17 @@ impl BankSyncProvider for EnableBankingProvider {
         account_uid: &str,
         since: Option<NaiveDate>,
     ) -> Result<Vec<ProviderTransaction>, BankSyncError> {
-        let jwt = self.make_jwt()?;
-        let mut url = format!(
-            "{}/accounts/{}/transactions?transaction_status=BOOK",
-            self.base_url, account_uid
-        );
-        if let Some(date) = since {
-            url.push_str(&format!("&date_from={}", date.format("%Y-%m-%d")));
-        }
-
-        let resp = self
-            .http
-            .get(&url)
-            .bearer_auth(&jwt)
-            .header("Session-Id", session_id)
-            .send()
-            .await
-            .map_err(|e| BankSyncError::Http(e.to_string()))?;
-
-        let resp = Self::check_response(resp).await?;
-        let data: TransactionsResponse = resp
-            .json()
-            .await
-            .map_err(|e| BankSyncError::Parse(e.to_string()))?;
+        let transactions = tokio::time::timeout(
+            ALL_PAGES_TIMEOUT,
+            self.fetch_all_pages(session_id, account_uid, since),
+        )
+        .await
+        .map_err(|_| {
+            BankSyncError::Provider("The bank took too long to return every transaction".into())
+        })??;
 
         let mut results = Vec::new();
-        for (i, t) in data.transactions.into_iter().enumerate() {
-            let external_id = match t.stable_id() {
-                Some(id) => id,
-                None => {
-                    format!("{}_{}", account_uid, i)
-                }
-            };
+        for t in transactions {
             let date = match t.date() {
                 Some(d) => d,
                 None => continue,
@@ -494,7 +550,7 @@ impl BankSyncProvider for EnableBankingProvider {
             };
             let (original_amount, original_currency) = t.original_purchase(amount);
             results.push(ProviderTransaction {
-                external_id,
+                external_id: t.entry_reference.clone(),
                 date,
                 amount,
                 currency: t.transaction_amount.currency.clone(),
