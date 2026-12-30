@@ -137,13 +137,23 @@ impl Scopes {
 
 #[cfg(feature = "server")]
 impl Scopes {
-    pub fn requested_reads(&self) -> Self {
-        Self(
-            Scope::READ
-                .into_iter()
-                .filter(|area| self.contains(*area))
-                .collect(),
-        )
+    pub fn from_choices<'a>(choice: impl Fn(&str) -> Option<&'a str>) -> Option<Self> {
+        let mut scopes = Self(BTreeSet::new());
+        for area in Scope::READ {
+            let level = match choice(area.scope()) {
+                None | Some("") => continue,
+                Some(value) if value == area.scope() => area,
+                Some(value) => {
+                    let write = area.write()?;
+                    if value != format!("{} {}", area.scope(), write.scope()) {
+                        return None;
+                    }
+                    write
+                }
+            };
+            scopes.set_access(area, Some(level));
+        }
+        scopes.validation_error().is_none().then_some(scopes)
     }
 
     pub fn parse(scope: &str) -> Option<Self> {
@@ -154,14 +164,10 @@ impl Scopes {
         Self::from_names(scope.split(' ').filter(|name| Scope::named(name).is_some()))
     }
 
-    pub fn from_names<'a>(names: impl Iterator<Item = &'a str>) -> Option<Self> {
+    fn from_names<'a>(names: impl Iterator<Item = &'a str>) -> Option<Self> {
         let areas = names.map(Scope::named).collect::<Option<BTreeSet<_>>>()?;
         let scopes = Self(areas);
         scopes.validation_error().is_none().then_some(scopes)
-    }
-
-    pub fn is_subset(&self, other: &Self) -> bool {
-        self.0.is_subset(&other.0)
     }
 
     pub fn permits(&self, tool: &str) -> bool {

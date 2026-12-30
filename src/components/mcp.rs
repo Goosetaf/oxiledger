@@ -44,10 +44,7 @@ pub fn AgentName(value: String, oninput: Option<EventHandler<String>>) -> Elemen
 #[derive(Clone, PartialEq)]
 pub enum Permissions {
     #[cfg(feature = "server")]
-    Choose {
-        requested: Scopes,
-        selected: Option<Scopes>,
-    },
+    Choose(Option<Scopes>),
     Edit(Signal<AccessChange>),
     Granted(Scopes),
 }
@@ -59,10 +56,8 @@ pub fn AreaPermissions(permissions: Permissions) -> Element {
         _ => None,
     };
     let (scopes, granted) = match &permissions {
-        Permissions::Edit(_) => (&Scopes::all(), false),
-        #[cfg(feature = "server")]
-        Permissions::Choose { requested, .. } => (requested, false),
         Permissions::Granted(scopes) => (scopes, true),
+        _ => (&Scopes::all(), false),
     };
     let areas = Scope::READ.into_iter().filter_map(|area| {
         let (label, kind) = match area {
@@ -103,35 +98,31 @@ pub fn AreaPermissions(permissions: Permissions) -> Element {
                             Icon { kind: icon::Kind::Check, class: "hidden size-4 group-not-has-[.mcp-none:checked,.mcp-write:checked]:block" }
                             "All read"
                         }
-                        if scopes.can_write() {
-                            button {
-                                class: "{preset} \
-                                        group-not-has-[.mcp-none:checked,.mcp-writable_.mcp-read:checked]:bg-sun/15 \
-                                        group-not-has-[.mcp-none:checked,.mcp-writable_.mcp-read:checked]:text-sun \
-                                        group-not-has-[.mcp-none:checked,.mcp-writable_.mcp-read:checked]:inset-ring-[1.5px]",
-                                name: "decision", value: "all_write", formaction: "/oauth/authorize#permissions",
-                                r#type: if editor.is_some() { "button" } else { "submit" },
-                                onclick: move |_| if let Some(mut draft) = editor {
-                                    draft.write().scopes = Scopes::all();
-                                },
-                                Icon { kind: icon::Kind::Check, class: "hidden size-4 group-not-has-[.mcp-none:checked,.mcp-writable_.mcp-read:checked]:block" }
-                                "All write"
-                            }
+                        button {
+                            class: "{preset} \
+                                    group-not-has-[.mcp-none:checked,.mcp-writable_.mcp-read:checked]:bg-sun/15 \
+                                    group-not-has-[.mcp-none:checked,.mcp-writable_.mcp-read:checked]:text-sun \
+                                    group-not-has-[.mcp-none:checked,.mcp-writable_.mcp-read:checked]:inset-ring-[1.5px]",
+                            name: "decision", value: "all_write", formaction: "/oauth/authorize#permissions",
+                            r#type: if editor.is_some() { "button" } else { "submit" },
+                            onclick: move |_| if let Some(mut draft) = editor {
+                                draft.write().scopes = Scopes::all();
+                            },
+                            Icon { kind: icon::Kind::Check, class: "hidden size-4 group-not-has-[.mcp-none:checked,.mcp-writable_.mcp-read:checked]:block" }
+                            "All write"
                         }
                     }
                 }
             }
             div { class: "divide-y divide-line",
                 for (area, label, kind, write) in areas.clone() {
-                    if granted || scopes.contains(area) {
-                        div { key: "{area.scope()}", class: "flex min-h-11 items-center justify-between gap-2 py-2",
-                            class: if !granted { "@max-[18.5rem]:flex-col @max-[18.5rem]:items-start" },
-                            span { class: "flex items-center gap-2.5 text-[13px] font-medium @min-[26rem]:text-sm",
-                                Icon { kind, class: "hidden size-5 text-t3 @min-[26rem]:block" }
-                                "{label}"
-                            }
-                            {access(area, label, write, &permissions, scopes.can_write())}
+                    div { key: "{area.scope()}", class: "flex min-h-11 items-center justify-between gap-2 py-2",
+                        class: if !granted { "@max-[18.5rem]:flex-col @max-[18.5rem]:items-start" },
+                        span { class: "flex items-center gap-2.5 text-[13px] font-medium @min-[26rem]:text-sm",
+                            Icon { kind, class: "hidden size-5 text-t3 @min-[26rem]:block" }
+                            "{label}"
                         }
+                        {access(area, label, write, &permissions)}
                     }
                 }
             }
@@ -172,13 +163,7 @@ pub fn AreaPermissions(permissions: Permissions) -> Element {
     }
 }
 
-fn access(
-    area: Scope,
-    label: &str,
-    write: Option<Scope>,
-    permissions: &Permissions,
-    writable: bool,
-) -> Element {
+fn access(area: Scope, label: &str, write: Option<Scope>, permissions: &Permissions) -> Element {
     let (reading, writing, editor) = match permissions {
         Permissions::Granted(_) if write.is_some() => {
             return rsx! {
@@ -192,7 +177,7 @@ fn access(
         }
         Permissions::Granted(_) => return rsx! { span { class: "text-t3", "None" } },
         #[cfg(feature = "server")]
-        Permissions::Choose { selected, .. } => {
+        Permissions::Choose(selected) => {
             let chosen = |scope| selected.as_ref().is_some_and(|set| set.contains(scope));
             (chosen(area), write.is_some_and(chosen), None)
         }
@@ -213,7 +198,7 @@ fn access(
         div {
             class: "grid grid-flow-col auto-cols-(--segment) gap-0.5 rounded-md bg-page p-1 text-[13px] font-medium \
                     [--segment:clamp(3.4rem,17cqw,4.6rem)] @max-[18.5rem]:[--segment:calc((100cqw-12px)/3)]",
-            class: if write.is_some() { "mcp-writable" } else if writable { "mr-[calc(var(--segment)+2px)]" },
+            class: if write.is_some() { "mcp-writable" } else { "mr-[calc(var(--segment)+2px)]" },
             role: "radiogroup", aria_label: "{label} access",
             label { class: "{segment} has-checked:bg-s3 has-checked:text-t1",
                 input { r#type: "radio", name: area.scope(), value: "", checked: !reading, onchange: move |_| choose(None), class: "sr-only mcp-none" }

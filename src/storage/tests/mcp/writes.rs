@@ -27,7 +27,6 @@ impl Server {
             .await
             .unwrap();
         assert_eq!(page.matches("role=\"radiogroup\"").count(), 4);
-        assert_eq!(page.matches("value=\"\" checked=").count(), 4);
         assert_eq!(page.matches("checked=").count(), 4);
         assert!(!page.contains("<select") && !page.contains("<script"));
         assert_eq!(page.matches(">Write<").count(), 3);
@@ -64,22 +63,23 @@ fn posting(cash: Uuid, food: Uuid) -> Value {
 }
 
 #[tokio::test]
-async fn consent_shortcuts_only_fill_requested_areas_until_explicit_approval() {
+async fn consent_shortcuts_fill_all_areas_and_require_explicit_approval() {
     let db = Storage::connect(":memory:").await.unwrap();
     let (owner, ledger) = user_ledger(&db, "owner").await;
     let s = Server::start(&db, owner).await;
-    let registration = s
-        .http
-        .post(s.url("/oauth/register"))
-        .json(&json!({"redirect_uris":[CALLBACK], "scope":WRITE_SCOPES}))
+    let registration = s.register(CALLBACK).await.json::<Value>().await.unwrap();
+    let client = registration["client_id"].as_str().unwrap();
+    let unselected = s
+        .authorize_without_scope(client)
+        .header("Cookie", &s.cookie)
         .send()
         .await
         .unwrap()
-        .json::<Value>()
+        .text()
         .await
         .unwrap();
-    let client = registration["client_id"].as_str().unwrap();
-    let requested = "accounts:read transactions:read accounts:write";
+    assert_eq!(unselected.matches("value=\"\" checked=").count(), 4);
+    let requested = "accounts:read";
     let page = s
         .authorize_scopes(client, requested)
         .header("Cookie", &s.cookie)
@@ -89,8 +89,8 @@ async fn consent_shortcuts_only_fill_requested_areas_until_explicit_approval() {
         .text()
         .await
         .unwrap();
-    assert_eq!(page.matches("role=\"radiogroup\"").count(), 2);
-    assert_eq!(page.matches(">Write<").count(), 1);
+    assert_eq!(page.matches("role=\"radiogroup\"").count(), 4);
+    assert_eq!(page.matches(">Write<").count(), 3);
     let nonce = field(&page, "request");
     let submit = |decision: &str, values: &[&str], share: bool| {
         let id = ledger.to_string();
@@ -115,9 +115,10 @@ async fn consent_shortcuts_only_fill_requested_areas_until_explicit_approval() {
     let all = all.text().await.unwrap();
     assert_eq!(field(&all, "request"), nonce);
     assert!(all.contains(&format!("value=\"{write}\" checked=")));
-    assert!(all.contains("value=\"transactions:read\" checked="));
-    assert!(!all.contains("transactions:write"));
-    assert_eq!(all.matches("checked=").count(), 2);
+    assert!(all.contains("value=\"transactions:read transactions:write\" checked="));
+    assert!(all.contains("value=\"bank_imports:read bank_imports:write\" checked="));
+    assert!(all.contains("value=\"ledgers:read\" checked="));
+    assert_eq!(all.matches("checked=").count(), 4);
     assert!(!all.contains("Select between 1 and 64 ledgers."));
     let read = submit("all_read", &[write, "transactions:read"], true)
         .send()
@@ -127,14 +128,11 @@ async fn consent_shortcuts_only_fill_requested_areas_until_explicit_approval() {
     let read = read.text().await.unwrap();
     assert!(read.contains("value=\"accounts:read\" checked="));
     assert!(read.contains("value=\"transactions:read\" checked="));
-    assert_eq!(read.matches("checked=").count(), 3);
+    assert!(read.contains("value=\"ledgers:read\" checked="));
+    assert!(read.contains("value=\"bank_imports:read\" checked="));
+    assert_eq!(read.matches("checked=").count(), 5);
     assert!(read.contains(&format!("value=\"{ledger}\" checked=")));
     assert!(db.mcp.connections(owner).await.unwrap().is_empty());
-    let excess = submit("allow", &["", "transactions:read transactions:write"], true)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(excess.status(), 403);
     let allowed = submit("allow", &[write, ""], true).send().await.unwrap();
     assert_eq!(allowed.status(), 303);
     let redirect = Url::parse(allowed.headers()["location"].to_str().unwrap()).unwrap();
@@ -918,4 +916,52 @@ async fn oversized_transactions_return_an_explicit_limit_instead_of_a_partial_ve
         .as_str()
         .unwrap()
         .contains("2,000"));
+}
+
+#[tokio::test]
+async fn initial_write_needs_edit_access_on_every_selected_ledger() {
+    let db = Storage::connect(":memory:").await.unwrap();
+    let (reader, personal) = user_ledger(&db, "reader").await;
+    let owner = user(&db, "owner").await;
+    let shared = shared_ledger(&db, owner, "Shared", "EUR").await.id;
+    let invitation = db
+        .ledgers
+        .invite(shared, owner, reader, LedgerRole::Viewer)
+        .await
+        .unwrap();
+    db.ledgers
+        .respond_invitation(reader, invitation, true)
+        .await
+        .unwrap();
+    let s = Server::start(&db, reader).await;
+    let registration = s.register(CALLBACK).await.json::<Value>().await.unwrap();
+    let client = registration["client_id"].as_str().unwrap();
+    let page = s
+        .authorize(client)
+        .header("Cookie", &s.cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let submit = |accounts: &str| {
+        s.http
+            .post(s.url("/oauth/authorize"))
+            .header("Cookie", &s.cookie)
+            .header("Origin", &s.origin)
+            .form(&[
+                ("request", field(&page, "request")),
+                ("decision", "allow"),
+                ("ledger", &personal.to_string()),
+                ("ledger", &shared.to_string()),
+                ("accounts:read", accounts),
+            ])
+    };
+    let denied = submit("accounts:read accounts:write").send().await.unwrap();
+    assert_eq!(denied.status(), 400);
+    let retry = denied.text().await.unwrap();
+    assert!(retry.contains("select only ledgers you can edit"));
+    assert_eq!(field(&retry, "request"), field(&page, "request"));
+    assert_eq!(submit("accounts:read").send().await.unwrap().status(), 303);
 }

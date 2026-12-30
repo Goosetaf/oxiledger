@@ -148,6 +148,7 @@ impl McpRepository for McpStore {
         &self,
         grant: Grant,
         metadata: ClientMetadata,
+        requested: Scopes,
         tokens: TokenHashes,
     ) -> StorageResult<()> {
         self.db
@@ -162,6 +163,7 @@ impl McpRepository for McpStore {
                         mcp_grants::resource.eq(grant.resource),
                         mcp_grants::ledger_ids.eq(Json(json!(grant.ledgers))),
                         mcp_grants::scope.eq(grant.scopes.scope()),
+                        mcp_grants::requested_scope.eq(requested.scope()),
                         mcp_grants::redirect_uri.eq(grant.redirect),
                         mcp_grants::access_hash.eq(tokens.access),
                         mcp_grants::access_expires_at.eq(Timestamp(tokens.access_expires_at)),
@@ -205,16 +207,18 @@ impl McpRepository for McpStore {
                     mcp_grants::scope,
                     mcp_grants::issued_scope,
                     mcp_grants::initial_scope,
+                    mcp_grants::requested_scope,
                 ))
-                .get_result::<(Id, String, Option<String>, Option<String>)>(conn)
+                .get_result::<(Id, String, Option<String>, Option<String>, Option<String>)>(conn)
                 .optional()?;
-                if let Some((id, scope, issued, initial)) = grant {
+                if let Some((id, scope, issued, initial, original_request)) = grant {
                     let granted = scopes(&scope)?;
                     if requested.is_some_and(|requested| {
                         let requested = requested.scope();
                         requested != scope
                             && issued.as_ref() != Some(&requested)
                             && initial.as_ref() != Some(&requested)
+                            && original_request.as_ref() != Some(&requested)
                     }) {
                         return Err(StorageError::Conflict(
                             "Refresh scope must match the grant".into(),

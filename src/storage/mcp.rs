@@ -55,6 +55,7 @@ pub trait McpRepository: Send + Sync {
         &self,
         grant: Grant,
         metadata: ClientMetadata,
+        requested: Scopes,
         tokens: TokenHashes,
     ) -> StorageResult<()>;
     async fn rotate(

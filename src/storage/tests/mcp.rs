@@ -109,12 +109,16 @@ impl Server {
     }
 
     fn authorize_scopes(&self, client: &str, scopes: &str) -> reqwest::RequestBuilder {
+        self.authorize_without_scope(client)
+            .query(&[("scope", scopes)])
+    }
+
+    fn authorize_without_scope(&self, client: &str) -> reqwest::RequestBuilder {
         self.http.get(self.url("/oauth/authorize")).query(&[
             ("resource", self.url("/mcp").as_str()),
             ("client_id", client),
             ("redirect_uri", CALLBACK),
             ("response_type", "code"),
-            ("scope", scopes),
             ("state", "return"),
             ("code_challenge_method", "S256"),
             (
@@ -1041,6 +1045,7 @@ async fn oauth_refresh_respects_expiry_and_only_one_exchange_can_win() {
                         redirect: CALLBACK.into(),
                     },
                     metadata.clone(),
+                    Scopes::read_only(),
                     TokenHashes {
                         access: digest(access),
                         access_expires_at: Utc::now() - Duration::days(2),
@@ -1183,7 +1188,7 @@ async fn check_area_access(db: Storage) {
                 ("client_id", client),
                 ("refresh_token", refresh),
                 ("resource", &s.url("/mcp")),
-                ("scope", ALL_SCOPES),
+                ("scope", WRITE_SCOPES),
             ])
             .send()
             .await
@@ -1274,7 +1279,11 @@ async fn check_advertised_scopes(db: Storage) {
         assert_eq!(response.status(), 200);
         let page = response.text().await.unwrap();
         assert_eq!(page.matches(">Write<").count(), 3);
-        assert_eq!(page.matches("value=\"\" checked=").count(), 4);
+        assert!(page.contains("value=\"ledgers:read\" checked="));
+        for area in ["accounts", "transactions", "bank_imports"] {
+            assert!(page.contains(&format!("value=\"{area}:read {area}:write\" checked=")));
+        }
+        assert_eq!(page.matches("checked=").count(), 4);
         let code = s.approve_scopes(&page, ledger, granted).await;
         let issued = s
             .exchange(client, &code, VERIFIER, &s.url("/mcp"))
@@ -1337,13 +1346,21 @@ async fn unknown_scopes_are_ignored_beside_a_known_one() {
             .unwrap();
         assert_eq!(response.status(), if areas > 0 { 200 } else { 400 });
         let page = response.text().await.unwrap();
-        assert_eq!(page.matches("role=\"radiogroup\"").count(), areas);
+        if areas > 0 {
+            assert_eq!(page.matches("role=\"radiogroup\"").count(), 4);
+            assert_eq!(page.matches("value=\"\" checked=").count(), 4 - areas);
+            assert!(page.contains("value=\"accounts:read\" checked="));
+            assert_eq!(
+                page.contains("value=\"transactions:read\" checked="),
+                areas == 2
+            );
+        }
         assert_eq!(page.contains("invalid_scope"), areas == 0);
     }
 }
 
 #[tokio::test]
-async fn consent_cannot_exceed_the_request_and_requires_an_area() {
+async fn owners_can_grant_any_area_and_must_choose_at_least_one() {
     let db = Storage::connect(":memory:").await.unwrap();
     let (user, ledger) = user_ledger(&db, "limited").await;
     let s = Server::start(&db, user).await;
@@ -1373,14 +1390,18 @@ async fn consent_cannot_exceed_the_request_and_requires_an_area() {
         .text()
         .await
         .unwrap();
-    assert_eq!(page.matches("role=\"radiogroup\"").count(), 1);
-    assert!(page.contains("list_accounts") && !page.contains("search_transactions"));
+    assert_eq!(page.matches("role=\"radiogroup\"").count(), 4);
+    assert!(page.contains("list_accounts") && page.contains("search_transactions"));
+    assert!(page.contains("value=\"accounts:read\" checked="));
+    assert_eq!(page.matches("value=\"\" checked=").count(), 3);
+    assert_eq!(page.matches("checked=").count(), 4);
     let ledger_id = ledger.to_string();
     let nonce = field(&page, "request");
-    for (scope, status) in [
-        (Some("transactions:read"), 403),
-        (Some("accounts:write"), 400),
-        (None, 400),
+    for scope in [
+        Some("transactions:read"),
+        Some("accounts:write"),
+        Some("unknown"),
+        None,
     ] {
         let mut fields = vec![
             ("request", nonce),
@@ -1399,22 +1420,23 @@ async fn consent_cannot_exceed_the_request_and_requires_an_area() {
             .send()
             .await
             .unwrap();
-        assert_eq!(response.status(), status);
+        assert_eq!(response.status(), 400);
         if scope.is_none() {
             let retry = response.text().await.unwrap();
             assert!(retry.contains("Select at least one area."));
             assert_eq!(field(&retry, "request"), nonce);
-            assert_eq!(retry.matches("checked=").count(), 2);
+            assert_eq!(retry.matches("value=\"\" checked=").count(), 4);
+            assert_eq!(retry.matches("checked=").count(), 5);
         }
     }
-    let code = s.approve_scopes(&page, ledger, "accounts:read").await;
+    let code = s.approve_scopes(&page, ledger, WRITE_SCOPES).await;
     let tokens = s
         .exchange(client, &code, VERIFIER, &s.url("/mcp"))
         .await
         .json::<Value>()
         .await
         .unwrap();
-    assert_eq!(tokens["scope"], "accounts:read");
+    assert_eq!(tokens["scope"], WRITE_SCOPES);
 }
 
 #[tokio::test]
@@ -1454,7 +1476,7 @@ async fn permission_matrix_matches_discovery_in_consent_and_customize() {
             .split_once("</details>")
             .unwrap()
             .0;
-        assert!(matrix.contains(">Read<") && !matrix.contains(">Write<"));
+        assert!(matrix.contains(">Read<"));
         assert!(matrix.contains(">View tools<"));
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
@@ -1475,8 +1497,15 @@ async fn permission_matrix_matches_discovery_in_consent_and_customize() {
         assert!(accounts.contains("list_accounts") && accounts.contains("get_account_activity"));
     }
     assert_eq!(consent.matches(">None<").count(), 4);
-    assert!(consent.contains("It cannot make changes."));
-    assert!(consent.contains(">All read<") && !consent.contains(">All write<"));
+    assert_eq!(consent.matches(">Write<").count(), 3);
+    for scope in ALL_SCOPES.split(' ') {
+        assert!(consent.contains(&format!("value=\"{scope}\" checked=")));
+    }
+    assert_eq!(consent.matches("checked=").count(), 4);
+    assert!(consent.contains("without asking you again"));
+    assert!(consent.contains("manage_accounts"));
+    assert!(!page.contains(">Write<") && !page.contains("manage_accounts"));
+    assert!(consent.contains(">All read<") && consent.contains(">All write<"));
     assert!(page.contains(">Edit access<"));
     assert_eq!(consent.matches("role=\"radiogroup\"").count(), 4);
     assert!(!page.contains("role=\"radiogroup\""));

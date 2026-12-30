@@ -359,32 +359,69 @@ async fn customize_rejects_framing_and_only_offers_edits_for_current_origin() {
 }
 
 #[tokio::test]
-async fn repeated_refresh_with_original_scope_preserves_downgrade() {
+async fn repeated_refresh_with_requested_or_initial_scopes_preserves_downgrade() {
     on_each_database(|db| async move {
-        let owner = user(&db, "owner").await;
-        let ledger = shared_ledger(&db, owner, "Shared", "EUR").await.id;
+        let (owner, ledger) = user_ledger(&db, "owner").await;
         let s = Server::start(&db, owner).await;
-        let (client, mut tokens) = s.credentials(ledger).await;
+        let registration = s.register(CALLBACK).await.json::<Value>().await.unwrap();
+        let client = registration["client_id"].as_str().unwrap();
+        let requested = "accounts:read offline_access";
+        let page = s
+            .authorize_scopes(client, requested)
+            .header("Cookie", &s.cookie)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let code = s.approve_scopes(&page, ledger, WRITE_SCOPES).await;
+        let mut tokens = s
+            .http
+            .post(s.url("/oauth/token"))
+            .form(&[
+                ("grant_type", "authorization_code"),
+                ("client_id", client),
+                ("code", &code),
+                ("redirect_uri", CALLBACK),
+                ("code_verifier", VERIFIER),
+                ("resource", &s.url("/mcp")),
+                ("scope", requested),
+            ])
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(tokens["scope"], WRITE_SCOPES);
+        assert_eq!(
+            s.tools(tokens["access_token"].as_str().unwrap())
+                .await
+                .len(),
+            8
+        );
+        let s = s.restart(&db, owner).await;
         let change = AccessChange {
-            name: "My agent".into(),
-            id: field(&s.customize(&s.cookie).await, "revoke")
-                .parse()
-                .unwrap(),
+            name: String::new(),
+            id: db.mcp.connections(owner).await.unwrap()[0].id,
             version: 0,
-            scopes: Scopes::parse("accounts:read").unwrap(),
+            scopes: Scopes::parse("transactions:read").unwrap(),
             ledgers: [ledger].into(),
         };
         assert_eq!(s.save(&change).await, 200);
-        for _ in 0..2 {
+        for scope in [requested, WRITE_SCOPES, requested, WRITE_SCOPES] {
             tokens = s
                 .http
                 .post(s.url("/oauth/token"))
                 .form(&[
                     ("grant_type", "refresh_token"),
-                    ("client_id", &client),
+                    ("client_id", client),
                     ("resource", &s.url("/mcp")),
                     ("refresh_token", tokens["refresh_token"].as_str().unwrap()),
-                    ("scope", ALL_SCOPES),
+                    ("scope", scope),
                 ])
                 .send()
                 .await
@@ -394,7 +431,11 @@ async fn repeated_refresh_with_original_scope_preserves_downgrade() {
                 .json::<Value>()
                 .await
                 .unwrap();
-            assert_eq!(tokens["scope"], "accounts:read");
+            assert_eq!(tokens["scope"], "transactions:read");
+            assert_eq!(
+                s.tools(tokens["access_token"].as_str().unwrap()).await,
+                ["search_transactions"]
+            );
         }
     })
     .await;
