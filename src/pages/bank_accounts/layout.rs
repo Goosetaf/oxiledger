@@ -158,10 +158,10 @@ fn apply_notice(
     let mut map = notices.write();
     match update {
         NoticeUpdate::ClearFailure => {
-            if map
-                .get(&id)
-                .is_some_and(|n| n.source == NoticeSource::LazySyncFailure)
-            {
+            if map.get(&id).is_some_and(|notice| {
+                notice.source == NoticeSource::LazySyncFailure
+                    || (notice.source == NoticeSource::SyncAll && notice.tone == Tone::Error)
+            }) {
                 map.remove(&id);
             }
         }
@@ -379,6 +379,26 @@ pub fn BankAccountsLayout() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lazy_refresh_clears_the_sync_all_error_for_one_account() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let id = Uuid::new_v4();
+            let other = Uuid::new_v4();
+            let failure = AccountNotice {
+                source: NoticeSource::SyncAll,
+                ..AccountNotice::sync(Err("Bank unavailable".into()))
+            };
+            let mut notices = Signal::new(HashMap::from([(id, failure.clone()), (other, failure)]));
+
+            apply_notice(&mut notices, id, NoticeUpdate::Keep);
+            assert!(notices.peek().contains_key(&id));
+            apply_notice(&mut notices, id, NoticeUpdate::ClearFailure);
+            assert!(!notices.peek().contains_key(&id));
+            assert!(notices.peek().contains_key(&other));
+        });
+    }
 
     #[test]
     fn sync_all_reports_imports_rejections_and_partial_failures() {
