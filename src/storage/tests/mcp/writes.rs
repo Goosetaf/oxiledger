@@ -154,14 +154,6 @@ async fn oauth_writes_are_explicit_and_never_added_at_refresh() {
     let (owner, ledger) = user_ledger(&db, "owner").await;
     let s = Server::start(&db, owner).await;
     let (client, tokens) = s.credentials(ledger).await;
-    assert_eq!(
-        s.authorize_scopes(&client, WRITE_SCOPES)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        400
-    );
     let response = s
         .http
         .post(s.url("/oauth/token"))

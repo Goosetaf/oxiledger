@@ -60,7 +60,7 @@ Review or revoke access under **Customize → Agents**. To change permissions, r
 <details>
 <summary>Client setup, token renewal and backup recovery</summary>
 
-Clients need OAuth dynamic registration, resource indicators and S256 PKCE. For write access, request both read and write scopes when registering, for example `transactions:read transactions:write`.
+Clients need OAuth dynamic registration, resource indicators and S256 PKCE. For write access, request both read and write scopes when signing in, for example `transactions:read transactions:write`.
 
 Approved connections survive restarts. Access tokens last one hour. Clients that support refresh can renew automatically until you revoke access or 90 days pass without a refresh. Each renewal replaces both tokens. Omit `scope` on renewal or repeat the granted scopes. Use one server process for the browser sign-in flow.
 
