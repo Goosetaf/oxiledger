@@ -15,7 +15,7 @@ use crate::models::bank_sync::{
 use crate::models::currency::Money;
 use crate::storage::bank_transactions::{
     BankSearch, BankTransactionLinkInfo, BankTransactionRepository, BankTransactionSummary,
-    ImportedTransaction, NewBankTransaction,
+    FetchedTransactions, ImportedTransaction, NewBankTransaction,
 };
 use crate::storage::{StorageError, StorageResult};
 
@@ -484,7 +484,7 @@ impl BankTransactionRepository for BankTransactionStore {
         user_id: Uuid,
         bank_account_id: Uuid,
         expected_currency: &str,
-        transactions: Vec<NewBankTransaction>,
+        fetched: FetchedTransactions,
         balance: Option<Money>,
         advance_sync_cursor: bool,
     ) -> StorageResult<SyncResult> {
@@ -527,14 +527,10 @@ impl BankTransactionRepository for BankTransactionStore {
                 }
 
                 let stamp = active_assignment_stamp(conn, bank_account_id)?;
-                let fetched_count = transactions.len();
-                let new_transactions = match transactions.iter().map(|t| t.date).min() {
-                    Some(first_date) => NewBankTransaction::without_imported(
-                        transactions,
-                        imported_since(conn, bank_account_id, first_date)?,
-                    ),
-                    None => transactions,
-                };
+                let fetched_count = fetched.transactions.len();
+                let imported = imported_since(conn, bank_account_id, fetched.first_date())?;
+                let new_transactions =
+                    NewBankTransaction::without_imported(fetched.transactions, imported);
                 let result = SyncResult {
                     new_count: new_transactions.len() as u32,
                     skipped_count: (fetched_count - new_transactions.len()) as u32,

@@ -10,7 +10,7 @@ use super::bank_accounts::{
     BankAccountAssignmentTarget, BankAccountDetails, BankAccountUpdate, BankAuthState,
     NewBankConnection, ProviderAccount,
 };
-use super::bank_transactions::NewBankTransaction;
+use super::bank_transactions::{FetchedTransactions, NewBankTransaction};
 use super::diesel_store::test_support;
 use super::ledgers::NewLedger;
 use super::sessions::OidcState;
@@ -1159,7 +1159,7 @@ async fn mapping_a_provider_account_twice_updates_the_same_bank_account() {
                 id,
                 first,
                 "SEK",
-                vec![],
+                bank_statement(vec![]),
                 Some(Money::parse("10", "SEK").unwrap()),
                 true,
             )
@@ -1453,14 +1453,14 @@ async fn reconnecting_an_existing_account_preserves_identity_name_and_sync_state
                 id,
                 bank_account_id,
                 "SEK",
-                vec![NewBankTransaction {
+                bank_statement(vec![NewBankTransaction {
                     external_id: Some("tx-1".to_string()),
                     date: day(4),
                     amount: Money::parse("250", "SEK").unwrap(),
                     original: None,
                     description: "Salary".to_string(),
                     reference: None,
-                }],
+                }]),
                 Some(Money::parse("250", "SEK").unwrap()),
                 true,
             )
@@ -1620,6 +1620,13 @@ fn fetched(external_id: Option<&str>, date: u32, text: &str) -> NewBankTransacti
     }
 }
 
+fn bank_statement(transactions: Vec<NewBankTransaction>) -> FetchedTransactions {
+    FetchedTransactions {
+        since: day(1),
+        transactions,
+    }
+}
+
 async fn import(
     storage: &Storage,
     user_id: Uuid,
@@ -1629,7 +1636,7 @@ async fn import(
     let fetched = transactions.len() as u32;
     let result = storage
         .bank_transactions
-        .import(user_id, bank_account_id, "EUR", transactions, None, true)
+        .import(user_id, bank_account_id, "EUR", bank_statement(transactions), None, true)
         .await
         .unwrap();
     assert_eq!(result.new_count + result.skipped_count, fetched);
@@ -1743,7 +1750,7 @@ async fn unreliable_references_neither_hide_nor_repeat_transactions() {
                 fetched(Some("r"), 4, "Bus"),
                 fetched(Some("r"), 5, "Bus"),
             ],
-            3,
+            vec![(4, "Coffee"), (4, "Bus"), (5, "Bus")],
         ),
         (
             "references move when an earlier transaction appears",
@@ -1753,7 +1760,7 @@ async fn unreliable_references_neither_hide_nor_repeat_transactions() {
                 fetched(Some("2"), 4, "Bus"),
                 fetched(Some("3"), 4, "Tea"),
             ],
-            1,
+            vec![(4, "Coffee")],
         ),
         (
             "the text of a referenced transaction changes",
@@ -1763,19 +1770,19 @@ async fn unreliable_references_neither_hide_nor_repeat_transactions() {
                 fetched(Some("b"), 4, "Bus ticket"),
                 fetched(Some("a"), 4, "Bus"),
             ],
-            1,
+            vec![(4, "Tea")],
         ),
         (
             "the date of a referenced transaction changes",
             vec![fetched(Some("a"), 5, "Bus"), fetched(Some("b"), 4, "Tea")],
             vec![fetched(Some("a"), 6, "Bus"), fetched(Some("b"), 4, "Tea")],
-            0,
+            vec![],
         ),
         (
             "the text of a transaction without a reference changes",
             vec![fetched(None, 4, "Bus"), fetched(None, 4, "Tea")],
             vec![fetched(None, 4, "Tea"), fetched(None, 4, "Bus ticket")],
-            0,
+            vec![],
         ),
         (
             "a changed text cannot be told from a new transaction",
@@ -1785,7 +1792,7 @@ async fn unreliable_references_neither_hide_nor_repeat_transactions() {
                 fetched(None, 4, "Tea"),
                 fetched(None, 4, "Bus ticket"),
             ],
-            2,
+            vec![(4, "Coffee"), (4, "Bus ticket")],
         ),
     ];
 
@@ -1793,7 +1800,7 @@ async fn unreliable_references_neither_hide_nor_repeat_transactions() {
         let scenarios = scenarios.clone();
         async move {
             let id = user(&storage, "ada").await;
-            for (scenario, stored, refetched, new) in scenarios {
+            for (scenario, stored, refetched, added) in scenarios {
                 let bank_account_id = storage
                     .bank_accounts
                     .create_manual(id, bank_details(scenario, None))
@@ -1801,12 +1808,63 @@ async fn unreliable_references_neither_hide_nor_repeat_transactions() {
                     .unwrap();
                 let import = |batch| import(&storage, id, bank_account_id, batch);
 
+                let mut expected: Vec<_> = stored
+                    .iter()
+                    .map(|transaction| (transaction.date, transaction.description.clone()))
+                    .collect();
                 let known = stored.len() as u32;
                 assert_eq!(import(stored).await, known, "{scenario}");
-                assert_eq!(import(refetched.clone()).await, new, "{scenario}");
+                assert_eq!(
+                    import(refetched.clone()).await,
+                    added.len() as u32,
+                    "{scenario}"
+                );
                 assert_eq!(import(refetched).await, 0, "{scenario}");
+
+                expected.extend(
+                    added
+                        .into_iter()
+                        .map(|(date, text): (u32, &str)| (day(date), text.to_string())),
+                );
+                expected.sort();
+                let mut imported: Vec<_> = storage
+                    .bank_transactions
+                    .list_pending(id, bank_account_id)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|transaction| (transaction.date, transaction.description))
+                    .collect();
+                imported.sort();
+                assert_eq!(imported, expected, "{scenario}");
             }
         }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_reference_reused_after_the_fetched_period_does_not_hide_a_transaction() {
+    on_each_database(|storage| async move {
+        let id = user(&storage, "ada").await;
+        let bank_account_id = storage
+            .bank_accounts
+            .create_manual(id, bank_details("Checking", None))
+            .await
+            .unwrap();
+        let rent = |date| vec![fetched(Some("rent"), date, "Rent")];
+
+        assert_eq!(import(&storage, id, bank_account_id, rent(1)).await, 1);
+        let next = FetchedTransactions {
+            since: day(10),
+            transactions: rent(15),
+        };
+        let result = storage
+            .bank_transactions
+            .import(id, bank_account_id, "EUR", next, None, true)
+            .await
+            .unwrap();
+        assert_eq!((result.new_count, result.skipped_count), (1, 0));
     })
     .await;
 }
@@ -1888,10 +1946,10 @@ async fn importing_skips_bank_transactions_seen_before() {
                 id,
                 bank_account_id,
                 "EUR",
-                vec![
+                bank_statement(vec![
                     bank_transaction("a", day(1), "10.00"),
                     bank_transaction("b", day(2), "-4.25"),
-                ],
+                ]),
                 Some(eur("105.75")),
                 true,
             )
@@ -1905,10 +1963,10 @@ async fn importing_skips_bank_transactions_seen_before() {
                 id,
                 bank_account_id,
                 "EUR",
-                vec![
+                bank_statement(vec![
                     bank_transaction("b", day(2), "-4.25"),
                     bank_transaction("c", day(3), "1"),
-                ],
+                ]),
                 None,
                 true,
             )
@@ -2044,11 +2102,11 @@ async fn pending_bank_transactions_prefill_new_transactions() {
                 id,
                 checking_bank,
                 "EUR",
-                vec![
+                bank_statement(vec![
                     bank_transaction("out", day(7), "-250"),
                     bank_transaction("small", day(7), "-3"),
                     bank_transaction("other-day", day(8), "-250"),
-                ],
+                ]),
                 None,
                 true,
             )
@@ -2059,10 +2117,10 @@ async fn pending_bank_transactions_prefill_new_transactions() {
                 id,
                 savings_bank,
                 "EUR",
-                vec![
+                bank_statement(vec![
                     bank_transaction("in", day(7), "250"),
                     bank_transaction("in-later", day(8), "250"),
-                ],
+                ]),
                 None,
                 true,
             )
@@ -2073,7 +2131,7 @@ async fn pending_bank_transactions_prefill_new_transactions() {
                 id,
                 unlinked_bank,
                 "EUR",
-                vec![bank_transaction("loose", day(7), "250")],
+                bank_statement(vec![bank_transaction("loose", day(7), "250")]),
                 None,
                 true,
             )
@@ -2367,14 +2425,14 @@ async fn original_receipt_metadata_persists_and_transfer_matches_require_same_cu
                 id,
                 sek_bank_id,
                 "SEK",
-                vec![NewBankTransaction {
+                bank_statement(vec![NewBankTransaction {
                     external_id: Some("paris-dinner".to_string()),
                     date: day(10),
                     amount: Money::new(-57500, "SEK"),
                     original: Some(Money::new(-5000, "EUR")),
                     description: "Bistro Paris".to_string(),
                     reference: None,
-                }],
+                }]),
                 Some(Money::new(42500, "SEK")),
                 true,
             )
@@ -2387,14 +2445,14 @@ async fn original_receipt_metadata_persists_and_transfer_matches_require_same_cu
                 id,
                 eur_bank_id,
                 "EUR",
-                vec![NewBankTransaction {
+                bank_statement(vec![NewBankTransaction {
                     external_id: Some("eur-inflow".to_string()),
                     date: day(10),
                     amount: Money::new(57500, "EUR"),
                     original: None,
                     description: "EUR Deposit".to_string(),
                     reference: None,
-                }],
+                }]),
                 None,
                 true,
             )
@@ -2508,7 +2566,7 @@ async fn bank_import_guards_currency_and_zero_or_min_transfer_edge_cases() {
                 id,
                 bank_a,
                 "EUR",
-                vec![
+                bank_statement(vec![
                     NewBankTransaction {
                         external_id: Some("zero-a".to_string()),
                         date: day(5),
@@ -2525,7 +2583,7 @@ async fn bank_import_guards_currency_and_zero_or_min_transfer_edge_cases() {
                         description: "Min A".to_string(),
                         reference: None,
                     },
-                ],
+                ]),
                 Some(Money::new(10000, "EUR")),
                 false,
             )
@@ -2579,14 +2637,14 @@ async fn bank_import_guards_currency_and_zero_or_min_transfer_edge_cases() {
                 id,
                 bank_a,
                 "JPY",
-                vec![NewBankTransaction {
+                bank_statement(vec![NewBankTransaction {
                     external_id: Some("stale-jpy".to_string()),
                     date: day(6),
                     amount: Money::new(-1000, "JPY"),
                     original: None,
                     description: "Stale JPY".to_string(),
                     reference: None,
-                }],
+                }]),
                 Some(Money::new(99999, "JPY")),
                 true,
             )
@@ -2925,10 +2983,10 @@ async fn bank_assignments_enforce_rules_and_preserve_historical_isolation() {
         storage.ledgers.set_member_role(shared.id, bob, LedgerRole::Editor).await.unwrap();
 
         let bank_id = ba.create_manual(ada, bank_details("Ada EUR", Some(assign(ada_personal, ada_cash)))).await.unwrap();
-        storage.bank_transactions.import(ada, bank_id, "EUR", vec![bank_transaction("hist-a", day(1), "-20.00")], None, true).await.unwrap();
+        storage.bank_transactions.import(ada, bank_id, "EUR", bank_statement(vec![bank_transaction("hist-a", day(1), "-20.00")]), None, true).await.unwrap();
 
         ba.set_assignment(ada, bank_id, Some(assign(shared.id, shared_bank_acc))).await.unwrap();
-        storage.bank_transactions.import(ada, bank_id, "EUR", vec![bank_transaction("shared-b", day(2), "-35.00")], None, true).await.unwrap();
+        storage.bank_transactions.import(ada, bank_id, "EUR", bank_statement(vec![bank_transaction("shared-b", day(2), "-35.00")]), None, true).await.unwrap();
 
         let pending = storage.bank_transactions.list_pending(ada, bank_id).await.unwrap();
         let hist_a = pending.iter().find(|t| t.external_id == "hist-a").unwrap();

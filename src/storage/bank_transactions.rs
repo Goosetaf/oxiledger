@@ -20,6 +20,19 @@ pub struct NewBankTransaction {
     pub reference: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct FetchedTransactions {
+    pub since: NaiveDate,
+    pub transactions: Vec<NewBankTransaction>,
+}
+
+impl FetchedTransactions {
+    pub fn first_date(&self) -> NaiveDate {
+        let dates = self.transactions.iter().map(|transaction| transaction.date);
+        dates.fold(self.since, NaiveDate::min)
+    }
+}
+
 pub struct ImportedTransaction {
     pub external_id: String,
     pub date: NaiveDate,
@@ -30,9 +43,9 @@ pub struct ImportedTransaction {
 type Match = fn(&ImportedTransaction, &NewBankTransaction) -> bool;
 
 /* Banks may omit, change or reuse transaction references, so a reference alone cannot tell whether
-   a fetched transaction is already imported. Each rule pairs fetched transactions with stored ones
-   one to one, strictest first, so that identical purchases on the same day are all kept.
-   https://enablebanking.com/blog/2024/10/29/how-to-sync-account-transactions-from-open-banking-apis-without-unique-transaction-ids */
+ * a fetched transaction is already imported. Each rule pairs fetched transactions with stored ones
+ * one to one, strictest first, so that identical purchases on the same day are all kept.
+ * https://enablebanking.com/blog/2024/10/29/how-to-sync-account-transactions-from-open-banking-apis-without-unique-transaction-ids */
 const MATCHES_BY_CERTAINTY: [Match; 4] = [
     |old, new| new.has_id_of(old) && new.has_booking_of(old) && new.has_text_of(old),
     |old, new| new.has_booking_of(old) && new.has_text_of(old),
@@ -149,7 +162,7 @@ pub trait BankTransactionRepository: Send + Sync {
         user_id: Uuid,
         bank_account_id: Uuid,
         expected_currency: &str,
-        transactions: Vec<NewBankTransaction>,
+        fetched: FetchedTransactions,
         balance: Option<Money>,
         advance_sync_cursor: bool,
     ) -> StorageResult<SyncResult>;

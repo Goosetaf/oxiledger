@@ -22,7 +22,7 @@ use crate::{
     },
     storage::{
         bank_accounts::{SyncCandidate, SyncableBankAccount},
-        bank_transactions::NewBankTransaction,
+        bank_transactions::{FetchedTransactions, NewBankTransaction},
         Storage,
     },
 };
@@ -541,7 +541,8 @@ async fn perform_bank_account_sync(
     provider_session_id: &str,
     provider_account_uid: &str,
 ) -> Result<SyncResult, String> {
-    let since = last_synced_at.map(|at| fetch_from(at.date_naive(), Utc::now().date_naive()));
+    let today = Utc::now().date_naive();
+    let since = last_synced_at.map(|at| fetch_from(at.date_naive(), today));
     let transactions = provider
         .fetch_transactions(provider_session_id, provider_account_uid, since)
         .await
@@ -638,7 +639,10 @@ async fn perform_bank_account_sync(
             user_id,
             account_id,
             account_currency,
-            mapped,
+            FetchedTransactions {
+                since: since.unwrap_or(today - AVAILABLE_HISTORY),
+                transactions: mapped,
+            },
             balance,
             rejected_count == 0,
         )
@@ -1393,6 +1397,39 @@ mod tests {
         account.sync().await.unwrap();
 
         assert_eq!(account.descriptions().await, ["Late"]);
+    }
+
+    #[tokio::test]
+    async fn moved_booking_dates_do_not_import_the_earliest_transactions_again() {
+        let account = SyncedAccount::enable_banking().await;
+        let booked = |days, text: &str| {
+            let reference = json!({ "entry_reference": format!("ref-{text}") });
+            purchase(days_ago(days), text, reference)
+        };
+
+        account.bank.booked(vec![
+            booked(2, "Lunch"),
+            booked(9, "Pharmacy"),
+            booked(10, "Groceries"),
+        ]);
+        assert_eq!(account.sync().await.unwrap().new_count, 3);
+        assert_eq!(
+            account.descriptions().await,
+            ["Groceries", "Lunch", "Pharmacy"]
+        );
+
+        account.bank.booked(vec![
+            booked(2, "Lunch"),
+            booked(7, "Pharmacy"),
+            booked(8, "Groceries"),
+        ]);
+        let second = account.sync().await.unwrap();
+
+        assert_eq!(
+            account.descriptions().await,
+            ["Groceries", "Lunch", "Pharmacy"]
+        );
+        assert_eq!((second.new_count, second.skipped_count), (0, 3));
     }
 
     #[test]
