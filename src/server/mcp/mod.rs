@@ -68,7 +68,17 @@ pub(crate) fn mount(app: Router, origin: &str) -> Router {
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(middleware::from_fn(protect))
         .with_state(endpoint.clone());
-    app.merge(routes).layer(Extension(endpoint))
+    app.layer(middleware::map_response(
+        |mut response: Response| async move {
+            response.headers_mut().append(
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static("frame-ancestors 'none'"),
+            );
+            response
+        },
+    ))
+    .merge(routes)
+    .layer(Extension(endpoint))
 }
 
 async fn protect(request: Request, next: Next) -> Response {

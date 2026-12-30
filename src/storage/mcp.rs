@@ -17,6 +17,8 @@ pub struct ClientMetadata {
 
 #[derive(Clone)]
 pub struct Grant {
+    pub resource: String,
+    pub name: String,
     pub version: i32,
     pub id: Uuid,
     pub user: Uuid,
@@ -51,7 +53,6 @@ pub trait McpRepository: Send + Sync {
         -> StorageResult<Option<ClientMetadata>>;
     async fn issue(
         &self,
-        resource: String,
         grant: Grant,
         metadata: ClientMetadata,
         tokens: TokenHashes,

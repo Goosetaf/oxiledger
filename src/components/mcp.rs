@@ -1,10 +1,45 @@
-use super::ui::{icon, Icon};
+use super::ui::{icon, Field, Icon, Input};
 use crate::models::{
     ledger::LedgerSummary,
-    mcp::{AccessChange, Scope, Scopes},
+    mcp::{AccessChange, Scope, Scopes, AGENT_NAME_LIMIT},
 };
 use dioxus::prelude::*;
 use uuid::Uuid;
+
+#[cfg(feature = "server")]
+pub fn distinguish_names<'a>(names: impl Iterator<Item = &'a mut String>) {
+    let mut groups = std::collections::BTreeMap::new();
+    for name in names {
+        groups
+            .entry(name.clone())
+            .or_insert_with(Vec::new)
+            .push(name);
+    }
+    let names: std::collections::BTreeSet<_> = groups.keys().cloned().collect();
+    for (name, group) in groups {
+        if group.len() > 1 {
+            let labels = (1..)
+                .map(|i| format!("{name} ({i})"))
+                .filter(|s| !names.contains(s));
+            for (label, unique) in group.into_iter().zip(labels) {
+                *label = unique;
+            }
+        }
+    }
+}
+
+#[component]
+pub fn AgentName(value: String, oninput: Option<EventHandler<String>>) -> Element {
+    rsx! {
+        Field { label: "Agent name (optional)", r#for: "agent-name",
+            Input {
+                id: "agent-name", name: "name", autocomplete: "off", maxlength: "{AGENT_NAME_LIMIT}",
+                placeholder: "e.g. Claude on my laptop", value,
+                oninput: move |name| if let Some(handler) = oninput { handler.call(name); },
+            }
+        }
+    }
+}
 
 #[derive(Clone, PartialEq)]
 pub enum Permissions {
@@ -213,15 +248,14 @@ pub fn LedgerChoices(
                         checked: selected.contains(&ledger.id),
                         onchange: move |_| if let Some(handler) = ontoggle { handler.call(ledger.id); },
                     }
-                    span { class: "min-w-0 flex-1 wrap-anywhere",
-                        span { class: "flex items-baseline justify-between gap-2 font-medium",
-                            bdi { "{ledger.name}" }
-                            if !ledger.can_write() {
-                                span { class: "shrink-0 text-sm text-t3", "Read only" }
-                            }
-                            span { class: "shrink-0 text-sm text-t2", "{ledger.base_currency}" }
+                    span { class: "flex min-w-0 flex-1 items-baseline justify-between gap-2 font-medium wrap-anywhere",
+                        bdi { "{ledger.name}" }
+                        if ledger.archived {
+                            span { class: "text-sm text-t3", "Archived · Read only" }
+                        } else if !ledger.can_write() {
+                            span { class: "shrink-0 text-sm text-t3", "Read only" }
                         }
-                        small { class: "block font-figures text-xs text-t3", "{ledger.id}" }
+                        span { class: "shrink-0 text-sm text-t2", "{ledger.base_currency}" }
                     }
                 }
             }

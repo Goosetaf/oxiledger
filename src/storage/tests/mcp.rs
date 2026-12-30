@@ -724,6 +724,7 @@ async fn distinguish_duplicate_ledger_names_in_consent_and_revocation() {
     let user = user(&db, "owner").await;
     let a = shared_ledger(&db, user, "Home", "EUR").await.id;
     let b = shared_ledger(&db, user, "Home", "EUR").await.id;
+    shared_ledger(&db, user, "Home (2)", "EUR").await;
     let s = Server::start(&db, user).await;
     let first = s.connect(a).await;
     let second = s.connect(b).await;
@@ -739,13 +740,16 @@ async fn distinguish_duplicate_ledger_names_in_consent_and_revocation() {
         .unwrap();
     let connections = s.customize(&s.cookie).await;
     for id in [a, b] {
-        assert!(page.contains(&format!(">{id}<")));
-        assert!(connections.contains(&format!(">{id}<")));
+        assert!(!page.contains(&format!(">{id}<")));
+        assert!(!connections.contains(&format!(">{id}<")));
+    }
+    for label in ["Home (1)", "Home (3)"] {
+        assert!(page.contains(label) && connections.contains(label));
     }
     let grant = connections
         .split("<form")
         .skip(1)
-        .find(|s| s.contains(&a.to_string()))
+        .find(|s| s.contains("Home (1)"))
         .unwrap();
     s.http
         .post(s.url("/customize/mcp/revoke"))
@@ -920,6 +924,7 @@ async fn empty_consent_allows_retrying_the_same_form() {
             .form(
                 &[
                     ("request", nonce),
+                    ("name", "My assistant"),
                     ("decision", "allow"),
                     ("ledger", ledger),
                     ("ledgers:read", "ledgers:read"),
@@ -936,6 +941,7 @@ async fn empty_consent_allows_retrying_the_same_form() {
     let retry_form = first.text().await.unwrap();
     assert!(retry_form.contains("Select between 1 and 64 ledgers."));
     assert_eq!(field(&retry_form, "request"), nonce);
+    assert!(retry_form.contains("value=\"My assistant\""));
     assert!(retry_form.contains("value=\"ledgers:read\" checked="));
 }
 
@@ -1023,8 +1029,9 @@ async fn oauth_refresh_respects_expiry_and_only_one_exchange_can_win() {
         for (access, refresh, days) in [("old", "expired", -1), ("recent", "usable", 1)] {
             db.mcp
                 .issue(
-                    s.url("/mcp"),
                     Grant {
+                        resource: s.url("/mcp"),
+                        name: String::new(),
                         version: 0,
                         client,
                         id: Uuid::new_v4(),
@@ -1525,8 +1532,10 @@ async fn customize_identifies_clients_with_the_same_callback_and_ledger() {
     assert!(agents.contains("id=\"agents\"") && agents.contains(">Agents<"));
     assert!(page.contains(&s.url("/mcp")));
     for client in [first, second] {
-        assert!(page.contains(&format!(">{client}<")));
+        assert!(!page.contains(&format!(">{client}<")));
     }
+    assert!(page.contains("Local agent (1)") && page.contains("Local agent (2)"));
+    assert!(!page.contains("Client ID") && !page.contains(CALLBACK));
 }
 
 #[tokio::test]

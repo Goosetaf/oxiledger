@@ -17,7 +17,7 @@ use tower_cookies::Cookies;
 use uuid::Uuid;
 
 use crate::{
-    models::mcp::{Scope, Scopes},
+    models::mcp::{agent_name_error, Scope, Scopes},
     server::auth,
     storage::{
         mcp::{ClientMetadata, Grant, TokenHashes},
@@ -401,9 +401,10 @@ pub(super) async fn consent(
     {
         return Err(StatusCode::FORBIDDEN);
     }
+    let name = value("name").unwrap_or_default();
     let approving = decision == Some("allow");
     let invalid_ledgers = approving && !(1..=64).contains(&ledgers.len());
-    if !approving || scopes.is_none() || invalid_ledgers {
+    if !approving || scopes.is_none() || invalid_ledgers || agent_name_error(name).is_some() {
         let current = db
             .users
             .find_current(user)
@@ -423,6 +424,7 @@ pub(super) async fn consent(
                 nonce,
                 pending.requested,
                 Some(views::Selection {
+                    name: name.to_owned(),
                     ledgers,
                     scopes,
                     invalid_ledgers,
@@ -451,6 +453,8 @@ pub(super) async fn consent(
         digest(&code),
         Code {
             grant: Grant {
+                resource: s.resource(),
+                name: name.trim().to_owned(),
                 version: 0,
                 user,
                 ledgers,
@@ -534,7 +538,7 @@ pub(super) async fn token(
                 return Err(invalid("invalid_scope"));
             }
             db.mcp
-                .issue(q.resource, code.grant, code.metadata, tokens)
+                .issue(code.grant, code.metadata, tokens)
                 .await
                 .map_err(server_error)?;
             scopes
@@ -612,6 +616,8 @@ async fn expired_code_is_rejected_without_cache_maintenance() {
         digest(&code),
         Code {
             grant: Grant {
+                resource: resource.clone(),
+                name: String::new(),
                 version: 0,
                 user: Uuid::new_v4(),
                 client,

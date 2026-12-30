@@ -32,6 +32,8 @@ fn scopes(value: &str) -> StorageResult<Scopes> {
 #[derive(Queryable, Selectable)]
 #[diesel(table_name = mcp_grants)]
 struct GrantRow {
+    resource: String,
+    name: String,
     access_version: i32,
     id: Id,
     user_id: Id,
@@ -46,6 +48,8 @@ impl TryFrom<GrantRow> for Grant {
 
     fn try_from(row: GrantRow) -> StorageResult<Self> {
         Ok(Self {
+            resource: row.resource,
+            name: row.name,
             version: row.access_version,
             id: row.id.0,
             user: row.user_id.0,
@@ -142,20 +146,20 @@ impl McpRepository for McpStore {
 
     async fn issue(
         &self,
-        resource: String,
         grant: Grant,
         metadata: ClientMetadata,
         tokens: TokenHashes,
     ) -> StorageResult<()> {
         self.db
             .transaction(move |conn| {
-                save_client(conn, grant.client, &resource, metadata)?;
+                save_client(conn, grant.client, &grant.resource, metadata)?;
                 diesel::insert_into(mcp_grants::table)
                     .values((
                         mcp_grants::id.eq(Id(grant.id)),
+                        mcp_grants::name.eq(grant.name),
                         mcp_grants::user_id.eq(Id(grant.user)),
                         mcp_grants::client_id.eq(Id(grant.client)),
-                        mcp_grants::resource.eq(resource),
+                        mcp_grants::resource.eq(grant.resource),
                         mcp_grants::ledger_ids.eq(Json(json!(grant.ledgers))),
                         mcp_grants::scope.eq(grant.scopes.scope()),
                         mcp_grants::redirect_uri.eq(grant.redirect),
@@ -196,14 +200,21 @@ impl McpRepository for McpStore {
                     mcp_grants::refresh_hash.eq(tokens.refresh),
                     mcp_grants::refresh_expires_at.eq(Timestamp(tokens.refresh_expires_at)),
                 ))
-                .returning((mcp_grants::id, mcp_grants::scope, mcp_grants::issued_scope))
-                .get_result::<(Id, String, Option<String>)>(conn)
+                .returning((
+                    mcp_grants::id,
+                    mcp_grants::scope,
+                    mcp_grants::issued_scope,
+                    mcp_grants::initial_scope,
+                ))
+                .get_result::<(Id, String, Option<String>, Option<String>)>(conn)
                 .optional()?;
-                if let Some((id, scope, issued)) = grant {
+                if let Some((id, scope, issued, initial)) = grant {
                     let granted = scopes(&scope)?;
                     if requested.is_some_and(|requested| {
-                        requested != granted
-                            && issued.as_deref() != Some(requested.scope().as_str())
+                        let requested = requested.scope();
+                        requested != scope
+                            && issued.as_ref() != Some(&requested)
+                            && initial.as_ref() != Some(&requested)
                     }) {
                         return Err(StorageError::Conflict(
                             "Refresh scope must match the grant".into(),
@@ -257,6 +268,7 @@ impl McpRepository for McpStore {
                 mcp_grants::table
                     .filter(mcp_grants::user_id.eq(Id(user)))
                     .filter(mcp_grants::refresh_expires_at.gt(Timestamp::now()))
+                    .order(mcp_grants::id)
                     .select(GrantRow::as_select())
                     .load(conn)?
                     .into_iter()
@@ -278,49 +290,76 @@ impl McpRepository for McpStore {
         if let Some(error) = change.validation_error() {
             return Err(StorageError::Conflict(error.into()));
         }
-        self.db.transaction(move |conn| {
-            let updated = diesel::update(
-                mcp_grants::table.find(Id(change.id))
+        self.db
+            .transaction(move |conn| {
+                let grant = mcp_grants::table
+                    .find(Id(change.id))
                     .filter(mcp_grants::user_id.eq(Id(user)))
                     .filter(mcp_grants::resource.eq(resource))
                     .filter(mcp_grants::refresh_expires_at.gt(Timestamp::now()))
-                    .filter(mcp_grants::access_version.eq(change.version)),
-            )
-            .set((
-                mcp_grants::issued_scope.eq(
-                    super::coalesce(mcp_grants::issued_scope, mcp_grants::scope).nullable(),
-                ),
-                mcp_grants::scope.eq(change.scopes.scope()),
-                mcp_grants::ledger_ids.eq(Json(json!(change.ledgers))),
-                mcp_grants::access_version.eq(mcp_grants::access_version + 1),
-            ))
-            .execute(conn)?;
-            if updated != 1 {
-                return Err(StorageError::Conflict(
-                    "This connection changed or is unavailable. Reload Customize and try again.".into(),
-                ));
-            }
+                    .filter(mcp_grants::access_version.eq(change.version));
+                let existing = grant.clone().select(mcp_grants::ledger_ids);
+                let previous = match conn {
+                    DbConnection::Postgres(pg) => existing.for_update().first::<Json>(pg),
+                    DbConnection::Sqlite(sqlite) => existing.first::<Json>(sqlite),
+                }
+                .optional()?
+                .ok_or_else(|| {
+                    StorageError::Conflict(
+                        "This connection changed or is unavailable. Reload Customize and try again."
+                            .into(),
+                    )
+                })?;
+                let shared: std::collections::BTreeSet<Uuid> = decode(previous)?;
 
-            let members = ledger_members::table.inner_join(ledgers::table)
-                .filter(ledger_members::user_id.eq(Id(user)))
-                .filter(ledger_members::left_at.is_null())
-                .filter(ledgers::archived_at.is_null())
-                .filter(ledgers::id.eq_any(change.ledgers.iter().copied().map(Id)))
-                .order(ledgers::id)
-                .select(ledger_members::role);
-            let roles = match conn {
-                DbConnection::Postgres(pg) => members.for_share().load::<LedgerRole>(pg)?,
-                DbConnection::Sqlite(sqlite) => members.load::<LedgerRole>(sqlite)?,
-            };
-            if roles.len() != change.ledgers.len()
-                || (change.scopes.can_write() && !roles.into_iter().all(LedgerRole::can_edit))
-            {
-                return Err(StorageError::Conflict(
-                    "Check that you still have the selected access on every ledger.".into(),
-                ));
-            }
-            Ok(())
-        }).await
+                let selected = ledgers::table
+                    .filter(ledgers::id.eq_any(change.ledgers.iter().copied().map(Id)))
+                    .order(ledgers::id)
+                    .select((ledgers::id, ledgers::archived_at.is_not_null()));
+                let states = match conn {
+                    DbConnection::Postgres(pg) => selected.for_share().load::<(Id, bool)>(pg)?,
+                    DbConnection::Sqlite(sqlite) => selected.load::<(Id, bool)>(sqlite)?,
+                };
+                let roles = ledger_members::table
+                    .filter(ledger_members::user_id.eq(Id(user)))
+                    .filter(ledger_members::left_at.is_null())
+                    .filter(
+                        ledger_members::ledger_id.eq_any(change.ledgers.iter().copied().map(Id)),
+                    )
+                    .select(ledger_members::role)
+                    .load::<LedgerRole>(conn)?;
+                if states
+                    .iter()
+                    .any(|(id, archived)| *archived && !shared.contains(&id.0))
+                    || roles.len() != change.ledgers.len()
+                    || (change.scopes.can_write() && !roles.into_iter().all(LedgerRole::can_edit))
+                {
+                    return Err(StorageError::Conflict(
+                        "Check that you still have the selected access on every ledger.".into(),
+                    ));
+                }
+
+                diesel::update(grant)
+                    .set((
+                        mcp_grants::initial_scope.eq(super::coalesce(
+                            mcp_grants::initial_scope,
+                            mcp_grants::scope,
+                        )
+                        .nullable()),
+                        mcp_grants::issued_scope.eq(super::coalesce(
+                            mcp_grants::issued_scope,
+                            mcp_grants::scope,
+                        )
+                        .nullable()),
+                        mcp_grants::name.eq(change.name.trim()),
+                        mcp_grants::scope.eq(change.scopes.scope()),
+                        mcp_grants::ledger_ids.eq(Json(json!(change.ledgers))),
+                        mcp_grants::access_version.eq(mcp_grants::access_version + 1),
+                    ))
+                    .execute(conn)?;
+                Ok(())
+            })
+            .await
     }
 
     async fn revoke(&self, user: Uuid, grant: Uuid) -> StorageResult<()> {

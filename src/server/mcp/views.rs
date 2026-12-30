@@ -7,7 +7,7 @@ use super::oauth::REFRESH_DAYS;
 use crate::{
     components::{
         auth::panel::AuthPanel,
-        mcp::{AreaPermissions, LedgerChoices, Permissions},
+        mcp::{distinguish_names, AgentName, AreaPermissions, LedgerChoices, Permissions},
         ui::{
             button::{button_classes, Kind, Size},
             icon, Heading, Icon, Notice, Tone,
@@ -15,7 +15,7 @@ use crate::{
     },
     layouts::auth::AuthFrame,
     models::{
-        mcp::{Scope, Scopes},
+        mcp::{agent_name_error, Scope, Scopes},
         user::CurrentUser,
     },
     FAVICON, STYLING,
@@ -79,19 +79,23 @@ pub(super) fn outcome(url: &Url, error: Option<&str>) -> Response {
 }
 
 pub(super) struct Selection {
+    pub name: String,
     pub ledgers: std::collections::HashSet<Uuid>,
     pub scopes: Option<Scopes>,
     pub invalid_ledgers: bool,
 }
 
 pub(super) fn consent(
-    current: CurrentUser,
+    mut current: CurrentUser,
     redirect: &Url,
     nonce: Uuid,
     requested: Scopes,
     retry: Option<Selection>,
 ) -> Response {
     let title = "Allow access?";
+    distinguish_names(current.ledgers.iter_mut().map(|l| &mut l.name));
+    let name = retry.as_ref().map(|s| s.name.clone()).unwrap_or_default();
+    let name_error = agent_name_error(&name);
     let invalid_areas = retry.as_ref().is_some_and(|s| s.scopes.is_none());
     let invalid_ledgers = retry.as_ref().is_some_and(|s| s.invalid_ledgers);
     let selected = retry.as_ref().and_then(|s| s.scopes.clone());
@@ -119,6 +123,10 @@ pub(super) fn consent(
             }
             form { class: "flex flex-col gap-4", method: "post", action: "/oauth/authorize",
                 input { r#type: "hidden", name: "request", value: "{nonce}" }
+                AgentName { value: name }
+                if let Some(error) = name_error {
+                    Notice { tone: Tone::Error, "{error}" }
+                }
                 fieldset { class: "group/permissions min-w-0 scroll-mt-4", id: "permissions",
                     legend { class: "sr-only", "Permissions for each shared ledger" }
                     if invalid_areas {
@@ -131,7 +139,7 @@ pub(super) fn consent(
                         }
                     }
                     AreaPermissions { permissions: Permissions::Choose { requested, selected } }
-                    p { class: "mt-2 text-sm text-t3 group-has-[[value='ledgers:read']:checked]/permissions:hidden", "Without Ledgers, you’ll need to give the agent the ledger ID." }
+                    p { class: "mt-2 text-sm text-t3 group-has-[[value='ledgers:read']:checked]/permissions:hidden", "Enable Ledgers so the agent can find your shared ledgers by name." }
                 }
                 fieldset { class: "min-w-0",
                     legend { class: "mb-2 font-semibold", "Ledgers to share" }

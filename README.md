@@ -55,14 +55,14 @@ SQLite keeps recent changes in `-wal` and `-shm` files next to the database file
 
 **Write access is off by default.** Choosing **Write** lets the agent make changes without asking again. To reconcile imports, enable **Write** for both **Transactions** and **Bank imports**.
 
-Under **Customize → Agents**, choose **Edit access** to change the shared ledgers and permissions for an existing connection. You can add areas and grant Write even if the agent originally requested only Read. Saving takes effect on the next request without signing in again. If the agent caches its tool list, refresh that list to see newly available tools. Choose **Revoke access** to disconnect it.
+Under **Customize → Agents**, choose **Edit access** to rename a connection or change its shared ledgers and permissions. You can also give each connection a name when you first approve it. You can add areas and grant Write even if the agent originally requested only Read. Saving takes effect on the next request without signing in again. If the agent caches its tool list, refresh that list to see newly available tools. Choose **Revoke access** to disconnect it.
 
 <details>
 <summary>Client setup, token renewal and backup recovery</summary>
 
 Clients need OAuth dynamic registration, resource indicators and S256 PKCE. For write access, request both read and write scopes when signing in, for example `transactions:read transactions:write`.
 
-Approved connections survive restarts. Access tokens last one hour. Clients that support refresh can renew automatically until you revoke access or 90 days pass without a refresh. Each renewal replaces both tokens. Omit `scope` on renewal or repeat the scopes from the last token response. The renewal returns the current permissions. Use one server process for the browser sign-in flow.
+Approved connections survive restarts. Access tokens last one hour. Clients that support refresh can renew automatically until you revoke access or 90 days pass without a refresh. Each renewal replaces both tokens. Omit `scope` on renewal or repeat the scopes from the original or most recent token response. The renewal returns the current permissions. Use one server process for the browser sign-in flow.
 
 Restoring a backup can reactivate revoked connections. Before re-enabling MCP on a restored database, run `DELETE FROM mcp_grants` with foreign keys enabled. All clients will need to reconnect.
 

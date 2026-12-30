@@ -181,10 +181,18 @@ impl Scopes {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccessChange {
+    pub name: String,
     pub id: uuid::Uuid,
     pub version: i32,
     pub ledgers: BTreeSet<uuid::Uuid>,
     pub scopes: Scopes,
+}
+
+pub const AGENT_NAME_LIMIT: usize = 64;
+
+pub fn agent_name_error(name: &str) -> Option<&'static str> {
+    (name.chars().any(char::is_control) || name.encode_utf16().count() > AGENT_NAME_LIMIT)
+        .then_some("Use a single line of up to 64 characters for the agent name.")
 }
 
 impl AccessChange {
@@ -192,6 +200,6 @@ impl AccessChange {
         if !(1..=64).contains(&self.ledgers.len()) {
             return Some("Select between 1 and 64 ledgers.");
         }
-        self.scopes.validation_error()
+        agent_name_error(&self.name).or_else(|| self.scopes.validation_error())
     }
 }
