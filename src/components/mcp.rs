@@ -239,12 +239,9 @@ fn access(
 
 pub fn ledger_label(ledger: &LedgerSummary) -> Element {
     rsx! {
-        span { class: "flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5",
-            bdi { class: "min-w-0 font-medium wrap-anywhere @max-[18rem]:basis-full", "{ledger.name}" }
-            span { class: "text-xs text-t3", "{ledger.base_currency}" }
-            if ledger.archived {
-                span { class: "text-xs text-t3", "Archived" }
-            }
+        span { class: "flex min-w-0 flex-1 items-baseline justify-between gap-3",
+            bdi { class: "min-w-0 font-medium wrap-anywhere", "{ledger.name}" }
+            span { class: "shrink-0 text-xs text-t3", "{ledger.base_currency}" }
         }
     }
 }
@@ -256,7 +253,7 @@ pub fn LedgerChoices(
     ontoggle: Option<EventHandler<Uuid>>,
 ) -> Element {
     rsx! {
-        div { class: "@container flex flex-col gap-2",
+        div { class: "flex flex-col gap-2",
             for ledger in ledgers {
                 label { key: "{ledger.id}", class: "flex cursor-pointer items-center gap-3 rounded-md border-2 border-line bg-page p-3 hover:border-line-hover has-checked:border-sun has-checked:bg-selected",
                     input {
@@ -265,9 +262,6 @@ pub fn LedgerChoices(
                         onchange: move |_| if let Some(handler) = ontoggle { handler.call(ledger.id); },
                     }
                     {ledger_label(&ledger)}
-                    if !ledger.can_write() {
-                        span { class: "ml-auto shrink-0 text-sm text-t3", "Read only" }
-                    }
                 }
             }
         }

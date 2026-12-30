@@ -209,7 +209,7 @@ async fn oauth_writes_are_explicit_and_never_added_at_refresh() {
         "Gym"
     );
     let page = s.customize(&s.cookie).await;
-    assert!(page.contains(">Write<") && page.contains(MANAGE) && page.contains("Writes enabled"));
+    assert!(page.contains(">Write<") && page.contains(MANAGE));
     let token = s.write_token(ledger).await;
     let list = s
         .rpc(&token, "tools/list", json!({}))

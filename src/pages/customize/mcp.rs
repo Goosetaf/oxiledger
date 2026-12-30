@@ -56,12 +56,6 @@ async fn settings() -> Result<Option<Settings>, ServerFnError> {
         let grants = db.mcp.connections(user).await?;
         let resource = endpoint.resource();
         let mut ledgers = db.ledgers.list_for_user(user, true).await?;
-        distinguish_names(
-            ledgers
-                .iter_mut()
-                .filter(|l| !l.archived)
-                .map(|l| &mut l.name),
-        );
         let mut connections: Vec<_> = grants
             .into_iter()
             .map(|grant| Connection {
@@ -80,6 +74,7 @@ async fn settings() -> Result<Option<Settings>, ServerFnError> {
             .collect();
         distinguish_names(connections.iter_mut().map(|c| &mut c.title));
         ledgers.retain(|l| !l.archived || connections.iter().any(|c| c.ledgers.contains(&l.id)));
+        distinguish_names(ledgers.iter_mut().map(|l| &mut l.name));
         Ok(Some(Settings {
             endpoint: resource,
             connections,
@@ -200,7 +195,7 @@ pub(super) fn Agents() -> Element {
                         if saved() == Some(connection.id) {
                             p { role: "status", class: "text-sm text-pos", "Connection updated." }
                         }
-                        {shared_ledgers(&connection, &settings.ledgers)}
+                        {shared_ledgers(&connection.ledgers, &settings.ledgers)}
                         AreaPermissions { permissions: Permissions::Granted(connection.scopes) }
                     }
                 }
@@ -209,26 +204,16 @@ pub(super) fn Agents() -> Element {
     }
 }
 
-fn shared_ledgers(connection: &Connection, ledgers: &[LedgerSummary]) -> Element {
-    let shared: Vec<_> = ledgers
-        .iter()
-        .filter(|l| connection.ledgers.contains(&l.id))
-        .collect();
-    let unavailable = connection.ledgers.len() - shared.len();
+fn shared_ledgers(ids: &BTreeSet<Uuid>, ledgers: &[LedgerSummary]) -> Element {
+    let shared: Vec<_> = ledgers.iter().filter(|l| ids.contains(&l.id)).collect();
+    let unavailable = ids.len() - shared.len();
     rsx! {
         div { class: "flex flex-col gap-2",
             h4 { class: "font-semibold", "Shared ledgers" }
-            ul { class: "@container divide-y divide-line rounded-sm bg-s1 px-3", aria_label: "Shared ledgers",
+            ul { class: "divide-y divide-line rounded-sm bg-s1 px-3", aria_label: "Shared ledgers",
                 for ledger in shared {
-                    li { key: "{ledger.id}", class: "flex min-h-12 items-center justify-between gap-3 py-2",
+                    li { key: "{ledger.id}", class: "flex min-h-11 items-center py-2",
                         {ledger_label(ledger)}
-                        if !connection.current_origin {
-                            span { class: "shrink-0 text-sm text-t3", "Inactive" }
-                        } else if connection.scopes.can_write() && ledger.can_write() {
-                            span { class: "shrink-0 text-sm font-medium text-sun", "Writes enabled" }
-                        } else {
-                            span { class: "shrink-0 text-sm font-medium text-pos", "Read only" }
-                        }
                     }
                 }
                 if unavailable > 0 {
@@ -272,7 +257,7 @@ fn AccessEditor(
             && ledgers
                 .iter()
                 .any(|l| selection.ledgers.contains(&l.id) && !l.role.can_edit()))
-        .then_some("To grant Write access, deselect read-only ledgers.")
+        .then_some("To grant Write access, select only ledgers you can edit.")
     });
     let disabled = saving() || invalid.is_some() || *selection == initial;
     rsx! {
@@ -351,6 +336,7 @@ fn editor_preselects_the_grant_and_offers_every_area() {
     };
     let other = LedgerSummary {
         id: Uuid::new_v4(),
+        role: LedgerRole::Viewer,
         ..ledger.clone()
     };
     let selected = ledger.id;
@@ -387,6 +373,7 @@ fn editor_preselects_the_grant_and_offers_every_area() {
     assert!(!html.contains(&format!(">{selected}<")));
     assert!(html.find("Ledgers to share").unwrap() < html.find("Permissions").unwrap());
     assert!(html.contains("1 selected"));
+    assert!(!html.contains("Read only"));
     assert!(html.find(&selected.to_string()).unwrap() < html.find(&available.to_string()).unwrap());
     assert!(checked(&selected.to_string()));
     assert!(!checked(&available.to_string()));
