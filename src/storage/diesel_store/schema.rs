@@ -189,6 +189,7 @@ diesel::table! {
         currency -> Text,
         is_manual -> Bool,
         balance -> Nullable<DbMinorUnits>,
+        balance_synced_at -> Nullable<DbTimestamp>,
         last_synced_at -> Nullable<DbTimestamp>,
         created_at -> DbTimestamp,
     }

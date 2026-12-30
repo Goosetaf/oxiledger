@@ -91,8 +91,56 @@ mod tests {
     use diesel::connection::SimpleConnection;
     use diesel::{Connection, PgConnection, SqliteConnection};
 
+    use diesel_migrations::MigrationHarness;
+
     use crate::storage::diesel_store::test_support;
     use crate::storage::Storage;
+
+    #[tokio::test]
+    async fn stored_balances_keep_their_last_sync_as_age() {
+        let user = uuid::Uuid::new_v4();
+        let [synced, never, missing] = [(); 3].map(|()| uuid::Uuid::new_v4());
+        let seed = format!(
+            "INSERT INTO users (id, username, email, password_hash, created_at, updated_at) VALUES
+                ('{user}', 'ada', 'ada@example.com', 'hash', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+             INSERT INTO bank_accounts (id, user_id, name, currency, is_manual, balance, last_synced_at, created_at) VALUES
+                ('{synced}', '{user}', 'Synced', 'EUR', TRUE, 100, '2026-02-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+                ('{never}', '{user}', 'Never', 'EUR', TRUE, 100, NULL, '2026-01-01T00:00:00Z'),
+                ('{missing}', '{user}', 'Missing', 'EUR', TRUE, NULL, '2026-02-01T00:00:00Z', '2026-01-01T00:00:00Z');"
+        );
+        let path = std::env::temp_dir().join(format!("oxiledger-mig-{}.db", uuid::Uuid::new_v4()));
+        let _sqlite = test_support::Cleanup::SqliteFile(path.clone());
+        let mut databases = vec![format!("sqlite://{}", path.display())];
+        let mut sqlite = SqliteConnection::establish(&path.to_string_lossy()).unwrap();
+        for _ in 0..9 {
+            sqlite.run_next_migration(super::SQLITE).unwrap();
+        }
+        sqlite.batch_execute(&seed).unwrap();
+        drop(sqlite);
+        let postgres = test_support::postgres_schema();
+        if let Some((url, _)) = &postgres {
+            let mut pg = PgConnection::establish(url).unwrap();
+            for _ in 0..11 {
+                pg.run_next_migration(super::POSTGRES).unwrap();
+            }
+            pg.batch_execute(&seed).unwrap();
+            databases.push(url.clone());
+        }
+        for url in databases {
+            let storage = Storage::connect(&url).await.unwrap();
+            for (id, has_balance, has_age) in [
+                (synced, true, true),
+                (never, true, false),
+                (missing, false, false),
+            ] {
+                let record = storage.bank_accounts.find(user, id).await.unwrap().unwrap();
+                assert_eq!(record.balance.is_some(), has_balance);
+                let expected = record.last_synced_at.filter(|_| has_age);
+                assert_eq!(record.balance_synced_at, expected);
+                assert_eq!(record.balance_synced_at.is_some(), has_age);
+            }
+        }
+    }
 
     #[tokio::test]
     async fn instances_starting_together_on_a_new_sqlite_file_all_start() {

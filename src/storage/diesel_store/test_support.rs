@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, SecondsFormat, Utc};
 use diesel::connection::SimpleConnection;
 use diesel::{Connection, PgConnection, SqliteConnection};
 use uuid::Uuid;
@@ -115,5 +116,15 @@ pub fn clear_bank_transaction_assignments(sqlite_path: &Path) {
     execute_sqlite(
         sqlite_path,
         "UPDATE bank_transactions SET assignment_id = NULL",
+    );
+}
+
+pub fn set_balance_time(sqlite_path: &Path, at: Option<DateTime<Utc>>) {
+    let at = at.map_or("NULL".into(), |at| {
+        format!("'{}'", at.to_rfc3339_opts(SecondsFormat::Micros, true))
+    });
+    execute_sqlite(
+        sqlite_path,
+        &format!("UPDATE bank_accounts SET balance_synced_at = {at}"),
     );
 }

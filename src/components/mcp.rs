@@ -55,9 +55,12 @@ pub fn AreaPermissions(permissions: Permissions) -> Element {
         Permissions::Edit(draft) => Some(draft),
         _ => None,
     };
-    let (scopes, granted) = match &permissions {
-        Permissions::Granted(scopes) => (scopes, true),
-        _ => (&Scopes::all(), false),
+    let granted = matches!(permissions, Permissions::Granted(_));
+    let available = |area: Scope| match &permissions {
+        Permissions::Granted(scopes) => scopes
+            .level(area)
+            .map_or(&[][..], Scope::including_lower_levels),
+        _ => area.levels(),
     };
     let areas = Scope::READ.into_iter().filter_map(|area| {
         let (label, kind) = match area {
@@ -67,12 +70,7 @@ pub fn AreaPermissions(permissions: Permissions) -> Element {
             Scope::BankImports => ("Bank imports", icon::Kind::Bank),
             _ => return None,
         };
-        Some((
-            area,
-            label,
-            kind,
-            area.write().filter(|w| scopes.contains(*w)),
-        ))
+        Some((area, label, kind))
     });
     let preset = "flex min-h-10 flex-1 cursor-pointer items-center justify-center gap-1 rounded-[10px] bg-s3 px-3 text-[13px] font-medium whitespace-nowrap text-t2 hover:brightness-110";
     rsx! {
@@ -100,29 +98,29 @@ pub fn AreaPermissions(permissions: Permissions) -> Element {
                         }
                         button {
                             class: "{preset} \
-                                    group-not-has-[.mcp-none:checked,.mcp-writable_.mcp-read:checked]:bg-sun/15 \
-                                    group-not-has-[.mcp-none:checked,.mcp-writable_.mcp-read:checked]:text-sun \
-                                    group-not-has-[.mcp-none:checked,.mcp-writable_.mcp-read:checked]:inset-ring-[1.5px]",
+                                    group-not-has-[.mcp-none:checked,.mcp-writable_.mcp-read:checked,.mcp-full:checked]:bg-sun/15 \
+                                    group-not-has-[.mcp-none:checked,.mcp-writable_.mcp-read:checked,.mcp-full:checked]:text-sun \
+                                    group-not-has-[.mcp-none:checked,.mcp-writable_.mcp-read:checked,.mcp-full:checked]:inset-ring-[1.5px]",
                             name: "decision", value: "all_write", formaction: "/oauth/authorize#permissions",
                             r#type: if editor.is_some() { "button" } else { "submit" },
                             onclick: move |_| if let Some(mut draft) = editor {
-                                draft.write().scopes = Scopes::all();
+                                draft.write().scopes = Scopes::all_write();
                             },
-                            Icon { kind: icon::Kind::Check, class: "hidden size-4 group-not-has-[.mcp-none:checked,.mcp-writable_.mcp-read:checked]:block" }
+                            Icon { kind: icon::Kind::Check, class: "hidden size-4 group-not-has-[.mcp-none:checked,.mcp-writable_.mcp-read:checked,.mcp-full:checked]:block" }
                             "All write"
                         }
                     }
                 }
             }
             div { class: "divide-y divide-line",
-                for (area, label, kind, write) in areas.clone() {
+                for (area, label, kind) in areas.clone() {
                     div { key: "{area.scope()}", class: "flex min-h-11 items-center justify-between gap-2 py-2",
-                        class: if !granted { "@max-[18.5rem]:flex-col @max-[18.5rem]:items-start" },
+                        class: if !granted { "@max-[19.5rem]:flex-col @max-[19.5rem]:items-start" },
                         span { class: "flex items-center gap-2.5 text-[13px] font-medium @min-[26rem]:text-sm",
                             Icon { kind, class: "hidden size-5 text-t3 @min-[26rem]:block" }
                             "{label}"
                         }
-                        {access(area, label, write, &permissions)}
+                        {access(area, label, &permissions)}
                     }
                 }
             }
@@ -133,6 +131,8 @@ pub fn AreaPermissions(permissions: Permissions) -> Element {
                             span { class: "group-has-[.mcp-read:checked,.mcp-write:checked]:hidden", "No access selected." }
                             span { class: "group-not-has-[.mcp-read:checked]:hidden group-has-[.mcp-write:checked]:hidden", "The agent can only view selected areas." }
                             span { class: "group-not-has-[.mcp-write:checked]:hidden group-has-[.link-imports:checked]:group-not-has-[.post-transactions:checked]:hidden", "The agent can make changes without asking again." }
+                            span { class: "group-not-has-[.delete-transactions:checked]:hidden", " It can permanently delete transactions." }
+                            span { class: "group-not-has-[.manage-imports:checked]:hidden group-not-has-[.post-transactions:checked]:hidden", " It can unlink and dismiss bank imports." }
                             span { class: "text-sun group-not-has-[.link-imports:checked]:hidden group-has-[.post-transactions:checked]:hidden", "To link imports, set Transactions to Write." }
                         }
                     }
@@ -142,12 +142,12 @@ pub fn AreaPermissions(permissions: Permissions) -> Element {
                     }
                 }
                 div { class: "grid gap-3 py-2 wrap-anywhere",
-                    for (area, label, _, write) in areas {
-                        if scopes.contains(area) {
+                    for (area, label, _) in areas {
+                        if !available(area).is_empty() {
                             div { key: "{area.scope()}",
                                 h4 { class: "font-medium", "{label}" }
                                 ul { class: "mt-1 grid gap-2 text-t2",
-                                    for (name, description) in area.tools().iter().chain(write.into_iter().flat_map(Scope::tools)) {
+                                    for (name, description) in available(area).iter().flat_map(|scope| scope.tools()) {
                                         li {
                                             "{description}"
                                             code { class: "block text-xs text-t3", "{name}" }
@@ -163,28 +163,55 @@ pub fn AreaPermissions(permissions: Permissions) -> Element {
     }
 }
 
-fn access(area: Scope, label: &str, write: Option<Scope>, permissions: &Permissions) -> Element {
-    let (reading, writing, editor) = match permissions {
-        Permissions::Granted(_) if write.is_some() => {
-            return rsx! {
-                span { class: "font-semibold text-sun", "Write" }
-            }
+struct LevelStyle {
+    name: &'static str,
+    granted: &'static str,
+    chosen: &'static str,
+}
+
+fn level_style(scope: Scope) -> LevelStyle {
+    match scope {
+        Scope::WriteAccounts | Scope::WriteTransactions | Scope::LinkImports => LevelStyle {
+            name: "Write",
+            granted: "font-semibold text-sun",
+            chosen: "has-checked:bg-sun has-checked:text-dk",
+        },
+        Scope::DeleteTransactions | Scope::ManageImports => LevelStyle {
+            name: "Full",
+            granted: "font-semibold text-danger",
+            chosen: "has-checked:bg-danger has-checked:text-dk",
+        },
+        _ => LevelStyle {
+            name: "Read",
+            granted: "font-semibold text-pos",
+            chosen: "has-checked:bg-pos has-checked:text-dk",
+        },
+    }
+}
+
+fn level_markers(scope: Scope) -> &'static str {
+    match scope {
+        Scope::WriteAccounts => "mcp-write",
+        Scope::WriteTransactions => "mcp-write post-transactions",
+        Scope::LinkImports => "mcp-write link-imports",
+        Scope::DeleteTransactions => "mcp-write mcp-full post-transactions delete-transactions",
+        Scope::ManageImports => "mcp-write mcp-full link-imports manage-imports",
+        _ => "mcp-read",
+    }
+}
+
+fn access(area: Scope, label: &str, permissions: &Permissions) -> Element {
+    let (selected, editor) = match permissions {
+        Permissions::Granted(scopes) => {
+            let (name, style) = match scopes.level(area).map(level_style) {
+                Some(level) => (level.name, level.granted),
+                None => ("None", "text-t3"),
+            };
+            return rsx! { span { class: style, "{name}" } };
         }
-        Permissions::Granted(scopes) if scopes.contains(area) => {
-            return rsx! {
-                span { class: "font-semibold text-pos", "Read" }
-            }
-        }
-        Permissions::Granted(_) => return rsx! { span { class: "text-t3", "None" } },
         #[cfg(feature = "server")]
-        Permissions::Choose(selected) => {
-            let chosen = |scope| selected.as_ref().is_some_and(|set| set.contains(scope));
-            (chosen(area), write.is_some_and(chosen), None)
-        }
-        Permissions::Edit(draft) => {
-            let chosen = |scope| draft.read().scopes.contains(scope);
-            (chosen(area), write.is_some_and(chosen), Some(*draft))
-        }
+        Permissions::Choose(selected) => (selected.as_ref().and_then(|set| set.level(area)), None),
+        Permissions::Edit(draft) => (draft.read().scopes.level(area), Some(*draft)),
     };
     let choose = move |level| {
         if let Some(mut draft) = editor {
@@ -194,28 +221,28 @@ fn access(area: Scope, label: &str, write: Option<Scope>, permissions: &Permissi
     let segment = "flex min-h-9 cursor-pointer items-center justify-center rounded-[10px] text-t2 \
                 not-has-checked:hover:bg-s3 not-has-checked:hover:text-t1 has-checked:font-semibold \
                 has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-t1";
+    let alignment = match area.levels().len() {
+        1 => "mr-[calc(2*(var(--segment)+2px))]",
+        2 => "mcp-writable mr-[calc(var(--segment)+2px)]",
+        _ => "mcp-writable",
+    };
     rsx! {
         div {
             class: "grid grid-flow-col auto-cols-(--segment) gap-0.5 rounded-md bg-page p-1 text-[13px] font-medium \
-                    [--segment:clamp(3.4rem,17cqw,4.6rem)] @max-[18.5rem]:[--segment:calc((100cqw-12px)/3)]",
-            class: if write.is_some() { "mcp-writable" } else { "mr-[calc(var(--segment)+2px)]" },
+                    [--segment:clamp(3.1rem,15cqw,4.6rem)] @max-[19.5rem]:[--segment:calc((100cqw-14px)/4)]",
+            class: "{alignment}",
             role: "radiogroup", aria_label: "{label} access",
             label { class: "{segment} has-checked:bg-s3 has-checked:text-t1",
-                input { r#type: "radio", name: area.scope(), value: "", checked: !reading, onchange: move |_| choose(None), class: "sr-only mcp-none" }
+                input { r#type: "radio", name: area.scope(), value: "", checked: selected.is_none(), onchange: move |_| choose(None), class: "sr-only mcp-none" }
                 "None"
             }
-            label { class: "{segment} has-checked:bg-pos has-checked:text-dk",
-                input { r#type: "radio", name: area.scope(), value: area.scope(), checked: reading && !writing, onchange: move |_| choose(Some(area)), class: "sr-only mcp-read" }
-                "Read"
-            }
-            if let Some(scope) = write {
-                label { class: "{segment} has-checked:bg-sun has-checked:text-dk",
+            for level in area.levels().iter().copied() {
+                label { key: "{level.scope()}", class: "{segment} {level_style(level).chosen}",
                     input {
-                        r#type: "radio", name: area.scope(), value: "{area.scope()} {scope.scope()}", checked: writing, onchange: move |_| choose(Some(scope)),
-                        class: "sr-only mcp-write",
-                        class: if scope == Scope::LinkImports { "link-imports" } else if scope == Scope::WriteTransactions { "post-transactions" },
+                        r#type: "radio", name: area.scope(), value: level.choice(), checked: selected == Some(level), onchange: move |_| choose(Some(level)),
+                        class: "sr-only {level_markers(level)}",
                     }
-                    "Write"
+                    "{level_style(level).name}"
                 }
             }
         }

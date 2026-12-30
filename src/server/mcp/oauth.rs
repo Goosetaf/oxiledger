@@ -161,7 +161,7 @@ impl Issuer {
 
 pub(super) async fn resource(State(s): Server) -> Json<Value> {
     Json(
-        json!({"resource":s.resource(),"authorization_servers":[s.origin],"scopes_supported":Scope::ALL.map(Scope::scope),"bearer_methods_supported":["header"]}),
+        json!({"resource":s.resource(),"authorization_servers":[s.origin],"scopes_supported":Scope::ADVERTISED.map(Scope::scope),"bearer_methods_supported":["header"]}),
     )
 }
 
@@ -174,7 +174,7 @@ pub(super) async fn metadata(State(s): Server) -> Json<Value> {
         "authorization_response_iss_parameter_supported":true,
         "response_types_supported":["code"],"grant_types_supported":GRANT_TYPES,
         "token_endpoint_auth_methods_supported":["none"],"code_challenge_methods_supported":["S256"],
-        "scopes_supported":Scope::ALL.map(Scope::scope)
+        "scopes_supported":Scope::ADVERTISED.map(Scope::scope)
     }))
 }
 
@@ -391,7 +391,7 @@ pub(super) async fn consent(
     }
     let scopes = match decision {
         Some("all_read") => Some(Scopes::read_only()),
-        Some("all_write") => Some(Scopes::all()),
+        Some("all_write") => Some(Scopes::all_write()),
         Some("allow") => Scopes::from_choices(value),
         _ => return Err(StatusCode::BAD_REQUEST),
     };

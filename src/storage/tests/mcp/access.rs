@@ -8,7 +8,7 @@ impl Server {
             .json(&json!({"change": change}))
     }
 
-    async fn save(&self, change: &AccessChange) -> u16 {
+    pub(super) async fn save(&self, change: &AccessChange) -> u16 {
         self.edit_access(change)
             .header("Cookie", &self.cookie)
             .header("Origin", &self.origin)
@@ -19,7 +19,7 @@ impl Server {
             .as_u16()
     }
 
-    async fn tools(&self, token: &str) -> Vec<String> {
+    pub(super) async fn tools(&self, token: &str) -> Vec<String> {
         let mut tools: Vec<_> = self
             .rpc(token, "tools/list", json!({}))
             .send()
@@ -51,7 +51,7 @@ async fn customize_changes_live_access_without_reconnecting() {
             name: String::new(),
             id: field(&page, "revoke").parse().unwrap(),
             version: 0,
-            scopes: Scopes::all(),
+            scopes: Scopes::all_write(),
             ledgers: [first, second].into(),
         };
         let other = s.connect(first).await;
@@ -137,7 +137,7 @@ async fn customize_changes_live_access_without_reconnecting() {
         let renewed = response["access_token"].as_str().unwrap();
         assert_eq!(s.tools(renewed).await.len(), 2);
         change.version += 1;
-        change.scopes = Scopes::all();
+        change.scopes = Scopes::all_write();
         assert_eq!(s.save(&change).await, 200);
         assert_eq!(s.tools(renewed).await.len(), 8);
         let next = s
@@ -188,7 +188,7 @@ async fn edit_requires_current_owner_session_and_valid_permissions() {
             name: String::new(),
             id: db.mcp.connections(owner).await.unwrap()[0].id,
             version: 0,
-            scopes: Scopes::all(),
+            scopes: Scopes::all_write(),
             ledgers: [first].into(),
         };
         let other_session = auth::create_session(&db, other).await.unwrap();

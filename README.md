@@ -54,14 +54,18 @@ SQLite keeps recent changes in `-wal` and `-shm` files next to the database file
 3. Sign in, verify the callback, optionally name the connection and select the ledgers to share.
 4. Choose permissions for each area, then select **Allow access**. The same permissions apply to all selected ledgers.
 
-The form preselects the permissions the agent requests at sign-in, including Write. Other areas start at **None**. No ledgers are preselected. You can remove permissions or grant additional ones, even if the agent only requested Read. **All read** and **All write** fill in the form. Write lets the agent make changes without asking again and requires edit access on every selected ledger. To reconcile imports, enable **Write** for both **Transactions** and **Bank imports**.
+The form preselects the permissions the agent requests at sign-in, including Write and Full. Other areas start at **None**. No ledgers are preselected. You can remove permissions or grant additional ones, even if the agent only requested Read. **All read** and **All write** fill in the form. Write lets the agent make changes without asking again and requires edit access on every selected ledger. To reconcile imports, enable **Write** for both **Transactions** and **Bank imports**.
+
+**Full** adds what Write leaves out. For **Transactions** it allows permanent deletion. For **Bank imports** it allows removing bank links and dismissing or restoring imports. Deleting a linked transaction needs Full for both, and its import returns to pending. **All write** does not include Full, and existing connections only get it if you select it.
+
+Read access to **Bank imports** also covers the last stored balance of the user's bank accounts in the shared ledgers and when it was fetched. Agents cannot start a bank sync.
 
 Under **Customize → Agents**, choose **Edit access** to rename a connection or change its ledgers and permissions. You have the same choices as at sign-in. Saving takes effect on the next request without signing in again. If the agent caches its tool list, refresh that list to see newly available tools. Choose **Revoke access** to disconnect it.
 
 <details>
 <summary>Client setup, token renewal and backup recovery</summary>
 
-Clients need OAuth dynamic registration, resource indicators and S256 PKCE. At sign-in, a client can request any advertised scope, even if it registered for read access only. OxiLedger ignores unknown scopes when the remaining scopes form a valid request. For write access, request both read and write scopes, for example `transactions:read transactions:write`. The user can approve more or fewer permissions. Use the `scope` returned by the token endpoint to determine the actual grant.
+Clients need OAuth dynamic registration, resource indicators and S256 PKCE. At sign-in, a client can request any advertised scope, even if it registered for read access only. OxiLedger ignores unknown scopes when the remaining scopes form a valid request. For write access, request both read and write scopes, for example `transactions:read transactions:write`. Full is not advertised. Request it by adding `transactions:delete` or `bank_imports:manage` to the read and write scopes of the same area. The user can approve more or fewer permissions. Use the `scope` returned by the token endpoint to determine the actual grant.
 
 Approved connections survive restarts. Access tokens last one hour. Clients that support refresh can renew automatically until you revoke access or 90 days pass without a refresh. Each renewal replaces both tokens. Clients can omit `scope` or repeat the authorization request's scopes at exchange and renewal. Renewal also accepts the scopes from the first or most recent token response and always returns the current permissions. Use one server process for the browser sign-in flow.
 

@@ -159,12 +159,8 @@ impl Server {
         ];
         let selected = Scopes::parse(scopes).unwrap();
         let choices = Scope::READ.map(|area| {
-            let value = match area.write().filter(|scope| selected.contains(*scope)) {
-                Some(write) => format!("{} {}", area.scope(), write.scope()),
-                None if selected.contains(area) => area.scope().to_owned(),
-                None => String::new(),
-            };
-            (area.scope(), value)
+            let level = selected.level(area);
+            (area.scope(), level.map(Scope::choice).unwrap_or_default())
         });
         fields.extend(choices.iter().map(|(key, value)| (*key, value.as_str())));
         let consent = |origin: &str| {
@@ -1692,4 +1688,7 @@ async fn registration_pressure_preserves_pending_consent_and_codes() {
 }
 
 mod access;
+mod banks;
+mod first_import;
+mod undo;
 mod writes;
