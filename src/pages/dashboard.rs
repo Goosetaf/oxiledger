@@ -105,7 +105,7 @@ pub fn Dashboard(ledger_id: Uuid) -> Element {
                                 key: "{account.account_id}",
                                 name: account.account_name,
                                 code: account.account_code,
-                                "{account.balance}"
+                                {account.balance.format_with_symbol()}
                             }
                         }
                     }

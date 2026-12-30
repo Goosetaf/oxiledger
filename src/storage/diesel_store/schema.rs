@@ -8,6 +8,7 @@ diesel::table! {
         name -> Text,
         minor_unit -> SmallInt,
         symbol -> Nullable<Text>,
+        symbol_placement -> Nullable<DbSymbolPlacement>,
         kind -> DbCurrencyKind,
         withdrawn_on -> Nullable<Date>,
         is_active -> Bool,

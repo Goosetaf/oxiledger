@@ -2099,6 +2099,19 @@ async fn currencies_catalog_is_seeded_and_ledger_currency_is_persisted() {
     on_each_database(|storage| async move {
         let currencies = storage.currencies.list_active().await.unwrap();
         assert!(currencies.len() >= 150);
+        for currency in &currencies {
+            if let Some(def) = crate::models::currency::find_iso_currency(&currency.code) {
+                let expected = def.symbol.map(|sym| crate::models::currency::CurrencySymbol {
+                    text: sym.text.to_string(),
+                    placement: sym.placement,
+                });
+                assert_eq!(
+                    currency.symbol, expected,
+                    "symbol mismatch for {}",
+                    currency.code
+                );
+            }
+        }
 
         let eur_curr = storage.currencies.find("eur").await.unwrap().unwrap();
         assert_eq!(eur_curr.code, "EUR");
@@ -2109,6 +2122,9 @@ async fn currencies_catalog_is_seeded_and_ledger_currency_is_persisted() {
 
         let kwd = storage.currencies.find("KWD").await.unwrap().unwrap();
         assert_eq!(kwd.minor_unit, 3);
+
+        let clf = storage.currencies.find("CLF").await.unwrap().unwrap();
+        assert_eq!(clf.symbol, None);
 
         assert!(storage.currencies.find("ZZZ").await.unwrap().is_none());
 

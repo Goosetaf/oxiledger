@@ -85,15 +85,12 @@ impl Money {
         self.decimal().to_string()
     }
 
-    pub fn format_amount(&self) -> String {
+    fn format_unsigned_amount(&self) -> (bool, String) {
         let plain = self.input_amount();
         let unsigned = plain.trim_start_matches('-');
         let (whole, decimals) = unsigned.split_once('.').unwrap_or((unsigned, ""));
 
         let mut formatted = String::new();
-        if self.amount < 0 {
-            formatted.push('\u{2212}');
-        }
         for (index, digit) in whole.chars().enumerate() {
             if index > 0 && (whole.len() - index).is_multiple_of(3) {
                 formatted.push('\u{a0}');
@@ -104,7 +101,52 @@ impl Money {
             formatted.push(',');
             formatted.push_str(decimals);
         }
-        formatted
+        (self.amount < 0, formatted)
+    }
+
+    pub fn format_amount(&self) -> String {
+        let (negative, unsigned) = self.format_unsigned_amount();
+        if negative {
+            format!("\u{2212}{unsigned}")
+        } else {
+            unsigned
+        }
+    }
+
+    pub fn format_with_symbol(&self) -> String {
+        let symbol = find_iso_currency(&self.currency)
+            .and_then(|def| def.symbol)
+            .map(|sym| (sym.text, sym.placement));
+        self.format_with_parts(symbol)
+    }
+
+    pub fn format_with(&self, symbol: Option<&CurrencySymbol>) -> String {
+        self.format_with_parts(symbol.map(|sym| (sym.text.as_str(), sym.placement)))
+    }
+
+    fn format_with_parts(&self, symbol: Option<(&str, SymbolPlacement)>) -> String {
+        let (negative, unsigned) = self.format_unsigned_amount();
+        match symbol {
+            Some((text, placement)) => placement.format(negative, &unsigned, text),
+            None => SymbolPlacement::AfterSpaced.format(negative, &unsigned, &self.currency),
+        }
+    }
+
+    pub fn figure_parts(&self) -> FigureParts {
+        let (negative, unsigned) = self.format_unsigned_amount();
+        let split = unsigned.find(',').unwrap_or(unsigned.len());
+        let (whole, decimals) = unsigned.split_at(split);
+        let (prefix, suffix) = match find_iso_currency(&self.currency).and_then(|def| def.symbol) {
+            Some(sym) => sym.placement.affix(sym.text),
+            None => SymbolPlacement::AfterSpaced.affix(&self.currency),
+        };
+        FigureParts {
+            sign: if negative { "\u{2212}" } else { "" },
+            prefix,
+            whole: whole.to_string(),
+            decimals: decimals.to_string(),
+            suffix,
+        }
     }
 
     pub fn implied_rate_to(&self, original: &Money) -> Option<String> {
@@ -168,13 +210,79 @@ impl std::fmt::Display for CurrencyKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, strum::EnumString)]
+#[strum(serialize_all = "snake_case")]
+pub enum SymbolPlacement {
+    Before,
+    BeforeSpaced,
+    After,
+    AfterSpaced,
+}
+
+impl SymbolPlacement {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            SymbolPlacement::Before => "before",
+            SymbolPlacement::BeforeSpaced => "before_spaced",
+            SymbolPlacement::After => "after",
+            SymbolPlacement::AfterSpaced => "after_spaced",
+        }
+    }
+
+    pub fn format(self, negative: bool, unsigned_digits: &str, symbol: &str) -> String {
+        let sign = if negative { "\u{2212}" } else { "" };
+        match self {
+            SymbolPlacement::Before => format!("{sign}{symbol}{unsigned_digits}"),
+            SymbolPlacement::BeforeSpaced => format!("{sign}{symbol}\u{a0}{unsigned_digits}"),
+            SymbolPlacement::After => format!("{sign}{unsigned_digits}{symbol}"),
+            SymbolPlacement::AfterSpaced => format!("{sign}{unsigned_digits}\u{a0}{symbol}"),
+        }
+    }
+
+    pub fn affix(self, symbol: &str) -> (Option<String>, Option<String>) {
+        match self {
+            SymbolPlacement::Before => (Some(symbol.to_string()), None),
+            SymbolPlacement::BeforeSpaced => (Some(format!("{symbol}\u{a0}")), None),
+            SymbolPlacement::After => (None, Some(symbol.to_string())),
+            SymbolPlacement::AfterSpaced => (None, Some(format!("\u{a0}{symbol}"))),
+        }
+    }
+}
+
+impl std::fmt::Display for SymbolPlacement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CurrencySymbol {
+    pub text: String,
+    pub placement: SymbolPlacement,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IsoSymbolDef {
+    pub text: &'static str,
+    pub placement: SymbolPlacement,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FigureParts {
+    pub sign: &'static str,
+    pub prefix: Option<String>,
+    pub whole: String,
+    pub decimals: String,
+    pub suffix: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Currency {
     pub code: String,
     pub numeric_code: Option<i16>,
     pub name: String,
     pub minor_unit: i16,
-    pub symbol: Option<String>,
+    pub symbol: Option<CurrencySymbol>,
     pub kind: CurrencyKind,
     pub withdrawn_on: Option<NaiveDate>,
     pub is_active: bool,
@@ -194,7 +302,35 @@ pub struct IsoCurrencyDef {
     pub numeric_code: i16,
     pub name: &'static str,
     pub minor_unit: i16,
-    pub symbol: Option<&'static str>,
+    pub symbol: Option<IsoSymbolDef>,
+}
+
+const fn before(text: &'static str) -> Option<IsoSymbolDef> {
+    Some(IsoSymbolDef {
+        text,
+        placement: SymbolPlacement::Before,
+    })
+}
+
+const fn before_spaced(text: &'static str) -> Option<IsoSymbolDef> {
+    Some(IsoSymbolDef {
+        text,
+        placement: SymbolPlacement::BeforeSpaced,
+    })
+}
+
+const fn after(text: &'static str) -> Option<IsoSymbolDef> {
+    Some(IsoSymbolDef {
+        text,
+        placement: SymbolPlacement::After,
+    })
+}
+
+const fn after_spaced(text: &'static str) -> Option<IsoSymbolDef> {
+    Some(IsoSymbolDef {
+        text,
+        placement: SymbolPlacement::AfterSpaced,
+    })
 }
 
 const fn iso(
@@ -202,7 +338,7 @@ const fn iso(
     numeric_code: i16,
     name: &'static str,
     minor_unit: i16,
-    symbol: Option<&'static str>,
+    symbol: Option<IsoSymbolDef>,
 ) -> IsoCurrencyDef {
     IsoCurrencyDef {
         code,
@@ -214,163 +350,163 @@ const fn iso(
 }
 
 const ISO_CURRENCIES: &[IsoCurrencyDef] = &[
-    iso("AED", 784, "UAE Dirham", 2, Some("د.إ")),
-    iso("AFN", 971, "Afghani", 2, Some("؋")),
-    iso("ALL", 8, "Lek", 2, Some("L")),
-    iso("AMD", 51, "Armenian Dram", 2, Some("֏")),
-    iso("AOA", 973, "Kwanza", 2, Some("Kz")),
-    iso("ARS", 32, "Argentine Peso", 2, Some("$")),
-    iso("AUD", 36, "Australian Dollar", 2, Some("A$")),
-    iso("AWG", 533, "Aruban Florin", 2, Some("ƒ")),
-    iso("AZN", 944, "Azerbaijan Manat", 2, Some("₼")),
-    iso("BAM", 977, "Convertible Mark", 2, Some("KM")),
-    iso("BBD", 52, "Barbados Dollar", 2, Some("$")),
-    iso("BDT", 50, "Taka", 2, Some("৳")),
-    iso("BGN", 975, "Bulgarian Lev", 2, Some("лв")),
-    iso("BHD", 48, "Bahraini Dinar", 3, Some(".د.ب")),
-    iso("BIF", 108, "Burundi Franc", 0, Some("Fr")),
-    iso("BMD", 60, "Bermudian Dollar", 2, Some("$")),
-    iso("BND", 96, "Brunei Dollar", 2, Some("$")),
-    iso("BOB", 68, "Boliviano", 2, Some("Bs.")),
-    iso("BRL", 986, "Brazilian Real", 2, Some("R$")),
-    iso("BSD", 44, "Bahamian Dollar", 2, Some("$")),
-    iso("BTN", 64, "Ngultrum", 2, Some("Nu.")),
-    iso("BWP", 72, "Pula", 2, Some("P")),
-    iso("BYN", 933, "Belarusian Ruble", 2, Some("Br")),
-    iso("BZD", 84, "Belize Dollar", 2, Some("BZ$")),
-    iso("CAD", 124, "Canadian Dollar", 2, Some("CA$")),
-    iso("CDF", 976, "Congolese Franc", 2, Some("FC")),
-    iso("CHF", 756, "Swiss Franc", 2, Some("CHF")),
+    iso("AED", 784, "UAE Dirham", 2, after_spaced("د.إ")),
+    iso("AFN", 971, "Afghani", 2, after_spaced("؋")),
+    iso("ALL", 8, "Lek", 2, after_spaced("L")),
+    iso("AMD", 51, "Armenian Dram", 2, after_spaced("֏")),
+    iso("AOA", 973, "Kwanza", 2, after_spaced("Kz")),
+    iso("ARS", 32, "Argentine Peso", 2, before("$")),
+    iso("AUD", 36, "Australian Dollar", 2, before("A$")),
+    iso("AWG", 533, "Aruban Florin", 2, before_spaced("ƒ")),
+    iso("AZN", 944, "Azerbaijan Manat", 2, after_spaced("₼")),
+    iso("BAM", 977, "Convertible Mark", 2, after_spaced("KM")),
+    iso("BBD", 52, "Barbados Dollar", 2, before("$")),
+    iso("BDT", 50, "Taka", 2, before("৳")),
+    iso("BGN", 975, "Bulgarian Lev", 2, after_spaced("лв")),
+    iso("BHD", 48, "Bahraini Dinar", 3, after_spaced(".د.ب")),
+    iso("BIF", 108, "Burundi Franc", 0, after_spaced("Fr")),
+    iso("BMD", 60, "Bermudian Dollar", 2, before("$")),
+    iso("BND", 96, "Brunei Dollar", 2, before("$")),
+    iso("BOB", 68, "Boliviano", 2, before_spaced("Bs.")),
+    iso("BRL", 986, "Brazilian Real", 2, before_spaced("R$")),
+    iso("BSD", 44, "Bahamian Dollar", 2, before("$")),
+    iso("BTN", 64, "Ngultrum", 2, before_spaced("Nu.")),
+    iso("BWP", 72, "Pula", 2, before("P")),
+    iso("BYN", 933, "Belarusian Ruble", 2, after_spaced("Br")),
+    iso("BZD", 84, "Belize Dollar", 2, before("BZ$")),
+    iso("CAD", 124, "Canadian Dollar", 2, before("CA$")),
+    iso("CDF", 976, "Congolese Franc", 2, after_spaced("FC")),
+    iso("CHF", 756, "Swiss Franc", 2, before_spaced("CHF")),
     iso("CLF", 990, "Unidad de Fomento", 4, None),
-    iso("CLP", 152, "Chilean Peso", 0, Some("$")),
-    iso("CNY", 156, "Yuan Renminbi", 2, Some("¥")),
-    iso("COP", 170, "Colombian Peso", 2, Some("$")),
-    iso("CRC", 188, "Costa Rican Colon", 2, Some("₡")),
-    iso("CUP", 192, "Cuban Peso", 2, Some("$")),
-    iso("CVE", 132, "Cabo Verde Escudo", 2, Some("$")),
-    iso("CZK", 203, "Czech Koruna", 2, Some("Kč")),
-    iso("DJF", 262, "Djibouti Franc", 0, Some("Fdj")),
-    iso("DKK", 208, "Danish Krone", 2, Some("kr")),
-    iso("DOP", 214, "Dominican Peso", 2, Some("RD$")),
-    iso("DZD", 12, "Algerian Dinar", 2, Some("د.ج")),
-    iso("EGP", 818, "Egyptian Pound", 2, Some("£")),
-    iso("ERN", 232, "Nakfa", 2, Some("Nfk")),
-    iso("ETB", 230, "Ethiopian Birr", 2, Some("Br")),
-    iso("EUR", 978, "Euro", 2, Some("€")),
-    iso("FJD", 242, "Fiji Dollar", 2, Some("$")),
-    iso("FKP", 238, "Falkland Islands Pound", 2, Some("£")),
-    iso("GBP", 826, "Pound Sterling", 2, Some("£")),
-    iso("GEL", 981, "Lari", 2, Some("₾")),
-    iso("GHS", 936, "Ghana Cedi", 2, Some("₵")),
-    iso("GIP", 292, "Gibraltar Pound", 2, Some("£")),
-    iso("GMD", 270, "Dalasi", 2, Some("D")),
-    iso("GNF", 324, "Guinean Franc", 0, Some("FG")),
-    iso("GTQ", 320, "Quetzal", 2, Some("Q")),
-    iso("GYD", 328, "Guyana Dollar", 2, Some("$")),
-    iso("HKD", 344, "Hong Kong Dollar", 2, Some("HK$")),
-    iso("HNL", 340, "Lempira", 2, Some("L")),
-    iso("HTG", 332, "Gourde", 2, Some("G")),
-    iso("HUF", 348, "Forint", 2, Some("Ft")),
-    iso("IDR", 360, "Rupiah", 2, Some("Rp")),
-    iso("ILS", 376, "New Israeli Sheqel", 2, Some("₪")),
-    iso("INR", 356, "Indian Rupee", 2, Some("₹")),
-    iso("IQD", 368, "Iraqi Dinar", 3, Some("ع.د")),
-    iso("IRR", 364, "Iranian Rial", 2, Some("﷼")),
-    iso("ISK", 352, "Iceland Krona", 0, Some("kr")),
-    iso("JMD", 388, "Jamaican Dollar", 2, Some("J$")),
-    iso("JOD", 400, "Jordanian Dinar", 3, Some("JD")),
-    iso("JPY", 392, "Yen", 0, Some("¥")),
-    iso("KES", 404, "Kenyan Shilling", 2, Some("KSh")),
-    iso("KGS", 417, "Som", 2, Some("с")),
-    iso("KHR", 116, "Riel", 2, Some("៛")),
-    iso("KMF", 174, "Comorian Franc", 0, Some("CF")),
-    iso("KPW", 408, "North Korean Won", 2, Some("₩")),
-    iso("KRW", 410, "Won", 0, Some("₩")),
-    iso("KWD", 414, "Kuwaiti Dinar", 3, Some("KD")),
-    iso("KYD", 136, "Cayman Islands Dollar", 2, Some("$")),
-    iso("KZT", 398, "Tenge", 2, Some("₸")),
-    iso("LAK", 418, "Lao Kip", 2, Some("₭")),
-    iso("LBP", 422, "Lebanese Pound", 2, Some("£")),
-    iso("LKR", 144, "Sri Lanka Rupee", 2, Some("Rs")),
-    iso("LRD", 430, "Liberian Dollar", 2, Some("$")),
-    iso("LSL", 426, "Loti", 2, Some("L")),
-    iso("LYD", 434, "Libyan Dinar", 3, Some("LD")),
-    iso("MAD", 504, "Moroccan Dirham", 2, Some("MAD")),
-    iso("MDL", 498, "Moldovan Leu", 2, Some("L")),
-    iso("MGA", 969, "Malagasy Ariary", 2, Some("Ar")),
-    iso("MKD", 807, "Denar", 2, Some("ден")),
-    iso("MMK", 104, "Kyat", 2, Some("K")),
-    iso("MNT", 496, "Tugrik", 2, Some("₮")),
-    iso("MOP", 446, "Pataca", 2, Some("MOP$")),
-    iso("MRU", 929, "Ouguiya", 2, Some("UM")),
-    iso("MUR", 480, "Mauritius Rupee", 2, Some("Rs")),
-    iso("MVR", 462, "Rufiyaa", 2, Some("Rf")),
-    iso("MWK", 454, "Malawi Kwacha", 2, Some("MK")),
-    iso("MXN", 484, "Mexican Peso", 2, Some("MX$")),
-    iso("MYR", 458, "Malaysian Ringgit", 2, Some("RM")),
-    iso("MZN", 943, "Mozambique Metical", 2, Some("MT")),
-    iso("NAD", 516, "Namibia Dollar", 2, Some("$")),
-    iso("NGN", 566, "Naira", 2, Some("₦")),
-    iso("NIO", 558, "Cordoba Oro", 2, Some("C$")),
-    iso("NOK", 578, "Norwegian Krone", 2, Some("kr")),
-    iso("NPR", 524, "Nepalese Rupee", 2, Some("Rs")),
-    iso("NZD", 554, "New Zealand Dollar", 2, Some("NZ$")),
-    iso("OMR", 512, "Rial Omani", 3, Some("﷼")),
-    iso("PAB", 590, "Balboa", 2, Some("B/.")),
-    iso("PEN", 604, "Sol", 2, Some("S/")),
-    iso("PGK", 598, "Kina", 2, Some("K")),
-    iso("PHP", 608, "Philippine Peso", 2, Some("₱")),
-    iso("PKR", 586, "Pakistan Rupee", 2, Some("Rs")),
-    iso("PLN", 985, "Zloty", 2, Some("zł")),
-    iso("PYG", 600, "Guarani", 0, Some("₲")),
-    iso("QAR", 634, "Qatari Rial", 2, Some("﷼")),
-    iso("RON", 946, "Romanian Leu", 2, Some("lei")),
-    iso("RSD", 941, "Serbian Dinar", 2, Some("din")),
-    iso("RUB", 643, "Russian Ruble", 2, Some("₽")),
-    iso("RWF", 646, "Rwanda Franc", 0, Some("FRw")),
-    iso("SAR", 682, "Saudi Riyal", 2, Some("﷼")),
-    iso("SBD", 90, "Solomon Islands Dollar", 2, Some("$")),
-    iso("SCR", 690, "Seychelles Rupee", 2, Some("Rs")),
-    iso("SDG", 938, "Sudanese Pound", 2, Some("SDG")),
-    iso("SEK", 752, "Swedish Krona", 2, Some("kr")),
-    iso("SGD", 702, "Singapore Dollar", 2, Some("S$")),
-    iso("SHP", 654, "Saint Helena Pound", 2, Some("£")),
-    iso("SLE", 925, "Leone", 2, Some("Le")),
-    iso("SOS", 706, "Somali Shilling", 2, Some("Sh")),
-    iso("SRD", 968, "Surinam Dollar", 2, Some("$")),
-    iso("SSP", 728, "South Sudanese Pound", 2, Some("£")),
-    iso("STN", 930, "Dobra", 2, Some("Db")),
-    iso("SVC", 222, "El Salvador Colon", 2, Some("₡")),
-    iso("SYP", 760, "Syrian Pound", 2, Some("£")),
-    iso("SZL", 748, "Lilangeni", 2, Some("E")),
-    iso("THB", 764, "Baht", 2, Some("฿")),
-    iso("TJS", 972, "Somoni", 2, Some("SM")),
-    iso("TMT", 934, "Turkmenistan New Manat", 2, Some("T")),
-    iso("TND", 788, "Tunisian Dinar", 3, Some("DT")),
-    iso("TOP", 776, "Pa'anga", 2, Some("T$")),
-    iso("TRY", 949, "Turkish Lira", 2, Some("₺")),
-    iso("TTD", 780, "Trinidad and Tobago Dollar", 2, Some("TT$")),
-    iso("TWD", 901, "New Taiwan Dollar", 2, Some("NT$")),
-    iso("TZS", 834, "Tanzanian Shilling", 2, Some("TSh")),
-    iso("UAH", 980, "Hryvnia", 2, Some("₴")),
-    iso("UGX", 800, "Uganda Shilling", 0, Some("USh")),
-    iso("USD", 840, "US Dollar", 2, Some("$")),
-    iso("UYU", 858, "Peso Uruguayo", 2, Some("$U")),
-    iso("UZS", 860, "Uzbekistan Sum", 2, Some("so'm")),
-    iso("VED", 926, "Bolivar Soberano", 2, Some("Bs.D")),
-    iso("VES", 928, "Bolivar Soberano", 2, Some("Bs.S")),
-    iso("VND", 704, "Dong", 0, Some("₫")),
-    iso("VUV", 548, "Vatu", 0, Some("VT")),
-    iso("WST", 882, "Tala", 2, Some("WS$")),
-    iso("XAF", 950, "CFA Franc BEAC", 0, Some("FCFA")),
-    iso("XCD", 951, "East Caribbean Dollar", 2, Some("EC$")),
-    iso("XCG", 532, "Caribbean Guilder", 2, Some("Cg")),
-    iso("XOF", 952, "CFA Franc BCEAO", 0, Some("CFA")),
-    iso("XPF", 953, "CFP Franc", 0, Some("₣")),
-    iso("YER", 886, "Yemeni Rial", 2, Some("﷼")),
-    iso("ZAR", 710, "Rand", 2, Some("R")),
-    iso("ZMW", 967, "Zambian Kwacha", 2, Some("ZK")),
-    iso("ZWG", 924, "Zimbabwe Gold", 2, Some("ZiG")),
+    iso("CLP", 152, "Chilean Peso", 0, before("$")),
+    iso("CNY", 156, "Yuan Renminbi", 2, before("¥")),
+    iso("COP", 170, "Colombian Peso", 2, before("$")),
+    iso("CRC", 188, "Costa Rican Colon", 2, before("₡")),
+    iso("CUP", 192, "Cuban Peso", 2, before("$")),
+    iso("CVE", 132, "Cabo Verde Escudo", 2, after_spaced("$")),
+    iso("CZK", 203, "Czech Koruna", 2, after_spaced("Kč")),
+    iso("DJF", 262, "Djibouti Franc", 0, after_spaced("Fdj")),
+    iso("DKK", 208, "Danish Krone", 2, after_spaced("kr")),
+    iso("DOP", 214, "Dominican Peso", 2, before("RD$")),
+    iso("DZD", 12, "Algerian Dinar", 2, after_spaced("د.ج")),
+    iso("EGP", 818, "Egyptian Pound", 2, before("£")),
+    iso("ERN", 232, "Nakfa", 2, before_spaced("Nfk")),
+    iso("ETB", 230, "Ethiopian Birr", 2, before_spaced("Br")),
+    iso("EUR", 978, "Euro", 2, after_spaced("€")),
+    iso("FJD", 242, "Fiji Dollar", 2, before("$")),
+    iso("FKP", 238, "Falkland Islands Pound", 2, before("£")),
+    iso("GBP", 826, "Pound Sterling", 2, before("£")),
+    iso("GEL", 981, "Lari", 2, after_spaced("₾")),
+    iso("GHS", 936, "Ghana Cedi", 2, before("₵")),
+    iso("GIP", 292, "Gibraltar Pound", 2, before("£")),
+    iso("GMD", 270, "Dalasi", 2, before("D")),
+    iso("GNF", 324, "Guinean Franc", 0, after_spaced("FG")),
+    iso("GTQ", 320, "Quetzal", 2, before("Q")),
+    iso("GYD", 328, "Guyana Dollar", 2, before("$")),
+    iso("HKD", 344, "Hong Kong Dollar", 2, before("HK$")),
+    iso("HNL", 340, "Lempira", 2, before("L")),
+    iso("HTG", 332, "Gourde", 2, after_spaced("G")),
+    iso("HUF", 348, "Forint", 2, after_spaced("Ft")),
+    iso("IDR", 360, "Rupiah", 2, before("Rp")),
+    iso("ILS", 376, "New Israeli Sheqel", 2, before("₪")),
+    iso("INR", 356, "Indian Rupee", 2, before("₹")),
+    iso("IQD", 368, "Iraqi Dinar", 3, after_spaced("ع.د")),
+    iso("IRR", 364, "Iranian Rial", 2, after_spaced("﷼")),
+    iso("ISK", 352, "Iceland Krona", 0, after_spaced("kr")),
+    iso("JMD", 388, "Jamaican Dollar", 2, before("J$")),
+    iso("JOD", 400, "Jordanian Dinar", 3, after_spaced("JD")),
+    iso("JPY", 392, "Yen", 0, before("¥")),
+    iso("KES", 404, "Kenyan Shilling", 2, before_spaced("KSh")),
+    iso("KGS", 417, "Som", 2, after_spaced("с")),
+    iso("KHR", 116, "Riel", 2, before("៛")),
+    iso("KMF", 174, "Comorian Franc", 0, after_spaced("CF")),
+    iso("KPW", 408, "North Korean Won", 2, before("₩")),
+    iso("KRW", 410, "Won", 0, before("₩")),
+    iso("KWD", 414, "Kuwaiti Dinar", 3, after_spaced("KD")),
+    iso("KYD", 136, "Cayman Islands Dollar", 2, before("$")),
+    iso("KZT", 398, "Tenge", 2, after_spaced("₸")),
+    iso("LAK", 418, "Lao Kip", 2, before("₭")),
+    iso("LBP", 422, "Lebanese Pound", 2, before("£")),
+    iso("LKR", 144, "Sri Lanka Rupee", 2, before_spaced("Rs")),
+    iso("LRD", 430, "Liberian Dollar", 2, before("$")),
+    iso("LSL", 426, "Loti", 2, before("L")),
+    iso("LYD", 434, "Libyan Dinar", 3, after_spaced("LD")),
+    iso("MAD", 504, "Moroccan Dirham", 2, after_spaced("MAD")),
+    iso("MDL", 498, "Moldovan Leu", 2, after_spaced("L")),
+    iso("MGA", 969, "Malagasy Ariary", 2, after_spaced("Ar")),
+    iso("MKD", 807, "Denar", 2, after_spaced("ден")),
+    iso("MMK", 104, "Kyat", 2, before("K")),
+    iso("MNT", 496, "Tugrik", 2, before("₮")),
+    iso("MOP", 446, "Pataca", 2, before("MOP$")),
+    iso("MRU", 929, "Ouguiya", 2, after_spaced("UM")),
+    iso("MUR", 480, "Mauritius Rupee", 2, before_spaced("Rs")),
+    iso("MVR", 462, "Rufiyaa", 2, before_spaced("Rf")),
+    iso("MWK", 454, "Malawi Kwacha", 2, before_spaced("MK")),
+    iso("MXN", 484, "Mexican Peso", 2, before("MX$")),
+    iso("MYR", 458, "Malaysian Ringgit", 2, before("RM")),
+    iso("MZN", 943, "Mozambique Metical", 2, after_spaced("MT")),
+    iso("NAD", 516, "Namibia Dollar", 2, before("$")),
+    iso("NGN", 566, "Naira", 2, before("₦")),
+    iso("NIO", 558, "Cordoba Oro", 2, before("C$")),
+    iso("NOK", 578, "Norwegian Krone", 2, after_spaced("kr")),
+    iso("NPR", 524, "Nepalese Rupee", 2, before_spaced("Rs")),
+    iso("NZD", 554, "New Zealand Dollar", 2, before("NZ$")),
+    iso("OMR", 512, "Rial Omani", 3, after_spaced("﷼")),
+    iso("PAB", 590, "Balboa", 2, before_spaced("B/.")),
+    iso("PEN", 604, "Sol", 2, before_spaced("S/")),
+    iso("PGK", 598, "Kina", 2, before("K")),
+    iso("PHP", 608, "Philippine Peso", 2, before("₱")),
+    iso("PKR", 586, "Pakistan Rupee", 2, before_spaced("Rs")),
+    iso("PLN", 985, "Zloty", 2, after_spaced("zł")),
+    iso("PYG", 600, "Guarani", 0, before("₲")),
+    iso("QAR", 634, "Qatari Rial", 2, after_spaced("﷼")),
+    iso("RON", 946, "Romanian Leu", 2, after_spaced("lei")),
+    iso("RSD", 941, "Serbian Dinar", 2, after_spaced("din")),
+    iso("RUB", 643, "Russian Ruble", 2, after_spaced("₽")),
+    iso("RWF", 646, "Rwanda Franc", 0, before_spaced("FRw")),
+    iso("SAR", 682, "Saudi Riyal", 2, after_spaced("﷼")),
+    iso("SBD", 90, "Solomon Islands Dollar", 2, before("$")),
+    iso("SCR", 690, "Seychelles Rupee", 2, before_spaced("Rs")),
+    iso("SDG", 938, "Sudanese Pound", 2, before_spaced("SDG")),
+    iso("SEK", 752, "Swedish Krona", 2, after_spaced("kr")),
+    iso("SGD", 702, "Singapore Dollar", 2, before("S$")),
+    iso("SHP", 654, "Saint Helena Pound", 2, before("£")),
+    iso("SLE", 925, "Leone", 2, before_spaced("Le")),
+    iso("SOS", 706, "Somali Shilling", 2, before_spaced("Sh")),
+    iso("SRD", 968, "Surinam Dollar", 2, before("$")),
+    iso("SSP", 728, "South Sudanese Pound", 2, before("£")),
+    iso("STN", 930, "Dobra", 2, before_spaced("Db")),
+    iso("SVC", 222, "El Salvador Colon", 2, before("₡")),
+    iso("SYP", 760, "Syrian Pound", 2, before("£")),
+    iso("SZL", 748, "Lilangeni", 2, before("E")),
+    iso("THB", 764, "Baht", 2, before("฿")),
+    iso("TJS", 972, "Somoni", 2, after_spaced("SM")),
+    iso("TMT", 934, "Turkmenistan New Manat", 2, after_spaced("T")),
+    iso("TND", 788, "Tunisian Dinar", 3, after_spaced("DT")),
+    iso("TOP", 776, "Pa'anga", 2, before("T$")),
+    iso("TRY", 949, "Turkish Lira", 2, before("₺")),
+    iso("TTD", 780, "Trinidad and Tobago Dollar", 2, before("TT$")),
+    iso("TWD", 901, "New Taiwan Dollar", 2, before("NT$")),
+    iso("TZS", 834, "Tanzanian Shilling", 2, before_spaced("TSh")),
+    iso("UAH", 980, "Hryvnia", 2, after_spaced("₴")),
+    iso("UGX", 800, "Uganda Shilling", 0, before_spaced("USh")),
+    iso("USD", 840, "US Dollar", 2, before("$")),
+    iso("UYU", 858, "Peso Uruguayo", 2, before_spaced("$U")),
+    iso("UZS", 860, "Uzbekistan Sum", 2, after_spaced("so'm")),
+    iso("VED", 926, "Bolivar Soberano", 2, before_spaced("Bs.D")),
+    iso("VES", 928, "Bolivar Soberano", 2, before_spaced("Bs.S")),
+    iso("VND", 704, "Dong", 0, after("₫")),
+    iso("VUV", 548, "Vatu", 0, after_spaced("VT")),
+    iso("WST", 882, "Tala", 2, before("WS$")),
+    iso("XAF", 950, "CFA Franc BEAC", 0, after_spaced("FCFA")),
+    iso("XCD", 951, "East Caribbean Dollar", 2, before("EC$")),
+    iso("XCG", 532, "Caribbean Guilder", 2, before_spaced("Cg")),
+    iso("XOF", 952, "CFA Franc BCEAO", 0, after_spaced("CFA")),
+    iso("XPF", 953, "CFP Franc", 0, after_spaced("₣")),
+    iso("YER", 886, "Yemeni Rial", 2, after_spaced("﷼")),
+    iso("ZAR", 710, "Rand", 2, before("R")),
+    iso("ZMW", 967, "Zambian Kwacha", 2, before_spaced("ZK")),
+    iso("ZWG", 924, "Zimbabwe Gold", 2, before_spaced("ZiG")),
 ];
 
 pub const DEFAULT_CURRENCY: &str = "EUR";
@@ -527,6 +663,99 @@ mod tests {
         assert_eq!(find_iso_currency("jpy").unwrap().minor_unit, 0);
         assert_eq!(find_iso_currency("kwd").unwrap().minor_unit, 3);
         assert_eq!(find_iso_currency("clf").unwrap().minor_unit, 4);
+        assert_eq!(find_iso_currency("CLF").unwrap().symbol, None);
+        for currency in ISO_CURRENCIES {
+            if let Some(symbol) = currency.symbol {
+                assert!(!symbol.text.is_empty());
+                assert_eq!(symbol.placement.as_str().parse(), Ok(symbol.placement));
+            }
+        }
+    }
+
+    #[test]
+    fn symbol_placement_formats_positive_negative_and_fallback_amounts() {
+        for (amount, currency, expected) in [
+            (0, "USD", "$0,00"),
+            (5000, "USD", "$50,00"),
+            (-5000, "USD", "\u{2212}$50,00"),
+            (5000, "CHF", "CHF\u{a0}50,00"),
+            (-5000, "CHF", "\u{2212}CHF\u{a0}50,00"),
+            (5000, "VND", "5\u{a0}000₫"),
+            (-5000, "VND", "\u{2212}5\u{a0}000₫"),
+            (5000, "EUR", "50,00\u{a0}€"),
+            (-5000, "EUR", "\u{2212}50,00\u{a0}€"),
+            (57500, "SEK", "575,00\u{a0}kr"),
+            (1500, "JPY", "¥1\u{a0}500"),
+            (12345, "CLF", "1,2345\u{a0}CLF"),
+            (-12345, "CLF", "\u{2212}1,2345\u{a0}CLF"),
+            (500, "ZZZ", "5,00\u{a0}ZZZ"),
+        ] {
+            assert_eq!(Money::new(amount, currency).format_with_symbol(), expected);
+        }
+
+        let custom = CurrencySymbol {
+            text: "★".to_string(),
+            placement: SymbolPlacement::BeforeSpaced,
+        };
+        assert_eq!(
+            Money::new(-1250, "PTS").format_with(Some(&custom)),
+            "\u{2212}★\u{a0}12,50"
+        );
+        assert_eq!(Money::new(1250, "PTS").format_with(None), "12,50\u{a0}PTS");
+    }
+
+    #[test]
+    fn figure_parts_places_sign_before_leading_symbol() {
+        assert_eq!(
+            Money::new(-123_450, "USD").figure_parts(),
+            FigureParts {
+                sign: "\u{2212}",
+                prefix: Some("$".to_string()),
+                whole: "1\u{a0}234".to_string(),
+                decimals: ",50".to_string(),
+                suffix: None,
+            }
+        );
+        assert_eq!(
+            Money::new(-5_000, "CHF").figure_parts(),
+            FigureParts {
+                sign: "\u{2212}",
+                prefix: Some("CHF\u{a0}".to_string()),
+                whole: "50".to_string(),
+                decimals: ",00".to_string(),
+                suffix: None,
+            }
+        );
+        assert_eq!(
+            Money::new(-5_000, "VND").figure_parts(),
+            FigureParts {
+                sign: "\u{2212}",
+                prefix: None,
+                whole: "5\u{a0}000".to_string(),
+                decimals: String::new(),
+                suffix: Some("₫".to_string()),
+            }
+        );
+        assert_eq!(
+            Money::new(5_000, "EUR").figure_parts(),
+            FigureParts {
+                sign: "",
+                prefix: None,
+                whole: "50".to_string(),
+                decimals: ",00".to_string(),
+                suffix: Some("\u{a0}€".to_string()),
+            }
+        );
+        assert_eq!(
+            Money::new(12_345, "CLF").figure_parts(),
+            FigureParts {
+                sign: "",
+                prefix: None,
+                whole: "1".to_string(),
+                decimals: ",2345".to_string(),
+                suffix: Some("\u{a0}CLF".to_string()),
+            }
+        );
     }
 
     #[test]
