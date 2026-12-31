@@ -708,6 +708,31 @@ async fn dashboard_activity_preserves_opening_balances_and_monthly_expenses() {
 }
 
 #[tokio::test]
+async fn dashboard_recent_limits_transactions_without_truncating_their_entries() {
+    on_each_database(|storage| async move {
+        let (owner, ledger) = user_ledger(&storage, "ada").await;
+        let cash = account(&storage, ledger, "Cash", AccountType::Asset).await;
+        let food = account(&storage, ledger, "Food", AccountType::Expense).await;
+        for date in (1..=7).map(day) {
+            let mut entries = vec![entry(food, EntryType::Debit, "1"); 400];
+            entries.push(entry(cash, EntryType::Credit, "400"));
+            storage
+                .transactions
+                .create(ledger, owner, draft(date, "Split", entries))
+                .await
+                .unwrap();
+        }
+        let recent = storage.transactions.recent(ledger, day(6)).await.unwrap();
+        assert_eq!(
+            recent.iter().map(|t| t.date).collect::<Vec<_>>(),
+            [6, 5, 4, 3, 2].map(day)
+        );
+        assert!(recent.iter().all(|t| t.entries.len() == 401));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn balances_are_exact_sums_of_debits_minus_credits() {
     on_each_database(|storage| async move {
         let id = user(&storage, "ada").await;

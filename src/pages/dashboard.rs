@@ -12,7 +12,7 @@ use crate::{
     Route,
 };
 use activity::{Expiry, RecentTransactions, ToPost};
-use chrono::{Local, NaiveDate};
+use chrono::{DateTime, Local, NaiveDate, TimeZone, Utc};
 use dioxus::prelude::*;
 use month::Month;
 use position::Position;
@@ -76,7 +76,17 @@ struct Import {
 struct Renewal {
     id: Uuid,
     name: String,
-    days: i64,
+    until: DateTime<Utc>,
+}
+
+impl Renewal {
+    fn days(&self, now: DateTime<impl TimeZone>) -> i64 {
+        if self.until <= now {
+            return -1;
+        }
+        let expiry = self.until.with_timezone(&now.timezone()).date_naive();
+        (expiry - now.date_naive()).num_days()
+    }
 }
 
 #[get("/api/ledgers/:ledger_id/dashboard/:today")]
@@ -95,14 +105,10 @@ async fn get_dashboard(ledger_id: Uuid, today: NaiveDate) -> Result<DashboardDat
 #[component]
 pub fn Dashboard(ledger_id: Uuid) -> Element {
     let can_write = use_active_ledger().can_write(ledger_id);
-    let initial = use_server_cached(|| Local::now().date_naive());
-    let mut date = use_signal(|| initial);
-    use_effect(move || {
-        let local = Local::now().date_naive();
-        if local != initial {
-            date.set(local);
-        }
-    });
+    let initial = use_server_cached(|| Local::now().fixed_offset());
+    let mut local = use_signal(|| None);
+    use_effect(move || local.set(Some(Local::now())));
+    let date = use_memo(move || local().map_or(initial.date_naive(), |now| now.date_naive()));
     let data = use_loader(use_reactive!(|ledger_id| get_dashboard(ledger_id, date())))?
         .read()
         .clone();
@@ -110,7 +116,14 @@ pub fn Dashboard(ledger_id: Uuid) -> Element {
         return rsx! { Page { Notice { "Loading page..." } } };
     }
     let today = data.today;
-    let show_bank = can_write && (data.renewal.is_some() || !data.imports.is_empty());
+    let renewal = data.renewal.and_then(|renewal| {
+        let days = match local() {
+            Some(now) => renewal.days(now),
+            None => renewal.days(initial),
+        };
+        (days <= 14).then_some((renewal, days))
+    });
+    let show_bank = can_write && (renewal.is_some() || !data.imports.is_empty());
     rsx! {
         Page {
             PageHeader { title: "Dashboard", subtitle: today.format("%A %-d %B").to_string() }
@@ -142,7 +155,7 @@ pub fn Dashboard(ledger_id: Uuid) -> Element {
                             Month { today, income: summary.income, spent: summary.spent, kept: summary.kept }
                             if show_bank {
                                 div { class: "flex min-w-0 flex-col gap-5.5",
-                                    if let Some(renewal) = data.renewal { Expiry { renewal } }
+                                    if let Some((renewal, days)) = renewal { Expiry { renewal, days } }
                                     if !data.imports.is_empty() { ToPost { ledger_id, imports: data.imports } }
                                 }
                             }
@@ -152,6 +165,30 @@ pub fn Dashboard(ledger_id: Uuid) -> Element {
             } else {
                 Notice { tone: Tone::Error, "The ledger totals are too large to display." }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renewal_uses_the_local_calendar_across_utc_midnight() {
+        let renewal = Renewal {
+            id: Uuid::nil(),
+            name: String::new(),
+            until: "2027-01-01T08:00:00Z".parse().unwrap(),
+        };
+        for (now, days) in [
+            ("2027-01-01T00:30:00+01:00", 0),
+            ("2026-12-31T23:30:00-03:00", 1),
+            ("2027-01-01T09:00:00+01:00", -1),
+        ] {
+            assert_eq!(
+                renewal.days(DateTime::parse_from_rfc3339(now).unwrap()),
+                days
+            );
         }
     }
 }

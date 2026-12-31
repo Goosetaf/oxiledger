@@ -100,8 +100,7 @@ pub(super) fn ToPost(ledger_id: Uuid, imports: Vec<Import>) -> Element {
 }
 
 #[component]
-pub(super) fn Expiry(renewal: Renewal) -> Element {
-    let days = renewal.days;
+pub(super) fn Expiry(renewal: Renewal, days: i64) -> Element {
     let label = match days {
         ..0 => "has expired".to_string(),
         0 => "expires today".to_string(),

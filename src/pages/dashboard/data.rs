@@ -5,11 +5,10 @@ use crate::{
     storage::{
         accounts::ActivityBucket,
         bank_transactions::{BankSearch, BankStatus},
-        transactions::{Order, PostedSearch, Sort},
         Storage, StorageResult,
     },
 };
-use chrono::{Datelike, NaiveDate, Utc};
+use chrono::{Datelike, NaiveDate};
 use std::collections::BTreeMap;
 
 pub(super) async fn load(
@@ -27,33 +26,14 @@ pub(super) async fn load(
         .filter_map(|row| row.account_id)
         .collect::<std::collections::HashSet<_>>();
     let summary = summarize(today, access.base_currency(), activity);
-    let (transactions, _) = storage
-        .transactions
-        .search(PostedSearch {
-            ledger_id,
-            transaction_ids: None,
-            account_ids: None,
-            account_types: None,
-            from: None,
-            to: Some(today),
-            text: None,
-            min: None,
-            max: None,
-            sort: Sort::Date,
-            order: Order::Desc,
-            after: None,
-            limit: 5,
-        })
-        .await?;
+    let transactions = storage.transactions.recent(ledger_id, today).await?;
     let recent = transactions
         .into_iter()
         .map(|txn| Recent {
-            kind: if txn
-                .entries
-                .iter()
-                .filter(|e| e.entry_type == EntryType::Credit)
-                .all(|e| revenue.contains(&e.account_id))
-            {
+            kind: if txn.entries.iter().all(|e| match e.entry_type {
+                EntryType::Credit => revenue.contains(&e.account_id),
+                EntryType::Debit => !revenue.contains(&e.account_id),
+            }) {
                 RecentKind::Income
             } else {
                 summary
@@ -97,7 +77,6 @@ pub(super) async fn load(
                 date: row.date,
             })
             .collect();
-        let now = Utc::now();
         renewal = storage
             .bank_accounts
             .list(user_id)
@@ -110,15 +89,13 @@ pub(super) async fn load(
                         .is_some_and(|a| a.ledger_id == ledger_id)
             })
             .filter_map(|account| {
-                let until = account.access_valid_until?;
-                let days = (until.date_naive() - now.date_naive()).num_days();
-                (days <= 14).then(|| Renewal {
+                Some(Renewal {
                     id: account.id,
                     name: account.display_name().to_owned(),
-                    days: if until <= now { -1 } else { days },
+                    until: account.access_valid_until?,
                 })
             })
-            .min_by_key(|r| r.days);
+            .min_by_key(|r| r.until);
     }
     Ok(DashboardData {
         ledger_id,
