@@ -31,7 +31,7 @@ async fn list_accounts_for_edit(ledger_id: Uuid) -> Result<Vec<Account>, ServerF
 }
 
 #[get("/api/ledgers/:ledger_id/transactions/:id")]
-pub(crate) async fn get_transaction(ledger_id: Uuid, id: Uuid) -> Result<Transaction, ServerFnError> {
+async fn get_transaction(ledger_id: Uuid, id: Uuid) -> Result<Transaction, ServerFnError> {
     #[cfg(feature = "server")]
     {
         use crate::models::ledger::LedgerRole;

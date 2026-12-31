@@ -30,7 +30,6 @@ pub(super) async fn load(
     let recent = transactions
         .into_iter()
         .map(|txn| Recent {
-            id: txn.id,
             kind: if txn.entries.iter().all(|e| match e.entry_type {
                 EntryType::Credit => revenue.contains(&e.account_id),
                 EntryType::Debit => !revenue.contains(&e.account_id),
@@ -46,10 +45,7 @@ pub(super) async fn load(
                     })
                     .map_or(RecentKind::Other, RecentKind::Expense)
             },
-            amount: txn.total(),
-            accounts: txn.accounts_label(),
-            description: txn.description,
-            date: txn.date,
+            transaction: txn,
         })
         .collect();
     let mut imports = Vec::new();

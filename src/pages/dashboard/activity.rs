@@ -2,10 +2,10 @@ use super::{spending::COLORS, Import, Recent, RecentKind, Renewal};
 use crate::{
     components::{
         transactions::entry_table,
-        ui::{button, icon, ButtonLink, Card, Heading, Icon, Notice, Tone},
+        ui::{button, icon, ButtonLink, Card, Heading, Icon},
     },
     layouts::signed_in::use_active_ledger,
-    pages::transactions::edit::get_transaction,
+    models::transaction::Transaction,
     Route,
 };
 use chrono::NaiveDate;
@@ -24,8 +24,8 @@ pub(super) fn RecentTransactions(ledger_id: Uuid, today: NaiveDate, rows: Vec<Re
                 p { class: "text-t2", "No transactions yet." }
             } else {
                 ul { class: "divide-y divide-line",
-                    for txn in rows {
-                        RecentRow { key: "{txn.id}", ledger_id, today, txn }
+                    for Recent { transaction: txn, kind } in rows {
+                        RecentRow { key: "{txn.id}", today, txn, kind }
                     }
                 }
             }
@@ -34,9 +34,11 @@ pub(super) fn RecentTransactions(ledger_id: Uuid, today: NaiveDate, rows: Vec<Re
 }
 
 #[component]
-fn RecentRow(ledger_id: Uuid, today: NaiveDate, txn: Recent) -> Element {
+fn RecentRow(today: NaiveDate, txn: Transaction, kind: RecentKind) -> Element {
     let mut expanded = use_signal(|| false);
     let id = txn.id;
+    let accounts = txn.accounts_label();
+    let can_write = use_active_ledger().can_write(txn.ledger_id);
     rsx! {
         li {
             button {
@@ -47,7 +49,7 @@ fn RecentRow(ledger_id: Uuid, today: NaiveDate, txn: Recent) -> Element {
                 onclick: move |_| expanded.toggle(),
                 span {
                     class: "grid size-9 shrink-0 place-items-center rounded-sm text-dk max-narrow:hidden",
-                    background_color: match txn.kind {
+                    background_color: match kind {
                         RecentKind::Income => "var(--sun)",
                         RecentKind::Expense(index) => COLORS[index % COLORS.len()],
                         RecentKind::Other => "var(--t2)",
@@ -56,13 +58,13 @@ fn RecentRow(ledger_id: Uuid, today: NaiveDate, txn: Recent) -> Element {
                 }
                 span { class: "min-w-0 flex-1",
                     span { class: "block text-[15px]", class: if expanded() { "wrap-anywhere" } else { "truncate" }, title: "{txn.description}", "{txn.description}" }
-                    span { class: "block truncate text-sm text-t2", title: "{txn.accounts}", "{txn.accounts}" }
+                    span { class: "block truncate text-sm text-t2", title: "{accounts}", "{accounts}" }
                 }
                 span { class: "max-w-1/2 text-right",
                     span { class: "block font-figures font-bold wrap-anywhere tabular-nums",
-                        class: if matches!(txn.kind, RecentKind::Income) { "text-pos" },
-                        if matches!(txn.kind, RecentKind::Income) { "+" }
-                        {txn.amount.map_or_else(|| "Overflow".to_string(), |v| v.format_amount())}
+                        class: if matches!(kind, RecentKind::Income) { "text-pos" },
+                        if matches!(kind, RecentKind::Income) { "+" }
+                        {txn.total().map_or_else(|| "Overflow".to_string(), |v| v.format_amount())}
                     }
                     time { class: "block text-sm text-t3", datetime: "{txn.date}",
                         {match (today - txn.date).num_days() {
@@ -79,46 +81,36 @@ fn RecentRow(ledger_id: Uuid, today: NaiveDate, txn: Recent) -> Element {
             }
             div { id: "recent-{id}",
                 if expanded() {
-                    RecentDetails { ledger_id, id }
+                    {recent_details(&txn, can_write)}
                 }
             }
         }
     }
 }
 
-#[component]
-fn RecentDetails(ledger_id: Uuid, id: Uuid) -> Element {
-    let can_write = use_active_ledger().can_write(ledger_id);
-    let details = use_resource(move || get_transaction(ledger_id, id));
-    let details = details.read();
-    match details.as_ref() {
-        Some(Ok(transaction)) => rsx! {
-            div { class: "mb-3 rounded-lg bg-s2 p-3 transition duration-200 ease-settle starting:-translate-y-1 starting:opacity-0",
-                {entry_table(&transaction.entries)}
-                div { class: "mt-2 flex flex-wrap items-center gap-2 text-sm text-t2",
-                    time { datetime: "{transaction.date}", {transaction.date.format("%-d %b %Y").to_string()} }
-                    if transaction.is_from_bank() {
-                        span { class: "flex items-center gap-1", Icon { kind: icon::Kind::Import, class: "size-4" } "From bank" }
-                    }
-                    if let Some(reference) = &transaction.reference {
-                        span { class: "wrap-anywhere", "Reference {reference}" }
-                    }
-                    if can_write {
-                        ButtonLink {
-                            class: "ml-auto",
-                            kind: button::Kind::Secondary,
-                            size: button::Size::Small,
-                            to: Route::EditTransaction { ledger_id, id },
-                            Icon { kind: icon::Kind::Edit, class: "size-4.5" }
-                            "Edit"
-                        }
+fn recent_details(transaction: &Transaction, can_write: bool) -> Element {
+    rsx! {
+        div { class: "mb-3 rounded-lg bg-s2 p-3 transition duration-200 ease-settle starting:-translate-y-1 starting:opacity-0",
+            {entry_table(&transaction.entries)}
+            div { class: "mt-2 flex flex-wrap items-center gap-2 text-sm text-t2",
+                time { datetime: "{transaction.date}", {transaction.date.format("%-d %b %Y").to_string()} }
+                if transaction.is_from_bank() {
+                    span { class: "flex items-center gap-1", Icon { kind: icon::Kind::Import, class: "size-4" } "From bank" }
+                }
+                if let Some(reference) = &transaction.reference {
+                    span { class: "wrap-anywhere", "Reference {reference}" }
+                }
+                if can_write {
+                    ButtonLink {
+                        class: "ml-auto",
+                        kind: button::Kind::Secondary,
+                        size: button::Size::Small,
+                        to: Route::EditTransaction { ledger_id: transaction.ledger_id, id: transaction.id },
+                        Icon { kind: icon::Kind::Edit, class: "size-4.5" }
+                        "Edit"
                     }
                 }
             }
-        },
-        Some(Err(err)) => rsx! { Notice { tone: Tone::Error, "{err}" } },
-        None => {
-            rsx! { p { class: "py-3 text-sm text-t2", role: "status", "Loading transaction…" } }
         }
     }
 }

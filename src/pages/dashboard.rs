@@ -8,7 +8,7 @@ mod spending;
 use crate::{
     components::ui::{ButtonLink, EmptyState, Notice, Page, PageHeader, Tone},
     layouts::signed_in::use_active_ledger,
-    models::currency::Money,
+    models::{currency::Money, transaction::Transaction},
     Route,
 };
 use activity::{Expiry, RecentTransactions, ToPost};
@@ -56,12 +56,8 @@ enum RecentKind {
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Recent {
-    id: Uuid,
     kind: RecentKind,
-    date: NaiveDate,
-    description: String,
-    accounts: String,
-    amount: Option<Money>,
+    transaction: Transaction,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
