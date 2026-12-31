@@ -1,6 +1,11 @@
 use super::{spending::COLORS, Import, Recent, RecentKind, Renewal};
 use crate::{
-    components::ui::{button, icon, ButtonLink, Card, Heading, Icon},
+    components::{
+        transactions::entry_table,
+        ui::{button, icon, ButtonLink, Card, Heading, Icon, Notice, Tone},
+    },
+    layouts::signed_in::use_active_ledger,
+    pages::transactions::edit::get_transaction,
     Route,
 };
 use chrono::NaiveDate;
@@ -20,38 +25,100 @@ pub(super) fn RecentTransactions(ledger_id: Uuid, today: NaiveDate, rows: Vec<Re
             } else {
                 ul { class: "divide-y divide-line",
                     for txn in rows {
-                        li { class: "flex items-center gap-3 py-2.5 first:pt-0 last:pb-0",
-                            span {
-                                class: "grid size-9 shrink-0 place-items-center rounded-sm text-dk max-narrow:hidden",
-                                background_color: match txn.kind {
-                                    RecentKind::Income => "var(--sun)",
-                                    RecentKind::Expense(index) => COLORS[index % COLORS.len()],
-                                    RecentKind::Other => "var(--t2)",
-                                },
-                                Icon { kind: icon::Kind::Transactions, class: "size-5" }
-                            }
-                            span { class: "min-w-0 flex-1",
-                                span { class: "block truncate text-[15px]", title: "{txn.description}", "{txn.description}" }
-                                span { class: "block truncate text-sm text-t2", title: "{txn.accounts}", "{txn.accounts}" }
-                            }
-                            span { class: "max-w-1/2 text-right",
-                                span { class: "block font-figures font-bold wrap-anywhere tabular-nums",
-                                    class: if matches!(txn.kind, RecentKind::Income) { "text-pos" },
-                                    if matches!(txn.kind, RecentKind::Income) { "+" }
-                                    {txn.amount.map_or_else(|| "Overflow".to_string(), |v| v.format_amount())}
-                                }
-                                time { class: "block text-sm text-t3", datetime: "{txn.date}",
-                                    {match (today - txn.date).num_days() {
-                                        0 => "Today".to_string(),
-                                        1 => "Yesterday".to_string(),
-                                        _ => txn.date.format("%-d %b").to_string(),
-                                    }}
-                                }
-                            }
+                        RecentRow { key: "{txn.id}", ledger_id, today, txn }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn RecentRow(ledger_id: Uuid, today: NaiveDate, txn: Recent) -> Element {
+    let mut expanded = use_signal(|| false);
+    let id = txn.id;
+    rsx! {
+        li {
+            button {
+                r#type: "button",
+                class: "group/txn -mx-2 flex w-[calc(100%+1rem)] cursor-pointer items-center gap-3 rounded-sm px-2 py-2.5 text-left transition-colors hover:bg-s2 max-narrow:gap-2",
+                aria_expanded: "{expanded}",
+                aria_controls: "recent-{id}",
+                onclick: move |_| expanded.toggle(),
+                span {
+                    class: "grid size-9 shrink-0 place-items-center rounded-sm text-dk max-narrow:hidden",
+                    background_color: match txn.kind {
+                        RecentKind::Income => "var(--sun)",
+                        RecentKind::Expense(index) => COLORS[index % COLORS.len()],
+                        RecentKind::Other => "var(--t2)",
+                    },
+                    Icon { kind: icon::Kind::Transactions, class: "size-5" }
+                }
+                span { class: "min-w-0 flex-1",
+                    span { class: "block text-[15px]", class: if expanded() { "wrap-anywhere" } else { "truncate" }, title: "{txn.description}", "{txn.description}" }
+                    span { class: "block truncate text-sm text-t2", title: "{txn.accounts}", "{txn.accounts}" }
+                }
+                span { class: "max-w-1/2 text-right",
+                    span { class: "block font-figures font-bold wrap-anywhere tabular-nums",
+                        class: if matches!(txn.kind, RecentKind::Income) { "text-pos" },
+                        if matches!(txn.kind, RecentKind::Income) { "+" }
+                        {txn.amount.map_or_else(|| "Overflow".to_string(), |v| v.format_amount())}
+                    }
+                    time { class: "block text-sm text-t3", datetime: "{txn.date}",
+                        {match (today - txn.date).num_days() {
+                            0 => "Today".to_string(),
+                            1 => "Yesterday".to_string(),
+                            _ => txn.date.format("%-d %b").to_string(),
+                        }}
+                    }
+                }
+                Icon {
+                    kind: icon::Kind::Chevron,
+                    class: "size-5 shrink-0 text-t2 transition-transform duration-300 ease-spring group-aria-expanded/txn:rotate-180",
+                }
+            }
+            div { id: "recent-{id}",
+                if expanded() {
+                    RecentDetails { ledger_id, id }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn RecentDetails(ledger_id: Uuid, id: Uuid) -> Element {
+    let can_write = use_active_ledger().can_write(ledger_id);
+    let details = use_resource(move || get_transaction(ledger_id, id));
+    let details = details.read();
+    match details.as_ref() {
+        Some(Ok(transaction)) => rsx! {
+            div { class: "mb-3 rounded-lg bg-s2 p-3 transition duration-200 ease-settle starting:-translate-y-1 starting:opacity-0",
+                {entry_table(&transaction.entries)}
+                div { class: "mt-2 flex flex-wrap items-center gap-2 text-sm text-t2",
+                    time { datetime: "{transaction.date}", {transaction.date.format("%-d %b %Y").to_string()} }
+                    if transaction.is_from_bank() {
+                        span { class: "flex items-center gap-1", Icon { kind: icon::Kind::Import, class: "size-4" } "From bank" }
+                    }
+                    if let Some(reference) = &transaction.reference {
+                        span { class: "wrap-anywhere", "Reference {reference}" }
+                    }
+                    if can_write {
+                        ButtonLink {
+                            class: "ml-auto",
+                            kind: button::Kind::Secondary,
+                            size: button::Size::Small,
+                            to: Route::EditTransaction { ledger_id, id },
+                            Icon { kind: icon::Kind::Edit, class: "size-4.5" }
+                            "Edit"
                         }
                     }
                 }
             }
+        },
+        Some(Err(err)) => rsx! { Notice { tone: Tone::Error, "{err}" } },
+        None => {
+            rsx! { p { class: "py-3 text-sm text-t2", role: "status", "Loading transaction…" } }
         }
     }
 }

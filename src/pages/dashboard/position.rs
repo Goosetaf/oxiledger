@@ -32,7 +32,7 @@ pub(super) fn Position(today: NaiveDate, daily: Vec<Money>) -> Element {
                         span { class: "font-figures text-[15px] font-semibold wrap-anywhere",
                             if change.amount > 0 { "↑ +" } else if change.amount < 0 { "↓ " }
                             {change.format_amount()}
-                            {today.format(" in %B").to_string()}
+                            " this month"
                         }
                     }
                 }

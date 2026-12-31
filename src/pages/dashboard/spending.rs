@@ -158,6 +158,7 @@ fn CategoryButton(
     mut selection: Signal<Option<Selection>>,
 ) -> Element {
     let mut button = use_signal(|| None);
+    let mut mouse_click = use_signal(|| false);
     let color = COLORS[index % COLORS.len()];
     let share = format!("{:.1} %", category.amount.amount as f64 * 100.0 / total).replace('.', ",");
     let target = if area.is_some() {
@@ -193,8 +194,9 @@ fn CategoryButton(
             aria_label: "{category.name}, {category.amount}, {share}",
             aria_pressed: selection() == pinned,
             onmounted: move |event| button.set(Some(event.data())),
+            onpointerdown: move |event| mouse_click.set(event.pointer_type() == "mouse"),
             onpointerenter: move |event| {
-                if event.pointer_type() == "mouse" && !matches!(*selection.peek(), Some(Selection::Pinned(_))) {
+                if event.pointer_type() == "mouse" {
                     selection.set(preview);
                 }
             },
@@ -214,12 +216,15 @@ fn CategoryButton(
                 }
             },
             onkeydown: move |event| {
+                mouse_click.set(false);
                 if event.key() == Key::Escape {
                     selection.set(None);
                 }
             },
             onclick: move |_| {
-                if *selection.peek() == pinned {
+                if mouse_click.replace(false) {
+                    selection.set(preview);
+                } else if *selection.peek() == pinned {
                     selection.set(None);
                 } else {
                     selection.set(pinned);

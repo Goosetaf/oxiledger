@@ -1,9 +1,10 @@
 use crate::{
+    components::transactions::entry_table,
     components::ui::{
         button, icon, Button, ButtonLink, EmptyState, Heading, Icon, Notice, Page, PageHeader, Tone,
     },
     layouts::signed_in::use_active_ledger,
-    models::transaction::{EntryType, Transaction},
+    models::transaction::Transaction,
     Route,
 };
 use chrono::{Datelike, Local, NaiveDate, NaiveWeek, Weekday};
@@ -150,7 +151,6 @@ fn TransactionRow(
     let total = transaction
         .total()
         .map_or_else(|| "Overflow".to_string(), |total| total.to_string());
-    let sides = [EntryType::Debit, EntryType::Credit];
 
     let handle_delete = move |_| async move {
         delete_error.set(None);
@@ -204,43 +204,7 @@ fn TransactionRow(
                         class: "mx-3.5 mb-3.5 rounded-lg bg-s2 px-4 pt-3.5 pb-3 transition duration-500 ease-spring
                             max-phone:mx-2 max-phone:mb-2.5 max-phone:p-3 max-narrow:mx-0",
                         class: if !expanded() { "-translate-y-2.5 scale-98 opacity-0" },
-                        table { class: "w-full text-sm phone:text-base",
-                            thead { class: "text-xs text-t3 *:*:pb-1.5 *:*:font-medium",
-                                tr {
-                                    th { class: "text-left", "Account" }
-                                    for side in sides {
-                                        th { class: "pl-2.5 text-right", "{side}" }
-                                    }
-                                }
-                            }
-                            tbody { class: "align-baseline",
-                                for entry in &transaction.entries {
-                                    tr { class: "border-t border-line",
-                                        td { class: "py-2",
-                                            div { class: "gap-x-2 wrap-anywhere phone:flex phone:items-baseline",
-                                                if let Some(code) = &entry.account_code {
-                                                    span { class: "shrink-0 font-figures text-xs font-semibold tabular-nums text-t3 max-phone:block", "{code}" }
-                                                }
-                                                {entry.account_display_name()}
-                                            }
-                                            if let Some(memo) = &entry.memo {
-                                                p { class: "text-sm wrap-anywhere text-t2", "{memo}" }
-                                            }
-                                            if let Some(original) = entry.original_label() {
-                                                p { class: "font-figures text-sm wrap-anywhere tabular-nums text-t3", "{original}" }
-                                            }
-                                        }
-                                        for side in sides {
-                                            td { class: "py-2 pl-2.5 text-right font-figures font-semibold tabular-nums phone:w-30 max-narrow:text-xs",
-                                                if entry.entry_type == side {
-                                                    {entry.amount.format_amount()}
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        {entry_table(&transaction.entries)}
                         if let Some(error) = delete_error() {
                             Notice { tone: Tone::Error, class: "mt-2.5", "{error}" }
                         }

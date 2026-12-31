@@ -56,6 +56,7 @@ enum RecentKind {
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Recent {
+    id: Uuid,
     kind: RecentKind,
     date: NaiveDate,
     description: String,
