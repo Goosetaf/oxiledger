@@ -4,6 +4,7 @@ use crate::{
     models::currency::Money,
 };
 use dioxus::prelude::*;
+use uuid::Uuid;
 
 pub(super) const COLORS: [&str; 10] = [
     "#6BB3F1", "#F47C9C", "#E1B051", "#6CCA96", "#A691FA", "#BAD56C", "#61CABF", "#F79769",
@@ -12,6 +13,7 @@ pub(super) const COLORS: [&str; 10] = [
 
 #[component]
 pub(super) fn Spending(spent: Money, categories: Vec<Category>) -> Element {
+    let selection = use_signal(|| None);
     let positive = categories.partition_point(|c| c.amount.amount > 0);
     let total = categories[..positive]
         .iter()
@@ -24,8 +26,8 @@ pub(super) fn Spending(spent: Money, categories: Vec<Category>) -> Element {
                 span { class: "font-figures text-[17px] font-bold wrap-anywhere", "{spent}" }
             }
             if positive > 0 {
-                div { class: "relative -mx-0.5 h-56 phone:h-66", aria_hidden: "true",
-                    {tiles(&categories[..positive], 0, total, Rect::FULL)}
+                div { class: "relative -mx-0.5 h-56 phone:h-66", role: "group", aria_label: "Spending by category",
+                    {tiles(&categories[..positive], 0, total, Rect::FULL, selection)}
                 }
             }
             if categories.is_empty() {
@@ -36,11 +38,13 @@ pub(super) fn Spending(spent: Money, categories: Vec<Category>) -> Element {
                 }
                 ul { class: "grid gap-x-6 gap-y-0.5 @min-[441px]:grid-cols-2 @min-[760px]:grid-cols-3",
                     for (i, category) in categories.iter().enumerate() {
-                        li { class: "flex min-h-7.5 min-w-0 items-center gap-2.5 text-sm text-t2",
-                            span { class: "size-3 shrink-0 rounded-[4px]", background_color: COLORS[i % COLORS.len()] }
-                            span { class: "min-w-0 flex-1 truncate", title: "{category.name}", "{category.name}" }
-                            span { class: "max-w-3/5 text-right font-figures font-semibold wrap-anywhere text-t1 tabular-nums",
-                                {category.amount.format_amount()}
+                        li { key: "{category.id}", class: "relative min-w-0",
+                            if i < positive {
+                                CategoryButton { category: category.clone(), index: i, total, selection }
+                            } else {
+                                div { class: ROW,
+                                    {legend(category, COLORS[i % COLORS.len()])}
+                                }
                             }
                         }
                     }
@@ -50,7 +54,20 @@ pub(super) fn Spending(spent: Money, categories: Vec<Category>) -> Element {
     }
 }
 
-#[derive(Clone, Copy)]
+const ROW: &str =
+    "flex min-h-11 w-full items-center gap-2.5 text-left text-sm text-t2 phone:min-h-7.5";
+
+fn legend(category: &Category, color: &str) -> Element {
+    rsx! {
+        span { class: "size-3 shrink-0 rounded-[4px]", background_color: "{color}" }
+        span { class: "min-w-0 flex-1 truncate", "{category.name}" }
+        span { class: "max-w-3/5 text-right font-figures font-semibold wrap-anywhere text-t1 tabular-nums",
+            {category.amount.format_amount()}
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
 struct Rect {
     x: f64,
     y: f64,
@@ -91,37 +108,19 @@ impl Rect {
     }
 }
 
-fn tiles(items: &[Category], offset: usize, total: f64, area: Rect) -> Element {
+fn tiles(
+    items: &[Category],
+    offset: usize,
+    total: f64,
+    area: Rect,
+    selection: Signal<Option<Selection>>,
+) -> Element {
     if items.is_empty() {
         return rsx! {};
     }
     if let [item] = items {
-        let share = format!("{:.1} %", item.amount.amount as f64 * 100.0 / total).replace('.', ",");
-        let Rect {
-            x,
-            y,
-            width,
-            height,
-        } = area;
         return rsx! {
-            div { class: "absolute p-0.5", left: "{x}%", top: "{y}%", width: "{width}%", height: "{height}%",
-                div {
-                    class: "@container/tile size-full overflow-hidden rounded-sm text-dk transition duration-300 ease-spring hover:-translate-y-0.5 hover:brightness-105",
-                    background_color: COLORS[offset % COLORS.len()],
-                    title: "{item.name} · {item.amount} · {share}",
-                    if height >= 20.0 {
-                        div { class: "hidden p-2.5 font-figures text-sm font-bold @min-[68px]/tile:block",
-                            if height >= 49.0 {
-                                div { class: "mb-1 hidden @min-[106px]/tile:block",
-                                    span { class: "line-clamp-2 font-body text-[15px] leading-tight wrap-anywhere font-semibold", "{item.name}" }
-                                    span { class: "block truncate text-[15px]", {item.amount.format_amount()} }
-                                }
-                            }
-                            span { class: "opacity-75", "{share}" }
-                        }
-                    }
-                }
-            }
+            CategoryButton { category: item.clone(), index: offset, total, area, selection }
         };
     }
     let sum = items.iter().map(|c| c.amount.amount as f64).sum::<f64>();
@@ -133,7 +132,138 @@ fn tiles(items: &[Category], offset: usize, total: f64, area: Rect) -> Element {
     }
     let (a, b) = area.split(first / sum);
     rsx! {
-        {tiles(&items[..split], offset, total, a)}
-        {tiles(&items[split..], offset + split, total, b)}
+        {tiles(&items[..split], offset, total, a, selection)}
+        {tiles(&items[split..], offset + split, total, b, selection)}
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Target {
+    Tile(Uuid),
+    Legend(Uuid),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Selection {
+    Preview(Target),
+    Pinned(Target),
+}
+
+#[component]
+fn CategoryButton(
+    category: Category,
+    index: usize,
+    total: f64,
+    area: Option<Rect>,
+    mut selection: Signal<Option<Selection>>,
+) -> Element {
+    let mut button = use_signal(|| None);
+    let color = COLORS[index % COLORS.len()];
+    let share = format!("{:.1} %", category.amount.amount as f64 * 100.0 / total).replace('.', ",");
+    let target = if area.is_some() {
+        Target::Tile(category.id)
+    } else {
+        Target::Legend(category.id)
+    };
+    let preview = Some(Selection::Preview(target));
+    let pinned = Some(Selection::Pinned(target));
+    let active = selection() == pinned || selection() == preview;
+    let position = area.map(|rect| {
+        let Rect {
+            x,
+            y,
+            width,
+            height,
+        } = rect;
+        format!("left:{x}%;top:{y}%;width:{width}%;height:{height}%")
+    });
+    let placement = match area {
+        Some(rect) if rect.y + rect.height / 2.0 > 50.0 => "top-2",
+        Some(_) => "bottom-2",
+        None => "bottom-full mb-1",
+    };
+
+    rsx! {
+        button {
+            r#type: "button",
+            class: "cursor-pointer touch-manipulation rounded-sm focus-visible:z-10",
+            class: if area.is_some() { "absolute p-0.5 text-left" } else { "{ROW}" },
+            class: if active && area.is_none() { "bg-s3" },
+            style: position,
+            aria_label: "{category.name}, {category.amount}, {share}",
+            aria_pressed: selection() == pinned,
+            onmounted: move |event| button.set(Some(event.data())),
+            onpointerenter: move |event| {
+                if event.pointer_type() == "mouse" && !matches!(*selection.peek(), Some(Selection::Pinned(_))) {
+                    selection.set(preview);
+                }
+            },
+            onpointerleave: move |_| {
+                if *selection.peek() == preview {
+                    selection.set(None);
+                }
+            },
+            onfocus: move |_| {
+                if *selection.peek() != pinned {
+                    selection.set(preview);
+                }
+            },
+            onblur: move |_| {
+                if active {
+                    selection.set(None);
+                }
+            },
+            onkeydown: move |event| {
+                if event.key() == Key::Escape {
+                    selection.set(None);
+                }
+            },
+            onclick: move |_| {
+                if *selection.peek() == pinned {
+                    selection.set(None);
+                } else {
+                    selection.set(pinned);
+                    if let Some(node) = button.peek().clone() {
+                        spawn(async move { let _ = node.set_focus(true).await; });
+                    }
+                }
+            },
+            if let Some(rect) = area {
+                span {
+                    class: "@container/tile block size-full overflow-hidden rounded-sm text-dk transition duration-200 ease-spring",
+                    class: if active { "brightness-105 inset-ring-2 inset-ring-white" },
+                    background_color: color,
+                    if rect.height >= 20.0 {
+                        span { class: "hidden p-2.5 font-figures text-sm font-bold @min-[68px]/tile:block",
+                            if rect.height >= 49.0 {
+                                span { class: "mb-1 hidden @min-[106px]/tile:block",
+                                    span { class: "line-clamp-2 font-body text-[15px] leading-tight wrap-anywhere font-semibold", "{category.name}" }
+                                    span { class: "block truncate text-[15px]", {category.amount.format_amount()} }
+                                }
+                            }
+                            span { class: "opacity-75", "{share}" }
+                        }
+                    }
+                }
+            } else {
+                {legend(&category, color)}
+            }
+        }
+        if active {
+            div {
+                class: "pointer-events-none absolute z-20 w-56 max-w-full -translate-x-1/2 rounded-md p-3 text-dk shadow-raised ring-2 ring-page transition duration-150 ease-settle starting:scale-95 starting:opacity-0 {placement}",
+                left: match area {
+                    Some(rect) => format!("clamp(min(50%, 7rem), {}%, 100% - 7rem)", rect.x + rect.width / 2.0),
+                    None => "50%".to_string(),
+                },
+                background_color: color,
+                aria_hidden: "true",
+                span { class: "block text-sm font-semibold wrap-anywhere", "{category.name}" }
+                span { class: "mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 font-figures font-bold tabular-nums",
+                    span { class: "text-xl wrap-anywhere", "{category.amount}" }
+                    span { class: "rounded-full bg-page/10 px-2 py-0.5 text-sm", "{share}" }
+                }
+            }
+        }
     }
 }
