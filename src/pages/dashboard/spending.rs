@@ -13,7 +13,7 @@ pub(super) const COLORS: [&str; 10] = [
 
 #[component]
 pub(super) fn Spending(spent: Money, categories: Vec<Category>) -> Element {
-    let selection = use_signal(|| None);
+    let selection = use_signal(|| Selection::Hover);
     let positive = categories.partition_point(|c| c.amount.amount > 0);
     let total = categories[..positive]
         .iter()
@@ -113,7 +113,7 @@ fn tiles(
     offset: usize,
     total: f64,
     area: Rect,
-    selection: Signal<Option<Selection>>,
+    selection: Signal<Selection>,
 ) -> Element {
     if items.is_empty() {
         return rsx! {};
@@ -145,6 +145,8 @@ enum Target {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Selection {
+    Hover,
+    Dismissed,
     Preview(Target),
     Pinned(Target),
 }
@@ -155,7 +157,7 @@ fn CategoryButton(
     index: usize,
     total: f64,
     area: Option<Rect>,
-    mut selection: Signal<Option<Selection>>,
+    mut selection: Signal<Selection>,
 ) -> Element {
     let mut button = use_signal(|| None);
     let mut mouse_click = use_signal(|| false);
@@ -166,8 +168,9 @@ fn CategoryButton(
     } else {
         Target::Legend(category.id)
     };
-    let preview = Some(Selection::Preview(target));
-    let pinned = Some(Selection::Pinned(target));
+    let preview = Selection::Preview(target);
+    let pinned = Selection::Pinned(target);
+    let hover = selection() == Selection::Hover;
     let active = selection() == pinned || selection() == preview;
     let position = area.map(|rect| {
         let Rect {
@@ -188,7 +191,9 @@ fn CategoryButton(
         button {
             r#type: "button",
             class: "cursor-pointer touch-manipulation rounded-sm focus-visible:z-10",
+            class: if hover { "group/category hover:[&+div]:block" },
             class: if area.is_some() { "absolute p-0.5 text-left" } else { "{ROW}" },
+            class: if hover && area.is_none() { "hover:bg-s3" },
             class: if active && area.is_none() { "bg-s3" },
             style: position,
             aria_label: "{category.name}, {category.amount}, {share}",
@@ -196,36 +201,31 @@ fn CategoryButton(
             onmounted: move |event| button.set(Some(event.data())),
             onpointerdown: move |event| mouse_click.set(event.pointer_type() == "mouse"),
             onpointerenter: move |event| {
-                if event.pointer_type() == "mouse" {
-                    selection.set(preview);
-                }
-            },
-            onpointerleave: move |_| {
-                if *selection.peek() == preview {
-                    selection.set(None);
+                if event.pointer_type() == "mouse" && !hover {
+                    selection.set(Selection::Hover);
                 }
             },
             onfocus: move |_| {
-                if *selection.peek() != pinned {
+                if !*mouse_click.peek() && *selection.peek() != pinned {
                     selection.set(preview);
                 }
             },
             onblur: move |_| {
                 if active {
-                    selection.set(None);
+                    selection.set(Selection::Hover);
                 }
             },
             onkeydown: move |event| {
                 mouse_click.set(false);
                 if event.key() == Key::Escape {
-                    selection.set(None);
+                    selection.set(Selection::Dismissed);
                 }
             },
             onclick: move |_| {
                 if mouse_click.replace(false) {
-                    selection.set(preview);
+                    selection.set(Selection::Hover);
                 } else if *selection.peek() == pinned {
-                    selection.set(None);
+                    selection.set(Selection::Dismissed);
                 } else {
                     selection.set(pinned);
                     if let Some(node) = button.peek().clone() {
@@ -235,7 +235,8 @@ fn CategoryButton(
             },
             if let Some(rect) = area {
                 span {
-                    class: "@container/tile block size-full overflow-hidden rounded-sm text-dk transition duration-200 ease-spring",
+                    class: "@container/tile block size-full overflow-hidden rounded-sm text-dk transition duration-200 ease-spring
+                        group-hover/category:brightness-105 group-hover/category:inset-ring-2 group-hover/category:inset-ring-white",
                     class: if active { "brightness-105 inset-ring-2 inset-ring-white" },
                     background_color: color,
                     if rect.height >= 20.0 {
@@ -254,20 +255,19 @@ fn CategoryButton(
                 {legend(&category, color)}
             }
         }
-        if active {
-            div {
-                class: "pointer-events-none absolute z-20 w-56 max-w-full -translate-x-1/2 rounded-md p-3 text-dk shadow-raised ring-2 ring-page transition duration-150 ease-settle starting:scale-95 starting:opacity-0 {placement}",
-                left: match area {
-                    Some(rect) => format!("clamp(min(50%, 7rem), {}%, 100% - 7rem)", rect.x + rect.width / 2.0),
-                    None => "50%".to_string(),
-                },
-                background_color: color,
-                aria_hidden: "true",
-                span { class: "block text-sm font-semibold wrap-anywhere", "{category.name}" }
-                span { class: "mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 font-figures font-bold tabular-nums",
-                    span { class: "text-xl wrap-anywhere", "{category.amount}" }
-                    span { class: "rounded-full bg-page/10 px-2 py-0.5 text-sm", "{share}" }
-                }
+        div {
+            class: "pointer-events-none absolute z-20 w-56 max-w-full -translate-x-1/2 rounded-md p-3 text-dk shadow-raised ring-2 ring-page transition duration-150 ease-settle starting:scale-95 starting:opacity-0 {placement}",
+            class: if !active { "hidden" },
+            left: match area {
+                Some(rect) => format!("clamp(min(50%, 7rem), {}%, 100% - 7rem)", rect.x + rect.width / 2.0),
+                None => "50%".to_string(),
+            },
+            background_color: color,
+            aria_hidden: "true",
+            span { class: "block text-sm font-semibold wrap-anywhere", "{category.name}" }
+            span { class: "mt-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 font-figures font-bold tabular-nums",
+                span { class: "text-xl wrap-anywhere", "{category.amount}" }
+                span { class: "rounded-full bg-page/10 px-2 py-0.5 text-sm", "{share}" }
             }
         }
     }
