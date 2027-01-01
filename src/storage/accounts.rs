@@ -132,5 +132,11 @@ pub trait AccountRepository: Send + Sync {
 
     async fn activity(&self, query: Activity) -> StorageResult<Vec<ActivityBucket>>;
 
+    async fn monthly_activity(
+        &self,
+        ledger_id: Uuid,
+        today: NaiveDate,
+    ) -> StorageResult<Vec<ActivityBucket>>;
+
     async fn balance(&self, ledger_id: Uuid, id: Uuid) -> StorageResult<i64>;
 }
