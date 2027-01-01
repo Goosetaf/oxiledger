@@ -159,8 +159,12 @@ impl Server {
         ];
         let selected = Scopes::parse(scopes).unwrap();
         let choices = Scope::READ.map(|area| {
-            let level = selected.level(area);
-            (area.scope(), level.map(Scope::choice).unwrap_or_default())
+            let value = match area.write().filter(|scope| selected.contains(*scope)) {
+                Some(write) => format!("{} {}", area.scope(), write.scope()),
+                None if selected.contains(area) => area.scope().to_owned(),
+                None => String::new(),
+            };
+            (area.scope(), value)
         });
         fields.extend(choices.iter().map(|(key, value)| (*key, value.as_str())));
         let consent = |origin: &str| {

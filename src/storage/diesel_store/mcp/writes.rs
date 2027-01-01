@@ -83,7 +83,7 @@ pub(super) fn execute(
         return Err(denied());
     }
     for scope in write.changes.scopes() {
-        require(&grant, scope)?;
+        require(&grant, *scope)?;
     }
     let (_, currency, archived) = lock_ledger_state(conn, ledger, LockMode::Exclusive)?;
     let role = ledger_members::table
@@ -390,7 +390,7 @@ impl Bookkeeping<'_> {
         if ids.is_empty() {
             return Ok(());
         }
-        require(&self.grant, Scope::ManageImports)?;
+        require(&self.grant, Scope::LinkImports)?;
         let ids: Vec<_> = ids.iter().copied().collect();
         let count = ids.len();
         let owner = Some(self.grant.user);

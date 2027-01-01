@@ -414,13 +414,15 @@ impl Tools {
             .into_iter()
             .filter(|l| self.grant.ledgers.contains(&l.id))
             .map(|l| {
-                let write_scopes: Vec<_> = self
-                    .grant
-                    .scopes
-                    .beyond_read()
-                    .filter(|_| l.can_write())
-                    .map(|s| s.scope().to_owned())
-                    .collect();
+                let write_scopes: Vec<_> = [
+                    Scope::WriteAccounts,
+                    Scope::WriteTransactions,
+                    Scope::LinkImports,
+                ]
+                .into_iter()
+                .filter(|s| l.can_write() && self.grant.scopes.contains(*s))
+                .map(|s| s.scope().to_owned())
+                .collect();
                 Ledger {
                     ledger_id: l.id,
                     name: l.name,
@@ -710,7 +712,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Edit or delete 1–25 posted transactions atomically with versions from search_transactions. Omitted fields stay unchanged. Replace entries as a full balanced set in ledger currency, repeating each bank_transaction_id. Linked transactions need bank_imports:write, or bank_imports:manage to delete or unlink. Their imports then return to pending.",
+        description = "Edit or delete 1–25 posted transactions atomically with versions from search_transactions. Omitted fields stay unchanged. Replace entries as a full balanced set in ledger currency, repeating each bank_transaction_id. Linked transactions need bank_imports:write. Deleting or unlinking returns their imports to pending.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,

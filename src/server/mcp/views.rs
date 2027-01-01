@@ -108,7 +108,7 @@ pub(super) fn consent(
             div { class: "flex flex-col gap-2",
                 p { class: "text-sm text-t2 wrap-anywhere", "Signed in as " strong { class: "text-t1", "{current.username}" } }
                 Heading { "{title}" }
-                p { class: "text-t2", "These permissions apply to every selected ledger. Write lets the agent make changes without asking you again. Full also lets it delete transactions and dismiss bank imports." }
+                p { class: "text-t2", "These permissions apply to every selected ledger. Write lets the agent change and delete data without asking you again." }
             }
             div { class: "flex gap-3 rounded-md bg-s2 p-3",
                 Icon { kind: icon::Kind::Link, class: "size-5 text-lilac" }

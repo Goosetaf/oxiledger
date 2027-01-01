@@ -11,8 +11,6 @@ pub enum Scope {
     WriteAccounts,
     WriteTransactions,
     LinkImports,
-    DeleteTransactions,
-    ManageImports,
 }
 
 impl Scope {
@@ -23,7 +21,7 @@ impl Scope {
         Self::BankImports,
     ];
 
-    pub const ADVERTISED: [Self; 7] = [
+    pub const ALL: [Self; 7] = [
         Self::Ledgers,
         Self::Accounts,
         Self::Transactions,
@@ -33,42 +31,18 @@ impl Scope {
         Self::LinkImports,
     ];
 
-    pub fn levels(self) -> &'static [Self] {
+    pub fn write(self) -> Option<Self> {
         match self {
-            Self::Ledgers => &[Self::Ledgers],
-            Self::Accounts => &[Self::Accounts, Self::WriteAccounts],
-            Self::Transactions => &[
-                Self::Transactions,
-                Self::WriteTransactions,
-                Self::DeleteTransactions,
-            ],
-            Self::BankImports => &[Self::BankImports, Self::LinkImports, Self::ManageImports],
-            _ => &[],
+            Self::Accounts => Some(Self::WriteAccounts),
+            Self::Transactions => Some(Self::WriteTransactions),
+            Self::BankImports => Some(Self::LinkImports),
+            _ => None,
         }
-    }
-
-    pub fn including_lower_levels(self) -> &'static [Self] {
-        Self::READ
-            .into_iter()
-            .map(Self::levels)
-            .find_map(|levels| {
-                let index = levels.iter().position(|level| *level == self)?;
-                Some(&levels[..=index])
-            })
-            .unwrap_or(&[])
-    }
-
-    pub fn choice(self) -> String {
-        joined(self.including_lower_levels())
     }
 
     #[cfg(feature = "server")]
     fn named(name: &str) -> Option<Self> {
-        Self::READ
-            .into_iter()
-            .flat_map(Self::levels)
-            .copied()
-            .find(|scope| scope.scope() == name)
+        Self::ALL.into_iter().find(|area| area.scope() == name)
     }
 
     pub fn scope(self) -> &'static str {
@@ -80,8 +54,6 @@ impl Scope {
             Self::WriteAccounts => "accounts:write",
             Self::WriteTransactions => "transactions:write",
             Self::LinkImports => "bank_imports:write",
-            Self::DeleteTransactions => "transactions:delete",
-            Self::ManageImports => "bank_imports:manage",
         }
     }
 
@@ -90,24 +62,17 @@ impl Scope {
             Self::WriteAccounts => &[("manage_accounts", "Create, edit and archive accounts")],
             Self::WriteTransactions => &[
                 ("create_transactions", "Post journal entries"),
-                (
-                    "update_transactions",
-                    "Edit posted transactions and entries",
-                ),
+                ("update_transactions", "Edit or delete posted transactions"),
             ],
-            Self::LinkImports => &[(
-                "create_transactions / update_transactions",
-                "Link your imports to journal entries",
-            )],
-            Self::DeleteTransactions => {
-                &[("update_transactions", "Permanently delete transactions")]
-            }
-            Self::ManageImports => &[
+            Self::LinkImports => &[
+                (
+                    "create_transactions / update_transactions",
+                    "Link your imports to journal entries or unlink them",
+                ),
                 (
                     "manage_bank_transactions",
                     "Dismiss imports and restore dismissed ones",
                 ),
-                ("update_transactions", "Remove bank links"),
             ],
             Self::Ledgers => &[("list_ledgers", "Names, IDs and currencies")],
             Self::Accounts => &[
@@ -126,11 +91,6 @@ impl Scope {
     }
 }
 
-fn joined<'a>(scopes: impl IntoIterator<Item = &'a Scope>) -> String {
-    let names: Vec<_> = scopes.into_iter().map(|scope| scope.scope()).collect();
-    names.join(" ")
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scopes(BTreeSet<Scope>);
 
@@ -143,19 +103,17 @@ impl Scopes {
         self.contains(Scope::WriteAccounts) || self.contains(Scope::WriteTransactions)
     }
 
-    pub fn all_write() -> Self {
-        Self(Scope::ADVERTISED.into())
-    }
-
-    pub fn level(&self, area: Scope) -> Option<Scope> {
-        let mut levels = area.levels().iter().copied();
-        levels.rfind(|level| self.contains(*level))
+    pub fn all() -> Self {
+        Self(Scope::ALL.into())
     }
 
     pub fn set_access(&mut self, area: Scope, level: Option<Scope>) {
-        self.0.retain(|scope| !area.levels().contains(scope));
-        if let Some(level) = level {
-            self.0.extend(level.including_lower_levels());
+        self.0.remove(&area);
+        if let Some(write) = area.write() {
+            self.0.remove(&write);
+        }
+        if let Some(scope) = level {
+            self.0.extend([area, scope]);
         }
     }
 
@@ -163,12 +121,11 @@ impl Scopes {
         if self.0.is_empty() {
             return Some("Select at least one area.");
         }
-        let includes_lower_levels = |scope: &Scope| {
-            let mut required = scope.including_lower_levels().iter();
-            required.all(|lower| self.contains(*lower))
-        };
-        if !self.0.iter().all(includes_lower_levels) {
-            return Some("Each access level requires the lower levels in the same area.");
+        if Scope::READ
+            .into_iter()
+            .any(|area| area.write().is_some_and(|w| self.contains(w)) && !self.contains(area))
+        {
+            return Some("Write access requires read access to the same area.");
         }
         if self.contains(Scope::LinkImports) && !self.contains(Scope::WriteTransactions) {
             return Some("To link imports, set Transactions to Write.");
@@ -183,19 +140,21 @@ impl Scopes {
 
 #[cfg(feature = "server")]
 impl Scopes {
-    pub fn beyond_read(&self) -> impl Iterator<Item = Scope> + '_ {
-        let scopes = self.0.iter().copied();
-        scopes.filter(|scope| !Scope::READ.contains(scope))
-    }
-
     pub fn from_choices<'a>(choice: impl Fn(&str) -> Option<&'a str>) -> Option<Self> {
         let mut scopes = Self(BTreeSet::new());
         for area in Scope::READ {
             let level = match choice(area.scope()) {
                 None | Some("") => continue,
-                Some(value) => area.levels().iter().find(|level| level.choice() == value)?,
+                Some(value) if value == area.scope() => area,
+                Some(value) => {
+                    let write = area.write()?;
+                    if value != format!("{} {}", area.scope(), write.scope()) {
+                        return None;
+                    }
+                    write
+                }
             };
-            scopes.set_access(area, Some(*level));
+            scopes.set_access(area, Some(level));
         }
         scopes.validation_error().is_none().then_some(scopes)
     }
@@ -221,7 +180,11 @@ impl Scopes {
     }
 
     pub fn scope(&self) -> String {
-        joined(&self.0)
+        self.0
+            .iter()
+            .map(|area| area.scope())
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 

@@ -1,11 +1,7 @@
 use super::*;
-use crate::models::mcp::AccessChange;
 
-const CREATE: &str = "create_transactions";
 const UPDATE: &str = "update_transactions";
 const IMPORTS: &str = "manage_bank_transactions";
-
-pub(super) const FULL_SCOPES: &str = "ledgers:read accounts:read transactions:read bank_imports:read accounts:write transactions:write bank_imports:write transactions:delete bank_imports:manage";
 
 impl Server {
     pub(super) async fn token(&self, ledger: Uuid, scopes: &str) -> String {
@@ -103,14 +99,16 @@ impl Book {
 }
 
 #[tokio::test]
-async fn existing_write_connections_gain_no_new_powers() {
+async fn undo_needs_write_access_to_everything_it_changes() {
     on_each_database(|db| async move {
         let b = Book::new(&db).await;
         b.post(&db, Some(b.import)).await;
         let s = Server::start(&db, b.owner).await;
-        let token = s.write_token(b.ledger).await;
-        assert!(!s.tools(&token).await.contains(&IMPORTS.to_string()));
-        let posted = &s.posted(&token, b.ledger).await[0];
+        let reader = s.token(b.ledger, ALL_SCOPES).await;
+        let poster = s
+            .token(b.ledger, &format!("{ALL_SCOPES} transactions:write"))
+            .await;
+        let posted = &s.posted(&poster, b.ledger).await[0];
         let delete = batch(b.ledger, "delete", json!([removal(posted)]));
         let unlink = batch(
             b.ledger,
@@ -123,53 +121,34 @@ async fn existing_write_connections_gain_no_new_powers() {
             "dismiss",
             json!([{"action":"dismiss","bank_transaction_id":b.import}]),
         );
-        for args in [delete.clone(), preview(delete.clone())] {
-            let error = s.refusal(&token, UPDATE, args).await;
-            assert!(error.contains("transactions:delete"), "{error}");
+        for args in [delete, unlink] {
+            for args in [preview(args.clone()), args] {
+                s.refusal(&reader, UPDATE, args.clone()).await;
+                let error = s.refusal(&poster, UPDATE, args).await;
+                assert!(error.contains("bank_imports:write"), "{error}");
+            }
         }
-        for args in [unlink.clone(), preview(unlink)] {
-            let error = s.refusal(&token, UPDATE, args).await;
-            assert!(error.contains("bank_imports:manage"), "{error}");
+        for token in [&reader, &poster] {
+            assert!(!s.tools(token).await.contains(&IMPORTS.to_string()));
+            s.refusal(token, IMPORTS, dismiss.clone()).await;
         }
-        s.refusal(&token, IMPORTS, dismiss).await;
         assert_eq!(db.transactions.list(b.ledger).await.unwrap().len(), 1);
         assert_eq!(b.import_status(&db).await, "linked");
 
-        let mut change = AccessChange {
-            name: String::new(),
-            id: db.mcp.connections(b.owner).await.unwrap()[0].id,
-            version: 0,
-            scopes: Scopes::parse(&format!("{WRITE_SCOPES} transactions:delete")).unwrap(),
-            ledgers: [b.ledger].into(),
-        };
-        assert_eq!(s.save(&change).await, 200);
-        let error = s.refusal(&token, UPDATE, delete.clone()).await;
-        assert!(error.contains("bank_imports:manage"), "{error}");
-        assert_eq!(db.transactions.list(b.ledger).await.unwrap().len(), 1);
-
-        change.version += 1;
-        change.scopes = Scopes::parse(FULL_SCOPES).unwrap();
-        assert_eq!(s.save(&change).await, 200);
-        assert_eq!(s.tools(&token).await.len(), 9);
-        let ledgers = s.call(&token, "list_ledgers", json!({})).await;
+        let manual = b.post(&db, None).await;
+        let posted = s.posted(&poster, b.ledger).await;
+        let posted = posted
+            .iter()
+            .find(|t| t["transaction_id"] == json!(manual))
+            .unwrap();
+        let args = batch(b.ledger, "manual", json!([removal(posted)]));
+        s.refusal(&reader, UPDATE, args.clone()).await;
+        let receipt = s.call(&poster, UPDATE, args).await;
         assert_eq!(
-            ledgers["ledgers"][0]["write_scopes"],
-            json!([
-                "accounts:write",
-                "transactions:write",
-                "bank_imports:write",
-                "transactions:delete",
-                "bank_imports:manage"
-            ])
+            receipt["results"][0]["pending_bank_transaction_ids"],
+            json!([])
         );
-        let receipt = s.call(&token, UPDATE, delete.clone()).await;
-        assert_eq!(receipt["results"][0]["action"], "delete");
-
-        change.version += 1;
-        change.scopes = Scopes::all_write();
-        assert_eq!(s.save(&change).await, 200);
-        let error = s.refusal(&token, UPDATE, delete).await;
-        assert!(error.contains("transactions:delete"), "{error}");
+        assert_eq!(db.transactions.list(b.ledger).await.unwrap().len(), 1);
     })
     .await;
 }
@@ -181,7 +160,7 @@ async fn deleting_releases_the_import_exactly_once() {
         b.post(&db, Some(b.import)).await;
         b.post(&db, None).await;
         let s = Server::start(&db, b.owner).await;
-        let token = s.token(b.ledger, FULL_SCOPES).await;
+        let token = s.write_token(b.ledger).await;
         let posted = s.posted(&token, b.ledger).await;
         let items: Vec<_> = posted.iter().map(removal).collect();
         let args = batch(b.ledger, "delete", json!(items));
@@ -233,7 +212,7 @@ async fn a_concurrent_app_edit_blocks_deletion() {
         let b = Book::new(&db).await;
         let id = b.post(&db, None).await;
         let s = Server::start(&db, b.owner).await;
-        let token = s.token(b.ledger, FULL_SCOPES).await;
+        let token = s.write_token(b.ledger).await;
         let delete = json!([removal(&s.posted(&token, b.ledger).await[0])]);
         let entries = vec![
             entry(b.cash, EntryType::Credit, "20"),
@@ -259,7 +238,7 @@ async fn unlinking_keeps_the_transaction_and_its_archived_line() {
         let id = b.post(&db, Some(b.import)).await;
         db.accounts.toggle_active(b.ledger, b.cash).await.unwrap();
         let s = Server::start(&db, b.owner).await;
-        let token = s.token(b.ledger, FULL_SCOPES).await;
+        let token = s.write_token(b.ledger).await;
         let posted = &s.posted(&token, b.ledger).await[0];
         let edit = json!({"transaction_id":id,"version":posted["version"],
             "unlink_bank_transaction_ids":[b.import]});
@@ -302,7 +281,7 @@ async fn one_batch_moves_an_import_to_the_right_transaction() {
         let wrong = b.post(&db, Some(b.import)).await;
         let right = b.post(&db, None).await;
         let s = Server::start(&db, b.owner).await;
-        let token = s.token(b.ledger, FULL_SCOPES).await;
+        let token = s.write_token(b.ledger).await;
         let posted = s.posted(&token, b.ledger).await;
         let version = |id: Uuid| {
             let found = posted.iter().find(|t| t["transaction_id"] == json!(id));
@@ -362,7 +341,7 @@ async fn another_members_import_is_hidden_and_stays_linked() {
             .await
             .unwrap();
         let s = Server::start(&db, editor).await;
-        let token = s.token(ledger, FULL_SCOPES).await;
+        let token = s.write_token(ledger).await;
         let posted = &s.posted(&token, ledger).await[0];
         assert!(!posted.to_string().contains(&import.to_string()));
         let unlink = json!({"transaction_id":posted["transaction_id"],"version":posted["version"],
@@ -406,7 +385,7 @@ async fn imports_are_dismissed_and_restored_atomically() {
         let (_, outside) =
             pending_bank_transaction(&db, b.owner, Some(assign(second, elsewhere)), "-1").await;
         let s = Server::start(&db, b.owner).await;
-        let token = s.token(b.ledger, FULL_SCOPES).await;
+        let token = s.write_token(b.ledger).await;
         let change = |action: &str, id: Uuid| json!({"action":action,"bank_transaction_id":id});
         for bad in [linked, outside, Uuid::new_v4()] {
             let items = json!([change("dismiss", b.import), change("dismiss", bad)]);
@@ -435,56 +414,4 @@ async fn imports_are_dismissed_and_restored_atomically() {
         s.refusal(&token, IMPORTS, again).await;
     })
     .await;
-}
-
-#[tokio::test]
-async fn full_access_is_a_separate_choice_that_is_never_preselected() {
-    let db = Storage::connect(":memory:").await.unwrap();
-    let (owner, ledger) = user_ledger(&db, "owner").await;
-    let s = Server::start(&db, owner).await;
-    let registration = s.register(CALLBACK).await.json::<Value>().await.unwrap();
-    let client = registration["client_id"].as_str().unwrap();
-    let page = |scopes: &str| {
-        let request = s.authorize_scopes(client, scopes);
-        async {
-            let request = request.header("Cookie", &s.cookie);
-            request.send().await.unwrap().text().await.unwrap()
-        }
-    };
-    let full = "value=\"transactions:read transactions:write transactions:delete\"";
-    let advertised = page(WRITE_SCOPES).await;
-    assert_eq!(advertised.matches(">Full<").count(), 2);
-    assert!(advertised.contains(full) && !advertised.contains(&format!("{full} checked=")));
-    assert!(page(FULL_SCOPES)
-        .await
-        .contains(&format!("{full} checked=")));
-    let (_, tokens) = s.scoped(ledger, FULL_SCOPES).await;
-    assert_eq!(tokens["scope"], FULL_SCOPES);
-    let customize = s.customize(&s.cookie).await;
-    assert!(customize.contains(">Full<") && customize.contains(IMPORTS));
-}
-
-#[tokio::test]
-async fn deletion_needs_write_access_in_the_same_area() {
-    for scopes in [
-        "transactions:read transactions:delete",
-        "transactions:delete",
-        "transactions:read transactions:write bank_imports:read bank_imports:manage",
-    ] {
-        assert!(Scopes::parse(scopes).is_none(), "{scopes}");
-    }
-    let limited = "transactions:read transactions:write transactions:delete";
-    let db = Storage::connect(":memory:").await.unwrap();
-    let b = Book::new(&db).await;
-    b.post(&db, None).await;
-    let s = Server::start(&db, b.owner).await;
-    let token = s.token(b.ledger, limited).await;
-    let posted = &s.posted(&token, b.ledger).await[0];
-    let args = batch(b.ledger, "delete", json!([removal(posted)]));
-    assert_eq!(
-        s.call(&token, UPDATE, args).await["results"][0]["pending_bank_transaction_ids"],
-        json!([])
-    );
-    s.refusal(&token, CREATE, batch(b.ledger, "none", json!([])))
-        .await;
 }

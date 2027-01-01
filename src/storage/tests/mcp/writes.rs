@@ -218,7 +218,7 @@ async fn oauth_writes_are_explicit_and_never_added_at_refresh() {
         .await
         .unwrap();
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 8);
+    assert_eq!(tools.len(), 9);
     for name in [CREATE, UPDATE, MANAGE] {
         let tool = tools.iter().find(|t| t["name"] == name).unwrap();
         assert_eq!(tool["annotations"]["readOnlyHint"], false);

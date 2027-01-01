@@ -8,7 +8,7 @@ impl Server {
             .json(&json!({"change": change}))
     }
 
-    pub(super) async fn save(&self, change: &AccessChange) -> u16 {
+    async fn save(&self, change: &AccessChange) -> u16 {
         self.edit_access(change)
             .header("Cookie", &self.cookie)
             .header("Origin", &self.origin)
@@ -51,7 +51,7 @@ async fn customize_changes_live_access_without_reconnecting() {
             name: String::new(),
             id: field(&page, "revoke").parse().unwrap(),
             version: 0,
-            scopes: Scopes::all_write(),
+            scopes: Scopes::all(),
             ledgers: [first, second].into(),
         };
         let other = s.connect(first).await;
@@ -73,7 +73,7 @@ async fn customize_changes_live_access_without_reconnecting() {
         for list in rows {
             assert!(!list.contains("Writes enabled") && !list.contains("Read only"));
         }
-        assert_eq!(s.tools(token).await.len(), 8);
+        assert_eq!(s.tools(token).await.len(), 9);
         assert_eq!(s.tools(&other).await.len(), 5);
         assert_eq!(
             s.call(token, "list_ledgers", json!({})).await["ledgers"]
@@ -137,9 +137,9 @@ async fn customize_changes_live_access_without_reconnecting() {
         let renewed = response["access_token"].as_str().unwrap();
         assert_eq!(s.tools(renewed).await.len(), 2);
         change.version += 1;
-        change.scopes = Scopes::all_write();
+        change.scopes = Scopes::all();
         assert_eq!(s.save(&change).await, 200);
-        assert_eq!(s.tools(renewed).await.len(), 8);
+        assert_eq!(s.tools(renewed).await.len(), 9);
         let next = s
             .refresh(&client, response["refresh_token"].as_str().unwrap())
             .send()
@@ -188,7 +188,7 @@ async fn edit_requires_current_owner_session_and_valid_permissions() {
             name: String::new(),
             id: db.mcp.connections(owner).await.unwrap()[0].id,
             version: 0,
-            scopes: Scopes::all_write(),
+            scopes: Scopes::all(),
             ledgers: [first].into(),
         };
         let other_session = auth::create_session(&db, other).await.unwrap();
@@ -401,7 +401,7 @@ async fn repeated_refresh_with_requested_or_initial_scopes_preserves_downgrade()
             s.tools(tokens["access_token"].as_str().unwrap())
                 .await
                 .len(),
-            8
+            9
         );
         let s = s.restart(&db, owner).await;
         let change = AccessChange {

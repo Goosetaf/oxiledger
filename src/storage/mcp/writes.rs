@@ -110,9 +110,7 @@ impl EditAction {
 #[serde(deny_unknown_fields)]
 pub struct Edit {
     #[serde(default, skip_serializing_if = "EditAction::is_edit")]
-    #[schemars(
-        description = "delete is permanent, needs transactions:delete and takes only transaction_id and version."
-    )]
+    #[schemars(description = "delete is permanent and takes only transaction_id and version.")]
     pub action: EditAction,
     pub transaction_id: Uuid,
     #[schemars(description = "Copy version from search_transactions. Re-read on conflict.")]
@@ -127,7 +125,7 @@ pub struct Edit {
     pub entries: Option<Vec<Line>>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     #[schemars(
-        description = "Linked imports to detach and return to pending (bank_imports:manage)."
+        description = "Linked imports to detach and return to pending (bank_imports:write)."
     )]
     pub unlink_bank_transaction_ids: BTreeSet<Uuid>,
 }
@@ -257,25 +255,12 @@ pub enum Changes {
 }
 
 impl Changes {
-    pub fn scopes(&self) -> BTreeSet<Scope> {
+    pub fn scopes(&self) -> &'static [Scope] {
         match self {
-            Self::Create(_) => [Scope::WriteTransactions].into(),
-            Self::CreateWithAccounts(..) => [Scope::WriteTransactions, Scope::WriteAccounts].into(),
-            Self::Accounts(_) => [Scope::WriteAccounts].into(),
-            Self::Imports(_) => [Scope::ManageImports].into(),
-            Self::Update(edits) => {
-                let mut scopes = BTreeSet::from([Scope::WriteTransactions]);
-                if edits.iter().any(|edit| edit.action == EditAction::Delete) {
-                    scopes.insert(Scope::DeleteTransactions);
-                }
-                if edits
-                    .iter()
-                    .any(|edit| !edit.unlink_bank_transaction_ids.is_empty())
-                {
-                    scopes.insert(Scope::ManageImports);
-                }
-                scopes
-            }
+            Self::Create(_) | Self::Update(_) => &[Scope::WriteTransactions],
+            Self::CreateWithAccounts(..) => &[Scope::WriteTransactions, Scope::WriteAccounts],
+            Self::Accounts(_) => &[Scope::WriteAccounts],
+            Self::Imports(_) => &[Scope::LinkImports],
         }
     }
 }
