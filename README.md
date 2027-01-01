@@ -99,7 +99,7 @@ Uses a secret ID and key from [GoCardless Bank Account Data](https://developer.g
 
 | Variable                | Description                                                                                                                               | Default       |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
-| `BANK_SYNC_MODE`        | How connected accounts refresh. `off` (only with the Sync button), `lazy` (when an account is opened) or `background` (on a schedule).    | `off`         |
+| `BANK_SYNC_MODE`        | How connected accounts refresh. `off` (manual sync only), `lazy` (when an account is opened) or `background` (on a schedule).               | `off`         |
 | `BANK_SYNC_TTL_SECONDS` | How many seconds an account's data may age before it is refreshed. Required for `lazy`. Without it, `background` refreshes every account. | _null_        |
 | `BANK_SYNC_SCHEDULE`    | Cron schedule for `background` mode, in UTC.                                                                                              | `0 0 * * * *` |
 
