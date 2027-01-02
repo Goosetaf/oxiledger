@@ -102,7 +102,7 @@ pub struct BankTransactionLinkInfo {
     pub linked_transaction_id: Option<Uuid>,
 }
 
-#[derive(Deserialize, JsonSchema, strum::Display)]
+#[derive(Clone, Copy, Deserialize, JsonSchema, strum::Display)]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum BankStatus {
@@ -122,7 +122,14 @@ pub struct BankSearch {
     pub limit: i64,
 }
 
+pub struct TransferMatch {
+    pub id: Uuid,
+    pub bank_account_id: Uuid,
+    pub mapped_account_id: Option<Uuid>,
+}
+
 pub struct BankTransactionSummary {
+    pub transfer_matches: Vec<TransferMatch>,
     pub mapped_account_id: Option<Uuid>,
     pub linked_entry_id: Option<Uuid>,
     pub id: Uuid,
@@ -193,5 +200,6 @@ pub trait BankTransactionRepository: Send + Sync {
         &self,
         ledger_id: Uuid,
         ids: Vec<Uuid>,
+        owner: Option<Uuid>,
     ) -> StorageResult<Vec<BankTransactionLinkInfo>>;
 }

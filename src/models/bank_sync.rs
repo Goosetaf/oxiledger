@@ -31,6 +31,7 @@ pub struct BankAccountRecord {
     pub currency: String,
     pub is_manual: bool,
     pub balance: Option<Money>,
+    pub balance_synced_at: Option<DateTime<Utc>>,
     pub last_synced_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
 }

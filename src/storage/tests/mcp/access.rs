@@ -19,7 +19,7 @@ impl Server {
             .as_u16()
     }
 
-    async fn tools(&self, token: &str) -> Vec<String> {
+    pub(super) async fn tools(&self, token: &str) -> Vec<String> {
         let mut tools: Vec<_> = self
             .rpc(token, "tools/list", json!({}))
             .send()
@@ -73,7 +73,7 @@ async fn customize_changes_live_access_without_reconnecting() {
         for list in rows {
             assert!(!list.contains("Writes enabled") && !list.contains("Read only"));
         }
-        assert_eq!(s.tools(token).await.len(), 8);
+        assert_eq!(s.tools(token).await.len(), 9);
         assert_eq!(s.tools(&other).await.len(), 5);
         assert_eq!(
             s.call(token, "list_ledgers", json!({})).await["ledgers"]
@@ -139,7 +139,7 @@ async fn customize_changes_live_access_without_reconnecting() {
         change.version += 1;
         change.scopes = Scopes::all();
         assert_eq!(s.save(&change).await, 200);
-        assert_eq!(s.tools(renewed).await.len(), 8);
+        assert_eq!(s.tools(renewed).await.len(), 9);
         let next = s
             .refresh(&client, response["refresh_token"].as_str().unwrap())
             .send()
@@ -401,7 +401,7 @@ async fn repeated_refresh_with_requested_or_initial_scopes_preserves_downgrade()
             s.tools(tokens["access_token"].as_str().unwrap())
                 .await
                 .len(),
-            8
+            9
         );
         let s = s.restart(&db, owner).await;
         let change = AccessChange {

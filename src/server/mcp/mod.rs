@@ -103,7 +103,7 @@ async fn mcp(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    const BODY_LIMIT: usize = 64 * 1024;
+    const BODY_LIMIT: usize = 1024 * 1024;
     let unauthorized = || {
         (
             StatusCode::UNAUTHORIZED,

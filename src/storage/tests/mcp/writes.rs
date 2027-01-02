@@ -5,7 +5,7 @@ const UPDATE: &str = "update_transactions";
 const MANAGE: &str = "manage_accounts";
 
 impl Server {
-    async fn scoped(&self, ledger: Uuid, scopes: &str) -> (String, Value) {
+    pub(super) async fn scoped(&self, ledger: Uuid, scopes: &str) -> (String, Value) {
         let registration = self
             .http
             .post(self.url("/oauth/register"))
@@ -43,7 +43,7 @@ impl Server {
         (client.into(), tokens)
     }
 
-    async fn write_token(&self, ledger: Uuid) -> String {
+    pub(super) async fn write_token(&self, ledger: Uuid) -> String {
         self.scoped(ledger, WRITE_SCOPES).await.1["access_token"]
             .as_str()
             .unwrap()
@@ -218,7 +218,7 @@ async fn oauth_writes_are_explicit_and_never_added_at_refresh() {
         .await
         .unwrap();
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 8);
+    assert_eq!(tools.len(), 9);
     for name in [CREATE, UPDATE, MANAGE] {
         let tool = tools.iter().find(|t| t["name"] == name).unwrap();
         assert_eq!(tool["annotations"]["readOnlyHint"], false);
@@ -528,7 +528,7 @@ async fn check_invalid_inputs(db: Storage) {
         ("/dry_run", Value::Null),
         ("/idempotency_key", json!("  ")),
         ("/items", json!([])),
-        ("/items", json!(vec![post.clone(); 26])),
+        ("/items", json!(vec![post.clone(); 1001])),
         ("/items/0/date", json!("0000-02-01")),
         ("/items/0/description", json!(" ")),
         ("/items/0/entries/0/amount", json!("12.501")),

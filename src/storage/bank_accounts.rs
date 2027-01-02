@@ -99,6 +99,12 @@ pub trait BankAccountRepository: Send + Sync {
 
     async fn find(&self, user_id: Uuid, id: Uuid) -> StorageResult<Option<BankAccountRecord>>;
 
+    async fn list_in_ledger(
+        &self,
+        user_id: Uuid,
+        ledger_id: Uuid,
+    ) -> StorageResult<Vec<BankAccountRecord>>;
+
     async fn list_for_connection(
         &self,
         user_id: Uuid,

@@ -54,7 +54,9 @@ SQLite keeps recent changes in `-wal` and `-shm` files next to the database file
 3. Sign in, verify the callback, optionally name the connection and select the ledgers to share.
 4. Choose permissions for each area, then select **Allow access**. The same permissions apply to all selected ledgers.
 
-The form preselects the permissions the agent requests at sign-in, including Write. Other areas start at **None**. No ledgers are preselected. You can remove permissions or grant additional ones, even if the agent only requested Read. **All read** and **All write** fill in the form. Write lets the agent make changes without asking again and requires edit access on every selected ledger. To reconcile imports, enable **Write** for both **Transactions** and **Bank imports**.
+The form preselects the permissions the agent requests at sign-in, including Write. Other areas start at **None**. No ledgers are preselected. You can remove permissions or grant additional ones, even if the agent only requested Read. **All read** and **All write** fill in the form. Write lets the agent make changes without asking again, including permanent deletion, and requires edit access on every selected ledger. To reconcile imports, enable **Write** for both **Transactions** and **Bank imports**. The same applies to deleting a linked transaction, which returns its import to pending.
+
+Read access to **Bank imports** also covers the last stored balance of the user's bank accounts in the shared ledgers and when it was fetched. Agents cannot start a bank sync.
 
 Under **Customize → Agents**, choose **Edit access** to rename a connection or change its ledgers and permissions. You have the same choices as at sign-in. Saving takes effect on the next request without signing in again. If the agent caches its tool list, refresh that list to see newly available tools. Choose **Revoke access** to disconnect it.
 

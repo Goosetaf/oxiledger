@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use diesel::prelude::*;
 use serde_json::json;
@@ -20,12 +20,15 @@ use crate::{
         account::{Account, CreateAccountRequest},
         ledger::LedgerRole,
         mcp::Scope,
-        transaction::{CreateTransactionRequest, JournalEntryInput},
+        transaction::{CreateTransactionRequest, JournalEntryInput, Transaction},
     },
     storage::{
         accounts::AccountDraft,
         mcp::{
-            writes::{fingerprint, AccountChange, ChangeResult, Changes, Edit, Receipt, Write},
+            writes::{
+                fingerprint, AccountChange, ChangeResult, Changes, CreatedAccount, Edit,
+                EditAction, ImportAction, ImportChange, NewAccount, Posting, Receipt, Write,
+            },
             Grant,
         },
         transactions::TransactionDraft,
@@ -39,6 +42,16 @@ fn conflict(message: &str) -> StorageError {
 
 fn denied() -> StorageError {
     conflict("Write unavailable. Check the connection, ledger, permissions and current role.")
+}
+
+fn require(grant: &Grant, scope: Scope) -> StorageResult<()> {
+    if grant.scopes.contains(scope) {
+        return Ok(());
+    }
+    Err(StorageError::Conflict(format!(
+        "This change needs {}. The user can allow it under Customize → Agents",
+        scope.scope()
+    )))
 }
 
 pub(super) fn execute(
@@ -66,8 +79,11 @@ pub(super) fn execute(
     let user = row.user_id;
     let grant = Grant::try_from(row)?;
     let ledger = write.ledger_id;
-    if !grant.ledgers.contains(&ledger) || !grant.scopes.contains(write.changes.scope()) {
+    if !grant.ledgers.contains(&ledger) {
         return Err(denied());
+    }
+    for scope in write.changes.scopes() {
+        require(&grant, *scope)?;
     }
     let (_, currency, archived) = lock_ledger_state(conn, ledger, LockMode::Exclusive)?;
     let role = ledger_members::table
@@ -105,18 +121,23 @@ pub(super) fn execute(
         dry_run,
         affected: HashSet::new(),
     };
+    let mut accounts = Vec::new();
     let results = match write.changes {
-        Changes::Accounts(items) => apply(items, |item| batch.account(item)),
-        Changes::Create(items) => apply(items, |item| {
-            check_reference(item.reference.as_deref())?;
-            batch.post(item.request()?, Save::Create)
-        }),
-        Changes::Update(items) => apply(items, |item| batch.edit(item)),
+        Changes::Accounts(items) => apply("Item", items, |item| batch.account(item)),
+        Changes::Create(items) => batch.create(items, &HashMap::new()),
+        Changes::CreateWithAccounts(new, items) => {
+            let mut keys = HashMap::new();
+            accounts = apply("Account", new, |new| batch.new_account(new, &mut keys))?;
+            batch.create(items, &keys)
+        }
+        Changes::Update(items) => apply("Item", items, |item| batch.update(item)),
+        Changes::Imports(items) => apply("Item", items, |item| batch.import(item)),
     }?;
     batch.check_totals()?;
     let receipt = Receipt {
         ledger_id: ledger,
         dry_run,
+        accounts,
         results,
     };
     if let Some(key) = write.key {
@@ -133,10 +154,11 @@ pub(super) fn execute(
     Ok(receipt)
 }
 
-fn apply<T>(
+fn apply<T, R>(
+    label: &str,
     items: Vec<T>,
-    mut change: impl FnMut(T) -> StorageResult<ChangeResult>,
-) -> StorageResult<Vec<ChangeResult>> {
+    mut change: impl FnMut(T) -> StorageResult<R>,
+) -> StorageResult<Vec<R>> {
     items
         .into_iter()
         .enumerate()
@@ -149,7 +171,10 @@ fn apply<T>(
                     StorageError::Conflict(message) => message,
                     other => return other,
                 };
-                StorageError::Conflict(format!("Item {}: {reason}. No changes saved.", index + 1))
+                StorageError::Conflict(format!(
+                    "{label} {}: {reason}. No changes saved.",
+                    index + 1
+                ))
             })
         })
         .collect()
@@ -166,7 +191,11 @@ struct Bookkeeping<'a> {
 
 enum Save {
     Create,
-    Replace(Uuid, Vec<JournalEntryInput>),
+    Replace {
+        id: Uuid,
+        previous: Vec<JournalEntryInput>,
+        unlinked: BTreeSet<Uuid>,
+    },
     Header(Uuid),
 }
 
@@ -174,7 +203,7 @@ impl Save {
     fn current(&self) -> Option<Uuid> {
         match self {
             Self::Create => None,
-            Self::Replace(id, _) | Self::Header(id) => Some(*id),
+            Self::Replace { id, .. } | Self::Header(id) => Some(*id),
         }
     }
 }
@@ -273,19 +302,118 @@ impl Bookkeeping<'_> {
         Ok(account)
     }
 
-    fn edit(&mut self, edit: Edit) -> StorageResult<ChangeResult> {
-        if edit.date.is_none()
-            && edit.reference.is_none()
-            && edit.description.is_none()
-            && edit.entries.is_none()
-        {
-            return Err(conflict("Specify at least one transaction field to change"));
+    fn new_account(
+        &mut self,
+        new: NewAccount,
+        keys: &mut HashMap<String, Uuid>,
+    ) -> StorageResult<CreatedAccount> {
+        let NewAccount { key, account } = new;
+        if key.trim().is_empty() || key.chars().count() > 64 || Uuid::parse_str(&key).is_ok() {
+            return Err(conflict("Use a short name of 1–64 characters as key"));
         }
+        let draft = account_draft(account, None)?;
+        let saved = accounts::create(self.conn, self.ledger, draft)?;
+        if keys.insert(key.clone(), saved.id).is_some() {
+            return Err(conflict("Use each account key only once"));
+        }
+        Ok(CreatedAccount {
+            key,
+            account_id: (!self.dry_run).then_some(saved.id),
+            name: saved.name,
+        })
+    }
+
+    fn create(
+        &mut self,
+        items: Vec<Posting>,
+        accounts: &HashMap<String, Uuid>,
+    ) -> StorageResult<Vec<ChangeResult>> {
+        apply("Item", items, |item| {
+            check_reference(item.reference.as_deref())?;
+            self.post(item.request(accounts)?, Save::Create)
+        })
+    }
+
+    fn import(&mut self, change: ImportChange) -> StorageResult<ChangeResult> {
+        let id = change.bank_transaction_id;
+        let (user, ledger) = (self.grant.user, Some(self.ledger));
+        let changed = match change.action {
+            ImportAction::Dismiss => bank_transactions::dismiss(self.conn, user, ledger, id)?,
+            ImportAction::Restore => bank_transactions::restore(self.conn, user, ledger, id)?,
+        };
+        match (changed, change.action) {
+            (true, ImportAction::Dismiss) => Ok(ChangeResult::Dismiss {
+                bank_transaction_id: id,
+            }),
+            (true, ImportAction::Restore) => Ok(ChangeResult::Restore {
+                bank_transaction_id: id,
+            }),
+            (false, ImportAction::Dismiss) => Err(conflict(
+                "Only a pending import in this ledger can be dismissed",
+            )),
+            (false, ImportAction::Restore) => Err(conflict(
+                "Only a dismissed import in this ledger can be restored",
+            )),
+        }
+    }
+
+    fn update(&mut self, edit: Edit) -> StorageResult<ChangeResult> {
         let id = edit.transaction_id;
         let old = transactions::load_page(self.conn, Id(self.ledger), &[Id(id)])?
             .pop()
             .ok_or_else(|| conflict("Transaction unavailable in this ledger"))?;
         check_version(&old, &edit.version)?;
+        match (edit.action, edit.changes_fields()) {
+            (EditAction::Edit, true) => self.edit(old, edit),
+            (EditAction::Edit, false) => {
+                Err(conflict("Specify at least one transaction field to change"))
+            }
+            (EditAction::Delete, false) => self.delete(old),
+            (EditAction::Delete, true) => {
+                Err(conflict("Supply only transaction_id and version to delete"))
+            }
+        }
+    }
+
+    fn delete(&mut self, old: Transaction) -> StorageResult<ChangeResult> {
+        let entries = old.entries.iter();
+        let linked: BTreeSet<_> = entries.filter_map(|e| e.bank_transaction_id).collect();
+        self.check_unlink(&linked)?;
+        transactions::delete(self.conn, self.ledger, old.id)?;
+        Ok(ChangeResult::Delete {
+            transaction_id: old.id,
+            pending_bank_transaction_ids: linked,
+        })
+    }
+
+    fn check_unlink(&mut self, ids: &BTreeSet<Uuid>) -> StorageResult<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        require(&self.grant, Scope::LinkImports)?;
+        let ids: Vec<_> = ids.iter().copied().collect();
+        let count = ids.len();
+        let owner = Some(self.grant.user);
+        if bank_transactions::link_info(self.conn, self.ledger, ids, owner)?.len() != count {
+            return Err(conflict(
+                "Another member owns a linked bank import. Make this change in the app",
+            ));
+        }
+        Ok(())
+    }
+
+    fn edit(&mut self, old: Transaction, edit: Edit) -> StorageResult<ChangeResult> {
+        let id = old.id;
+        let unlinked = edit.unlink_bank_transaction_ids;
+        let linked = |id: &Uuid| {
+            old.entries
+                .iter()
+                .any(|e| e.bank_transaction_id == Some(*id))
+        };
+        if !unlinked.iter().all(linked) {
+            return Err(conflict("Unlink only imports linked to this transaction"));
+        }
+        self.check_unlink(&unlinked)?;
         if edit.reference != old.reference {
             check_reference(edit.reference.as_deref())?;
         }
@@ -298,11 +426,15 @@ impl Bookkeeping<'_> {
                 amount: e.amount,
                 original: e.original,
                 memo: e.memo,
-                bank_transaction_id: e.bank_transaction_id,
+                bank_transaction_id: e.bank_transaction_id.filter(|id| !unlinked.contains(id)),
             })
             .collect();
         let (entries, save) = match edit.entries {
             Some(lines) => {
+                let mut kept = lines.iter().filter_map(|line| line.bank_transaction_id);
+                if kept.any(|id| unlinked.contains(&id)) {
+                    return Err(conflict("Remove unlinked imports from entries"));
+                }
                 if lines.len() > 100
                     || previous.iter().any(|e| {
                         e.bank_transaction_id.is_some()
@@ -315,9 +447,22 @@ impl Bookkeeping<'_> {
                 }
                 let entries = lines
                     .into_iter()
-                    .map(|line| line.parse(&self.currency))
+                    .map(|line| line.parse(&self.currency, Ok))
                     .collect::<StorageResult<_>>()?;
-                (entries, Save::Replace(id, previous))
+                let save = Save::Replace {
+                    id,
+                    previous,
+                    unlinked,
+                };
+                (entries, save)
+            }
+            None if !unlinked.is_empty() => {
+                let save = Save::Replace {
+                    id,
+                    previous: previous.clone(),
+                    unlinked,
+                };
+                (previous, save)
             }
             None => (previous, Save::Header(id)),
         };
@@ -341,9 +486,7 @@ impl Bookkeeping<'_> {
         let ids = draft.bank_ids();
         let linked_imports = ids.len();
         if !ids.is_empty() {
-            if !self.grant.scopes.contains(Scope::LinkImports) {
-                return Err(conflict("Bank linking requires bank_imports:write"));
-            }
+            require(&self.grant, Scope::LinkImports)?;
             let rows =
                 bank_transactions::link_info(self.conn, self.ledger, ids, Some(self.grant.user))?;
             draft.validate_links(rows, save.current())?;
@@ -360,7 +503,7 @@ impl Bookkeeping<'_> {
                 if active.contains(&Id(entry.account_id)) {
                     continue;
                 }
-                if let Save::Replace(_, previous) = &mut save {
+                if let Save::Replace { previous, .. } = &mut save {
                     if let Some(index) = previous.iter().position(|old| old == entry) {
                         previous.swap_remove(index);
                         continue;
@@ -405,7 +548,12 @@ impl Bookkeeping<'_> {
             } else {
                 transactions::update(self.conn, self.ledger, transaction_id, draft)?;
             }
+            let pending_bank_transaction_ids = match save {
+                Save::Replace { unlinked, .. } => unlinked,
+                _ => BTreeSet::new(),
+            };
             Ok(ChangeResult::Edit {
+                pending_bank_transaction_ids,
                 transaction_id,
                 total,
                 currency,

@@ -62,15 +62,18 @@ impl Scope {
             Self::WriteAccounts => &[("manage_accounts", "Create, edit and archive accounts")],
             Self::WriteTransactions => &[
                 ("create_transactions", "Post journal entries"),
+                ("update_transactions", "Edit or delete posted transactions"),
+            ],
+            Self::LinkImports => &[
                 (
-                    "update_transactions",
-                    "Edit posted transactions and entries",
+                    "create_transactions / update_transactions",
+                    "Link your imports to journal entries or unlink them",
+                ),
+                (
+                    "manage_bank_transactions",
+                    "Dismiss imports and restore dismissed ones",
                 ),
             ],
-            Self::LinkImports => &[(
-                "create_transactions / update_transactions",
-                "Link your imports to journal entries",
-            )],
             Self::Ledgers => &[("list_ledgers", "Names, IDs and currencies")],
             Self::Accounts => &[
                 ("list_accounts", "Accounts and balances"),
@@ -82,7 +85,7 @@ impl Scope {
             )],
             Self::BankImports => &[(
                 "search_bank_transactions",
-                "Your stored imports, including pending items",
+                "Your stored imports, transfer suggestions and bank balances",
             )],
         }
     }

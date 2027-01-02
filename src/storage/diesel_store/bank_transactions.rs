@@ -14,8 +14,9 @@ use crate::models::bank_sync::{
 };
 use crate::models::currency::Money;
 use crate::storage::bank_transactions::{
-    BankSearch, BankTransactionLinkInfo, BankTransactionRepository, BankTransactionSummary,
-    FetchedTransactions, ImportedTransaction, NewBankTransaction,
+    BankSearch, BankStatus, BankTransactionLinkInfo, BankTransactionRepository,
+    BankTransactionSummary, FetchedTransactions, ImportedTransaction, NewBankTransaction,
+    TransferMatch,
 };
 use crate::storage::{StorageError, StorageResult};
 
@@ -411,7 +412,7 @@ impl BankTransactionRepository for BankTransactionStore {
                     Option<Id>,
                     Option<Id>,
                 );
-                Ok(query
+                let mut items: Vec<_> = query
                     .load::<Row>(conn)?
                     .into_iter()
                     .map(
@@ -428,6 +429,7 @@ impl BankTransactionRepository for BankTransactionStore {
                             linked,
                         )| {
                             BankTransactionSummary {
+                                transfer_matches: Vec::new(),
                                 id: id.0,
                                 mapped_account_id: mapped.map(|id| id.0),
                                 linked_entry_id: linked.map(|id| id.0),
@@ -440,7 +442,9 @@ impl BankTransactionRepository for BankTransactionStore {
                             }
                         },
                     )
-                    .collect())
+                    .collect();
+                add_transfer_matches(conn, q.ledger_id, q.user_id, &mut items)?;
+                Ok(items)
             })
             .await
     }
@@ -507,17 +511,16 @@ impl BankTransactionRepository for BankTransactionStore {
                     .filter(bank_accounts::currency.eq(&expected_currency));
 
                 let balance_minor = balance.map(|b| MinorUnits(b.amount));
+                let balance_columns = (
+                    bank_accounts::balance.eq(balance_minor),
+                    bank_accounts::balance_synced_at.eq(balance_minor.map(|_| now)),
+                );
                 let updated = if advance_sync_cursor {
                     diesel::update(target)
-                        .set((
-                            bank_accounts::balance.eq(balance_minor),
-                            bank_accounts::last_synced_at.eq(Some(now)),
-                        ))
+                        .set((balance_columns, bank_accounts::last_synced_at.eq(Some(now))))
                         .execute(conn)?
                 } else {
-                    diesel::update(target)
-                        .set(bank_accounts::balance.eq(balance_minor))
-                        .execute(conn)?
+                    diesel::update(target).set(balance_columns).execute(conn)?
                 };
 
                 if updated == 0 {
@@ -570,11 +573,15 @@ impl BankTransactionRepository for BankTransactionStore {
     }
 
     async fn dismiss(&self, user_id: Uuid, id: Uuid) -> StorageResult<bool> {
-        self.set_status(user_id, id, "pending", "dismissed").await
+        self.db
+            .run(move |conn| dismiss(conn, user_id, None, id))
+            .await
     }
 
     async fn restore(&self, user_id: Uuid, id: Uuid) -> StorageResult<bool> {
-        self.set_status(user_id, id, "dismissed", "pending").await
+        self.db
+            .run(move |conn| restore(conn, user_id, None, id))
+            .await
     }
 
     async fn find_pending_prefill(
@@ -642,30 +649,21 @@ impl BankTransactionRepository for BankTransactionStore {
                     .first::<(Id, NaiveDate, MinorUnits, String)>(conn)
                     .optional()?;
 
-                let Some((source_account_id, date, amount, currency)) = source else {
+                let Some((bank_account_id, date, amount, currency)) = source else {
                     return Ok(Vec::new());
                 };
-                let Some(opposite) = amount.0.checked_neg().filter(|&v| v != 0) else {
-                    return Ok(Vec::new());
+                let source = TransferSide {
+                    bank_account_id: bank_account_id.0,
+                    date,
+                    amount: Money::new(amount.0, currency),
                 };
-
-                let rows = bank_transactions::table
-                    .left_join(bank_account_assignments::table.left_join(accounts::table))
-                    .filter(bank_transactions::ledger_id.eq(Some(Id(ledger_id))))
-                    .filter(bank_transactions::status.eq("pending"))
-                    .filter(bank_transactions::id.ne(Id(id)))
-                    .filter(bank_transactions::bank_account_id.ne(source_account_id))
-                    .filter(bank_transactions::date.eq(date))
-                    .filter(bank_transactions::currency.eq(currency))
-                    .filter(bank_transactions::amount.eq(MinorUnits(opposite)))
-                    .select(prefill_columns())
-                    .order((
-                        coalesce(accounts::code, ""),
-                        coalesce(accounts::name.nullable(), ""),
-                        bank_transactions::imported_at.desc(),
-                    ))
-                    .load::<PrefillRow>(conn)?;
-                Ok(rows.into_iter().map(prefill).collect())
+                let sources = std::slice::from_ref(&source);
+                let candidates = transfer_candidates(conn, ledger_id, None, sources)?;
+                Ok(candidates
+                    .into_iter()
+                    .filter(|(other, _)| source.matches(other))
+                    .map(|(_, prefill)| prefill)
+                    .collect())
             })
             .await
     }
@@ -674,9 +672,10 @@ impl BankTransactionRepository for BankTransactionStore {
         &self,
         ledger_id: Uuid,
         ids: Vec<Uuid>,
+        owner: Option<Uuid>,
     ) -> StorageResult<Vec<BankTransactionLinkInfo>> {
         self.db
-            .run(move |conn| link_info(conn, ledger_id, ids, None))
+            .run(move |conn| link_info(conn, ledger_id, ids, owner))
             .await
     }
 }
@@ -769,26 +768,136 @@ pub(super) fn link_info(
         .collect())
 }
 
-impl BankTransactionStore {
-    async fn set_status(
-        &self,
-        user_id: Uuid,
-        id: Uuid,
-        from: &'static str,
-        to: &'static str,
-    ) -> StorageResult<bool> {
-        self.db
-            .run(move |conn| {
-                let updated = diesel::update(
-                    bank_transactions::table
-                        .filter(bank_transactions::id.eq(Id(id)))
-                        .filter(bank_transactions::user_id.eq(Id(user_id)))
-                        .filter(bank_transactions::status.eq(from)),
-                )
-                .set(bank_transactions::status.eq(to))
-                .execute(conn)?;
-                Ok(updated > 0)
-            })
-            .await
+pub(super) fn dismiss(
+    conn: &mut DbConnection,
+    user_id: Uuid,
+    ledger_id: Option<Uuid>,
+    id: Uuid,
+) -> StorageResult<bool> {
+    let (from, to) = (BankStatus::Pending, BankStatus::Dismissed);
+    set_status(conn, user_id, ledger_id, id, from, to)
+}
+
+pub(super) fn restore(
+    conn: &mut DbConnection,
+    user_id: Uuid,
+    ledger_id: Option<Uuid>,
+    id: Uuid,
+) -> StorageResult<bool> {
+    let (from, to) = (BankStatus::Dismissed, BankStatus::Pending);
+    set_status(conn, user_id, ledger_id, id, from, to)
+}
+
+fn set_status(
+    conn: &mut DbConnection,
+    user_id: Uuid,
+    ledger_id: Option<Uuid>,
+    id: Uuid,
+    from: BankStatus,
+    to: BankStatus,
+) -> StorageResult<bool> {
+    let mut update = diesel::update(bank_transactions::table)
+        .filter(bank_transactions::id.eq(Id(id)))
+        .filter(bank_transactions::user_id.eq(Id(user_id)))
+        .filter(bank_transactions::status.eq(from.to_string()))
+        .set(bank_transactions::status.eq(to.to_string()))
+        .into_boxed();
+    if let Some(ledger_id) = ledger_id {
+        update = update.filter(bank_transactions::ledger_id.eq(Some(Id(ledger_id))));
     }
+    Ok(update.execute(conn)? > 0)
+}
+
+#[derive(Clone)]
+struct TransferSide {
+    bank_account_id: Uuid,
+    date: NaiveDate,
+    amount: Money,
+}
+
+impl TransferSide {
+    fn opposite_amount(&self) -> Option<i64> {
+        self.amount.amount.checked_neg().filter(|&v| v != 0)
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        self.bank_account_id != other.bank_account_id
+            && self.date == other.date
+            && self.amount.currency == other.amount.currency
+            && self.opposite_amount() == Some(other.amount.amount)
+    }
+}
+
+fn transfer_candidates(
+    conn: &mut DbConnection,
+    ledger_id: Uuid,
+    owner: Option<Uuid>,
+    sources: &[TransferSide],
+) -> StorageResult<Vec<(TransferSide, BankTransactionPrefill)>> {
+    if sources.is_empty() {
+        return Ok(Vec::new());
+    }
+    let opposites = sources.iter().filter_map(TransferSide::opposite_amount);
+    let mut query = bank_transactions::table
+        .left_join(bank_account_assignments::table.left_join(accounts::table))
+        .filter(bank_transactions::ledger_id.eq(Some(Id(ledger_id))))
+        .filter(bank_transactions::status.eq(BankStatus::Pending.to_string()))
+        .filter(bank_transactions::date.eq_any(sources.iter().map(|source| source.date)))
+        .filter(bank_transactions::amount.eq_any(opposites.map(MinorUnits)))
+        .select((bank_transactions::bank_account_id, prefill_columns()))
+        .order((
+            coalesce(accounts::code, ""),
+            coalesce(accounts::name.nullable(), ""),
+            bank_transactions::imported_at.desc(),
+        ))
+        .into_boxed();
+    if let Some(owner) = owner {
+        query = query.filter(bank_transactions::user_id.eq(Id(owner)));
+    }
+    let rows = query.load::<(Id, PrefillRow)>(conn)?;
+    Ok(rows
+        .into_iter()
+        .map(|(bank_account_id, row)| {
+            let prefill = prefill(row);
+            let side = TransferSide {
+                bank_account_id: bank_account_id.0,
+                date: prefill.date,
+                amount: prefill.amount.clone(),
+            };
+            (side, prefill)
+        })
+        .collect())
+}
+
+fn add_transfer_matches(
+    conn: &mut DbConnection,
+    ledger_id: Uuid,
+    owner: Uuid,
+    items: &mut [BankTransactionSummary],
+) -> StorageResult<()> {
+    let mut pending: Vec<_> = items
+        .iter_mut()
+        .filter(|item| item.status == BankStatus::Pending.to_string())
+        .map(|item| {
+            let side = TransferSide {
+                bank_account_id: item.bank_account_id,
+                date: item.date,
+                amount: item.amount.clone(),
+            };
+            (side, item)
+        })
+        .collect();
+    let sources: Vec<_> = pending.iter().map(|(side, _)| side.clone()).collect();
+    let candidates = transfer_candidates(conn, ledger_id, Some(owner), &sources)?;
+    for (side, item) in &mut pending {
+        let matching = candidates.iter().filter(|(other, _)| side.matches(other));
+        item.transfer_matches = matching
+            .map(|(other, prefill)| TransferMatch {
+                id: prefill.bank_transaction_id,
+                bank_account_id: other.bank_account_id,
+                mapped_account_id: prefill.internal_account_id,
+            })
+            .collect();
+    }
+    Ok(())
 }

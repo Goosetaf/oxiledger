@@ -983,7 +983,7 @@ async fn a_bank_transaction_is_linked_while_a_journal_entry_names_it() {
 
         let info = storage
             .bank_transactions
-            .link_info(ledger_id, vec![bank_transaction_id])
+            .link_info(ledger_id, vec![bank_transaction_id], None)
             .await
             .unwrap();
         assert_eq!(info.len(), 1);
@@ -1042,7 +1042,7 @@ async fn a_bank_transaction_is_linked_while_a_journal_entry_names_it() {
         );
         let info = storage
             .bank_transactions
-            .link_info(ledger_id, vec![bank_transaction_id])
+            .link_info(ledger_id, vec![bank_transaction_id], None)
             .await
             .unwrap();
         assert_eq!(info[0].linked_transaction_id, None);
@@ -1070,7 +1070,7 @@ async fn another_users_bank_transaction_cannot_be_linked() {
 
         assert!(storage
             .bank_transactions
-            .link_info(ledger_id, vec![foreign_bank_transaction_id])
+            .link_info(ledger_id, vec![foreign_bank_transaction_id], None)
             .await
             .unwrap()
             .is_empty());

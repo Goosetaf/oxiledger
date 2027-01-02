@@ -43,6 +43,7 @@ struct BankAccountRow {
     currency: String,
     is_manual: bool,
     balance: Option<MinorUnits>,
+    balance_synced_at: Option<Timestamp>,
     last_synced_at: Option<Timestamp>,
     created_at: Timestamp,
 }
@@ -63,6 +64,7 @@ impl BankAccountRow {
             currency: self.currency,
             is_manual: self.is_manual,
             balance,
+            balance_synced_at: self.balance_synced_at.map(|at| at.0),
             last_synced_at: self.last_synced_at.map(|at| at.0),
             created_at: self.created_at.0,
         }
@@ -444,6 +446,7 @@ fn save_provider_account(
             bank_accounts::is_manual.eq(false),
             bank_accounts::last_synced_at.eq(None::<Timestamp>),
             bank_accounts::balance.eq(None::<MinorUnits>),
+            bank_accounts::balance_synced_at.eq(None::<Timestamp>),
         ))
         .execute(conn)?;
         id.0
@@ -502,6 +505,37 @@ impl BankAccountRepository for BankAccountStore {
                 };
                 let assignment = load_active_assignments(conn, &[row.id])?.remove(&row.id.0);
                 Ok(Some(row.into_record(assignment)))
+            })
+            .await
+    }
+
+    async fn list_in_ledger(
+        &self,
+        user_id: Uuid,
+        ledger_id: Uuid,
+    ) -> StorageResult<Vec<BankAccountRecord>> {
+        self.db
+            .run(move |conn| {
+                let assigned = baa::table
+                    .filter(baa::ledger_id.eq(Id(ledger_id)))
+                    .filter(baa::effective_to.is_null())
+                    .select(baa::bank_account_id);
+                let rows = bank_accounts::table
+                    .filter(bank_accounts::user_id.eq(Id(user_id)))
+                    .filter(bank_accounts::id.eq_any(assigned))
+                    .order((bank_accounts::name, bank_accounts::id))
+                    .select(BankAccountRow::as_select())
+                    .load(conn)?;
+                let ids: Vec<Id> = rows.iter().map(|row| row.id).collect();
+                let mut assignments = load_active_assignments(conn, &ids)?;
+                assignments.retain(|_, assignment| assignment.ledger_id == ledger_id);
+                Ok(rows
+                    .into_iter()
+                    .filter_map(|row| {
+                        let assignment = assignments.remove(&row.id.0)?;
+                        Some(row.into_record(Some(assignment)))
+                    })
+                    .collect())
             })
             .await
     }
@@ -723,6 +757,7 @@ impl BankAccountRepository for BankAccountStore {
                             bank_accounts::is_manual.eq(false),
                             bank_accounts::last_synced_at.eq(None::<Timestamp>),
                             bank_accounts::balance.eq(None::<MinorUnits>),
+                            bank_accounts::balance_synced_at.eq(None::<Timestamp>),
                         ))
                         .execute(conn)?
                     } else {
@@ -762,6 +797,7 @@ impl BankAccountRepository for BankAccountStore {
                     bank_accounts::is_manual.eq(true),
                     bank_accounts::last_synced_at.eq(None::<Timestamp>),
                     bank_accounts::balance.eq(None::<MinorUnits>),
+                    bank_accounts::balance_synced_at.eq(None::<Timestamp>),
                 ))
                 .execute(conn)?;
                 Ok(updated > 0)

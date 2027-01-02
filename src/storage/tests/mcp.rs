@@ -1692,4 +1692,7 @@ async fn registration_pressure_preserves_pending_consent_and_codes() {
 }
 
 mod access;
+mod banks;
+mod first_import;
+mod undo;
 mod writes;

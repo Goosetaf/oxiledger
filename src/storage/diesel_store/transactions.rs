@@ -427,6 +427,21 @@ pub(super) fn update(
     Ok(true)
 }
 
+pub(super) fn delete(conn: &mut DbConnection, ledger_id: Uuid, id: Uuid) -> StorageResult<bool> {
+    ledger_currency_for_posting(conn, ledger_id)?;
+    let owned = transactions::table
+        .filter(transactions::id.eq(Id(id)))
+        .filter(transactions::ledger_id.eq(Id(ledger_id)));
+
+    if !diesel::select(exists(owned.select(transactions::id))).get_result(conn)? {
+        return Ok(false);
+    }
+
+    unlink_bank_transactions(conn, ledger_id, id)?;
+    diesel::delete(owned).execute(conn)?;
+    Ok(true)
+}
+
 #[async_trait]
 impl TransactionRepository for TransactionStore {
     async fn list(&self, ledger_id: Uuid) -> StorageResult<Vec<Transaction>> {
@@ -484,20 +499,7 @@ impl TransactionRepository for TransactionStore {
 
     async fn delete(&self, ledger_id: Uuid, id: Uuid) -> StorageResult<bool> {
         self.db
-            .transaction(move |conn| {
-                ledger_currency_for_posting(conn, ledger_id)?;
-                let owned = transactions::table
-                    .filter(transactions::id.eq(Id(id)))
-                    .filter(transactions::ledger_id.eq(Id(ledger_id)));
-
-                if !diesel::select(exists(owned.select(transactions::id))).get_result(conn)? {
-                    return Ok(false);
-                }
-
-                unlink_bank_transactions(conn, ledger_id, id)?;
-                diesel::delete(owned).execute(conn)?;
-                Ok(true)
-            })
+            .transaction(move |conn| delete(conn, ledger_id, id))
             .await
     }
 }

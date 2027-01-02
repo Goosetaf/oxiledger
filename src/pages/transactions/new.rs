@@ -33,7 +33,7 @@ pub(crate) async fn transaction_draft(
     if !ids.is_empty() {
         let rows = storage
             .bank_transactions
-            .link_info(access.ledger_id(), ids)
+            .link_info(access.ledger_id(), ids, None)
             .await?;
         draft.validate_links(rows, current_transaction_id)?;
     }
