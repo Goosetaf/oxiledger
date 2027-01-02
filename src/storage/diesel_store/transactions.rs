@@ -435,6 +435,14 @@ impl TransactionRepository for TransactionStore {
             .await
     }
 
+    async fn recent(&self, ledger_id: Uuid, through: NaiveDate) -> StorageResult<Vec<Transaction>> {
+        self.db
+            .run(move |conn| {
+                load_transactions(conn, Id(ledger_id), TransactionSelection::Recent(through))
+            })
+            .await
+    }
+
     async fn search(&self, query: PostedSearch) -> StorageResult<(Vec<Transaction>, bool)> {
         self.db
             .run(move |conn| search_transactions(conn, query))
@@ -496,6 +504,7 @@ impl TransactionRepository for TransactionStore {
 
 enum TransactionSelection<'a> {
     All,
+    Recent(NaiveDate),
     One(Id),
     Page(&'a [Id]),
 }
@@ -527,6 +536,26 @@ fn load_transactions(
         .into_boxed();
     let query = match selection {
         TransactionSelection::All => query.order((transactions::date.desc(), transactions::id)),
+        TransactionSelection::Recent(through) => {
+            let recent = diesel::alias!(transactions as recent);
+            let latest = recent
+                .filter(recent.field(transactions::ledger_id).eq(ledger))
+                .filter(recent.field(transactions::date).le(through))
+                .order((
+                    recent.field(transactions::date).desc(),
+                    recent.field(transactions::id).desc(),
+                ))
+                .select(recent.field(transactions::id))
+                .limit(5);
+            query
+                .filter(transactions::id.eq_any(latest))
+                .order((
+                    transactions::date.desc(),
+                    transactions::id.desc(),
+                    journal_entries::created_at,
+                    journal_entries::id,
+                ))
+        }
         TransactionSelection::One(id) => query.filter(transactions::id.eq(id)),
         TransactionSelection::Page(ids) => query
             .filter(transactions::id.eq_any(ids))
@@ -541,7 +570,7 @@ fn load_transactions(
     }
     let mut transactions = group_by_transaction(rows);
     match selection {
-        TransactionSelection::All => {
+        TransactionSelection::All | TransactionSelection::Recent(_) => {
             for transaction in &mut transactions {
                 transaction
                     .entries

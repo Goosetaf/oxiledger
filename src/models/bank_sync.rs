@@ -53,6 +53,13 @@ pub struct BankAccountSummary {
 }
 
 impl BankAccountSummary {
+    pub fn can_sync(&self) -> bool {
+        !self.is_manual
+            && self.bank_connection_id.is_some()
+            && self.provider_id.is_some()
+            && self.provider_account_uid.is_some()
+    }
+
     pub fn is_expired(&self) -> bool {
         if self.is_manual {
             return false;
@@ -108,6 +115,12 @@ pub struct SyncResult {
     pub skipped_count: u32,
     #[serde(default)]
     pub rejected_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AccountSyncResult {
+    pub id: Uuid,
+    pub result: Result<SyncResult, String>,
 }
 
 impl SyncResult {

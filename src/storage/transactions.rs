@@ -174,6 +174,8 @@ pub struct PostedSearch {
 pub trait TransactionRepository: Send + Sync {
     async fn list(&self, ledger_id: Uuid) -> StorageResult<Vec<Transaction>>;
 
+    async fn recent(&self, ledger_id: Uuid, through: NaiveDate) -> StorageResult<Vec<Transaction>>;
+
     async fn search(&self, query: PostedSearch) -> StorageResult<(Vec<Transaction>, bool)>;
 
     async fn find(&self, ledger_id: Uuid, id: Uuid) -> StorageResult<Option<Transaction>>;

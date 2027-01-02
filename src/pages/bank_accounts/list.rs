@@ -1,8 +1,11 @@
-use super::layout::BankAccountsContext;
+use super::layout::{BankAccountsContext, SyncAllState};
 use crate::components::ui::{
-    button, icon, page_title, ButtonLink, EmptyState, Icon, ListPanel, ListRow, PageHeader,
+    button, icon, page_title, Button, ButtonLink, EmptyState, Icon, ListPanel, ListRow, Notice,
+    PageHeader,
 };
-use crate::models::bank_sync::{BankAccountSummary, LazySyncOutcome, SyncResult};
+use crate::models::bank_sync::{
+    AccountSyncResult, BankAccountSummary, LazySyncOutcome, SyncResult,
+};
 use crate::Route;
 use dioxus::prelude::*;
 use uuid::Uuid;
@@ -14,6 +17,20 @@ pub async fn list_bank_accounts() -> Result<Vec<BankAccountSummary>, ServerFnErr
         let (storage, user_id) = crate::server::auth::auth_context().await?;
 
         return Ok(storage.bank_accounts.list(user_id).await?);
+    }
+
+    #[allow(unreachable_code)]
+    Ok(vec![])
+}
+
+#[post("/api/bank-accounts/sync-all")]
+pub async fn sync_all_bank_accounts() -> Result<Vec<AccountSyncResult>, ServerFnError> {
+    #[cfg(feature = "server")]
+    {
+        let (storage, user_id) = crate::server::auth::auth_context().await?;
+        return crate::server::bank_sync_cache::sync_all_for_user(&storage, user_id)
+            .await
+            .map_err(ServerFnError::new);
     }
 
     #[allow(unreachable_code)]
@@ -73,6 +90,8 @@ pub async fn delete_bank_account(id: Uuid) -> Result<(), ServerFnError> {
 pub fn BankAccounts(selected: Option<Uuid>) -> Element {
     let context = use_context::<BankAccountsContext>();
     let accounts = context.accounts.read();
+    let sync_all_state = context.sync_all_state.read();
+    let syncing_all = matches!(*sync_all_state, SyncAllState::Running);
 
     rsx! {
         PageHeader {
@@ -83,13 +102,34 @@ pub fn BankAccounts(selected: Option<Uuid>) -> Element {
                 1 => Some("1 account".to_string()),
                 count => Some(format!("{count} accounts")),
             },
-            ButtonLink {
-                size: button::Size::Small,
-                to: Route::BankConnect {
-                    source_id: None,
-                },
-                Icon { kind: icon::Kind::Add, class: "size-4.5" }
-                "Connect bank"
+            div { class: "flex flex-wrap items-center gap-2",
+                if accounts.iter().any(BankAccountSummary::can_sync) {
+                    Button {
+                        kind: button::Kind::Neutral,
+                        size: button::Size::Small,
+                        disabled: context.busy(),
+                        onclick: move |_| context.sync_all.call(()),
+                        Icon {
+                            kind: icon::Kind::Sync,
+                            class: if syncing_all { "size-4.5 animate-[spin_1s_linear_infinite_reverse]" } else { "size-4.5" },
+                        }
+                        if syncing_all { "Syncing..." } else { "Sync all" }
+                    }
+                }
+                ButtonLink {
+                    size: button::Size::Small,
+                    to: Route::BankConnect {
+                        source_id: None,
+                    },
+                    Icon { kind: icon::Kind::Add, class: "size-4.5" }
+                    "Connect bank"
+                }
+            }
+        }
+
+        if let SyncAllState::Finished(notice) = &*sync_all_state {
+            div { role: "status",
+                Notice { tone: notice.tone, "{notice.message}" }
             }
         }
 

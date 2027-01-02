@@ -17,7 +17,7 @@ use crate::{
         AnyBankSyncProvider,
     },
     models::{
-        bank_sync::{LazySyncOutcome, LazySyncState, SyncResult},
+        bank_sync::{AccountSyncResult, LazySyncOutcome, LazySyncState, SyncResult},
         currency::{Currency, Money},
     },
     storage::{
@@ -304,6 +304,25 @@ fn is_lazy_sync_due(settings: &BankSyncSettings, record: &SyncableBankAccount) -
         Some(&mapping),
         record.last_synced_at,
     ))
+}
+
+pub async fn sync_all_for_user(
+    storage: &Storage,
+    user_id: Uuid,
+) -> Result<Vec<AccountSyncResult>, String> {
+    let accounts = storage
+        .bank_accounts
+        .list(user_id)
+        .await
+        .map_err(|err| err.to_string())?;
+    let mut results = Vec::new();
+    for account in accounts.iter().filter(|account| account.can_sync()) {
+        results.push(AccountSyncResult {
+            id: account.id,
+            result: sync_bank_account_for_user(storage, user_id, account.id, true).await,
+        });
+    }
+    Ok(results)
 }
 
 pub async fn sync_bank_account_for_user(
@@ -1006,6 +1025,41 @@ mod tests {
             Some(&old_mapping),
             None,
         )));
+    }
+
+    #[tokio::test]
+    async fn sync_all_only_attempts_the_users_connected_accounts_and_continues_after_errors() {
+        let db = temp_storage().await;
+        let storage = &db.storage;
+        let user = create_user(storage, "alice").await;
+        let other = create_user(storage, "bob").await;
+        create_connected_account(storage, other, "other_bank").await;
+        storage
+            .bank_accounts
+            .create_manual(
+                user,
+                BankAccountDetails {
+                    name: "Cash".to_string(),
+                    iban: None,
+                    currency: "SEK".to_string(),
+                    assignment: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(sync_all_for_user(storage, user).await.unwrap().is_empty());
+
+        let first = create_connected_account(storage, user, "first_bank").await;
+        let second = create_connected_account(storage, user, "second_bank").await;
+        let results = sync_all_for_user(storage, user).await.unwrap();
+        assert_eq!(results.len(), 2);
+        for (id, provider) in [(first, "first_bank"), (second, "second_bank")] {
+            let outcome = results.iter().find(|outcome| outcome.id == id).unwrap();
+            assert!(outcome
+                .result
+                .as_ref()
+                .is_err_and(|err| err.contains(provider)));
+        }
     }
 
     #[tokio::test]

@@ -624,6 +624,115 @@ async fn an_account_with_journal_entries_cannot_be_deleted() {
 }
 
 #[tokio::test]
+async fn dashboard_activity_preserves_opening_balances_and_monthly_expenses() {
+    on_each_database(|storage| async move {
+        let (owner, ledger) = user_ledger(&storage, "ada").await;
+        let cash = account(&storage, ledger, "Cash", AccountType::Asset).await;
+        let food = account(&storage, ledger, "Food", AccountType::Expense).await;
+        let hidden = account(&storage, ledger, "Hidden", AccountType::Asset).await;
+        for (date, amount) in [
+            (day(1).pred_opt().unwrap(), "100"),
+            (day(1), "25"),
+            (day(3), "50"),
+        ] {
+            let entries = vec![
+                entry(food, EntryType::Debit, amount),
+                entry(cash, EntryType::Credit, amount),
+            ];
+            storage
+                .transactions
+                .create(ledger, owner, draft(date, "Lunch", entries))
+                .await
+                .unwrap();
+        }
+        let equity = account(&storage, ledger, "Equity", AccountType::Equity).await;
+        let opening = draft(
+            day(1).pred_opt().unwrap(),
+            "Opening balance",
+            vec![
+                entry(hidden, EntryType::Debit, "100"),
+                entry(equity, EntryType::Credit, "100"),
+            ],
+        );
+        storage
+            .transactions
+            .create(ledger, owner, opening)
+            .await
+            .unwrap();
+        let transfer = draft(
+            day(2),
+            "Close old account",
+            vec![
+                entry(cash, EntryType::Debit, "100"),
+                entry(hidden, EntryType::Credit, "100"),
+            ],
+        );
+        storage
+            .transactions
+            .create(ledger, owner, transfer)
+            .await
+            .unwrap();
+        for id in [food, hidden] {
+            storage.accounts.toggle_active(ledger, id).await.unwrap();
+        }
+        let rows = storage
+            .accounts
+            .monthly_activity(ledger, day(2))
+            .await
+            .unwrap();
+        let activity = |id| {
+            rows.iter()
+                .filter(|row| row.account_id == Some(id))
+                .map(|row| (row.period, row.debits - row.credits))
+                .collect::<Vec<_>>()
+        };
+        let mut cash_rows = activity(cash);
+        cash_rows.sort();
+        assert_eq!(
+            cash_rows,
+            [(None, -10000), (Some(day(1)), -2500), (Some(day(2)), 10000)]
+        );
+        assert!(activity(food).contains(&(Some(day(1)), 2500)));
+        let mut closed = activity(hidden);
+        closed.sort();
+        assert_eq!(closed, [(None, 10000), (Some(day(2)), -10000)]);
+        let (_, other) = user_ledger(&storage, "bob").await;
+        assert!(storage
+            .accounts
+            .monthly_activity(other, day(2))
+            .await
+            .unwrap()
+            .is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn dashboard_recent_limits_transactions_without_truncating_their_entries() {
+    on_each_database(|storage| async move {
+        let (owner, ledger) = user_ledger(&storage, "ada").await;
+        let cash = account(&storage, ledger, "Cash", AccountType::Asset).await;
+        let food = account(&storage, ledger, "Food", AccountType::Expense).await;
+        for date in (1..=7).map(day) {
+            let mut entries = vec![entry(food, EntryType::Debit, "1"); 400];
+            entries.push(entry(cash, EntryType::Credit, "400"));
+            storage
+                .transactions
+                .create(ledger, owner, draft(date, "Split", entries))
+                .await
+                .unwrap();
+        }
+        let recent = storage.transactions.recent(ledger, day(6)).await.unwrap();
+        assert_eq!(
+            recent.iter().map(|t| t.date).collect::<Vec<_>>(),
+            [6, 5, 4, 3, 2].map(day)
+        );
+        assert!(recent.iter().all(|t| t.entries.len() == 401));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn balances_are_exact_sums_of_debits_minus_credits() {
     on_each_database(|storage| async move {
         let id = user(&storage, "ada").await;

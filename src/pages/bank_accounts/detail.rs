@@ -1,4 +1,4 @@
-use super::layout::{Action, BankAccountsContext, SyncTrigger};
+use super::layout::{Action, BankAccountsContext, NoticeSource, SyncTrigger};
 use crate::components::{
     currency::figure::AmountFigure,
     ui::{
@@ -318,7 +318,13 @@ pub fn BankAccountDetail(id: Uuid) -> Element {
     let mut confirm_disconnect = use_signal(|| false);
 
     use_drop(move || {
-        notices.write().remove(&id);
+        if notices
+            .peek()
+            .get(&id)
+            .is_some_and(|notice| notice.source != NoticeSource::SyncAll)
+        {
+            notices.write().remove(&id);
+        }
     });
 
     let Some(account) = accounts.read().iter().find(|a| a.id == id).cloned() else {

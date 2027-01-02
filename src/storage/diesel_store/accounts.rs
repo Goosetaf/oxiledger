@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use diesel::dsl::{not, sql, sum};
 use diesel::prelude::*;
 use diesel::sql_types::{BigInt, Date, Nullable, Text};
@@ -160,7 +160,11 @@ fn period(conn: &DbConnection, interval: Interval) -> &'static str {
     }
 }
 
-fn load_activity(conn: &mut DbConnection, q: Activity) -> QueryResult<Vec<ActivityBucket>> {
+fn load_activity(
+    conn: &mut DbConnection,
+    q: Activity,
+    limit: Option<i64>,
+) -> QueryResult<Vec<ActivityBucket>> {
     let (id, name, kind) = match q.group_by {
         GroupBy::Account => ("accounts.id", "accounts.name", "accounts.account_type"),
         GroupBy::AccountType => ("NULL", "NULL", "accounts.account_type"),
@@ -197,8 +201,10 @@ fn load_activity(conn: &mut DbConnection, q: Activity) -> QueryResult<Vec<Activi
             sql::<BigInt>("COUNT(DISTINCT transactions.id)"),
         ))
         .order(sql::<BigInt>("1, 3, 4"))
-        .limit(2001)
         .into_boxed();
+    if let Some(limit) = limit {
+        query = query.limit(limit);
+    }
     if let Some(ids) = q.account_ids {
         query = query.filter(accounts::id.eq_any(ids.into_iter().map(Id)));
     }
@@ -426,7 +432,26 @@ impl AccountRepository for AccountStore {
 
     async fn activity(&self, query: Activity) -> StorageResult<Vec<ActivityBucket>> {
         self.db
-            .run(move |conn| Ok(load_activity(conn, query)?))
+            .run(move |conn| Ok(load_activity(conn, query, Some(2001))?))
+            .await
+    }
+
+    async fn monthly_activity(
+        &self,
+        ledger_id: Uuid,
+        today: NaiveDate,
+    ) -> StorageResult<Vec<ActivityBucket>> {
+        let query = Activity {
+            ledger_id,
+            from: today - chrono::Duration::days(i64::from(today.day0())),
+            to: today,
+            account_ids: None,
+            account_types: None,
+            interval: Interval::Day,
+            group_by: GroupBy::Account,
+        };
+        self.db
+            .run(move |conn| Ok(load_activity(conn, query, None)?))
             .await
     }
 
