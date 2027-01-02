@@ -123,6 +123,8 @@ pub trait AccountRepository: Send + Sync {
 
     async fn balances(&self, ledger_id: Uuid) -> StorageResult<Vec<AccountBalance>>;
 
+    async fn all_balances(&self, ledger_id: Uuid) -> StorageResult<Vec<AccountWithBalance>>;
+
     async fn list_with_balances(
         &self,
         ledger_id: Uuid,

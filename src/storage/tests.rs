@@ -790,6 +790,20 @@ async fn balances_are_exact_sums_of_debits_minus_credits() {
             ]
         );
 
+        let all_balances = storage.accounts.all_balances(ledger_id).await.unwrap();
+        assert_eq!(
+            all_balances
+                .iter()
+                .map(|row| (row.account.id, row.account.account_type, row.amount))
+                .collect::<Vec<_>>(),
+            [
+                (cash, AccountType::Asset, eur("-9000001234.86").amount),
+                (hidden, AccountType::Asset, 0),
+                (unused, AccountType::Equity, 0),
+                (food, AccountType::Expense, eur("9000001234.86").amount),
+            ]
+        );
+
         assert_eq!(
             storage.accounts.balance(ledger_id, food).await.unwrap(),
             eur("9000001234.86").amount

@@ -23,7 +23,7 @@ pub fn ListPanel(title: Option<String>, total: Option<String>, children: Element
                         onclick: move |_| expanded.toggle(),
                         span { class: "min-w-0 flex-1 leading-tight font-semibold tracking-tight wrap-anywhere", "{title}" }
                         if let Some(total) = total {
-                            span { class: "font-figures font-bold tabular-nums", "{total}" }
+                            span { class: "shrink-0 font-figures leading-none font-bold tracking-tight whitespace-nowrap tabular-nums", "{total}" }
                         }
                         span { class: "grid size-8 shrink-0 place-items-center rounded-sm text-t3 group-hover/panel:bg-s2 group-hover/panel:text-t1",
                             Icon {

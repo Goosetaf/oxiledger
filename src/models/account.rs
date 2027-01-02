@@ -1,3 +1,4 @@
+use super::currency::Money;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -40,6 +41,15 @@ impl AccountType {
             AccountType::Expense => "Expenses",
         }
     }
+
+    pub fn balance_label(self) -> &'static str {
+        match self {
+            AccountType::Asset | AccountType::Equity => "Balance",
+            AccountType::Liability => "Owed",
+            AccountType::Revenue => "Received",
+            AccountType::Expense => "Spent",
+        }
+    }
 }
 
 impl std::fmt::Display for AccountType {
@@ -60,6 +70,14 @@ impl NormalBalance {
             NormalBalance::Debit => "Debit",
             NormalBalance::Credit => "Credit",
         }
+    }
+
+    pub fn natural_money(self, signed: &Money) -> Option<Money> {
+        let amount = match self {
+            NormalBalance::Debit => Some(signed.amount),
+            NormalBalance::Credit => signed.amount.checked_neg(),
+        }?;
+        Some(Money::new(amount, &signed.currency))
     }
 }
 
@@ -98,4 +116,33 @@ pub struct CreateAccountRequest {
     pub code: Option<String>,
     pub account_type: AccountType,
     pub description: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn natural_balance_follows_normal_balance_and_guards_overflow() {
+        assert_eq!(
+            NormalBalance::Debit.natural_money(&Money::new(1_250, "SEK")),
+            Some(Money::new(1_250, "SEK"))
+        );
+        assert_eq!(
+            NormalBalance::Debit.natural_money(&Money::new(-500, "SEK")),
+            Some(Money::new(-500, "SEK"))
+        );
+        assert_eq!(
+            NormalBalance::Credit.natural_money(&Money::new(-2_500, "SEK")),
+            Some(Money::new(2_500, "SEK"))
+        );
+        assert_eq!(
+            NormalBalance::Credit.natural_money(&Money::new(300, "SEK")),
+            Some(Money::new(-300, "SEK"))
+        );
+        assert_eq!(
+            NormalBalance::Credit.natural_money(&Money::new(i64::MIN, "SEK")),
+            None
+        );
+    }
 }
